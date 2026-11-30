@@ -919,7 +919,7 @@ mod tests {
         let mut registry = Registry::new();
         crate::scene::register_components(&mut registry);
         let mut world = World::default();
-        crate::App::install_default_resources(&mut world);
+        crate::runtime::Runtime::install_default_resources(&mut world);
         let scene = |name: &str, id: &str| {
             orrin_registry::parse(&format!(
                 "orrin-scene 4 min-reader 4\n\nentity {id} \"{name}\"\n"

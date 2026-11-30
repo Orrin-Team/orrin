@@ -490,7 +490,7 @@ mod tests {
 
         fn build(size: egui::Vec2, icons: bool) -> Self {
             let mut world = World::default();
-            crate::App::install_default_resources(&mut world);
+            crate::runtime::Runtime::install_default_resources(&mut world);
             let mut registry = Registry::new();
             crate::scene::register_components(&mut registry);
 

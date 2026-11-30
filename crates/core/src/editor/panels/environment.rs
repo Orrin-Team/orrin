@@ -1737,7 +1737,7 @@ mod tests {
 
     fn session() -> (World, Registry, EditorState) {
         let mut world = World::new();
-        crate::App::install_default_resources(&mut world);
+        crate::runtime::Runtime::install_default_resources(&mut world);
         let mut registry = Registry::new();
         crate::scene::register_components(&mut registry);
         (world, registry, EditorState::default())

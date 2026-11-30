@@ -551,7 +551,7 @@ entity 14758fa1-eba1-429c-965b-c7b647529bcd \"Crate\"
     impl Session {
         fn new() -> Self {
             let mut world = World::default();
-            crate::App::install_default_resources(&mut world);
+            crate::runtime::Runtime::install_default_resources(&mut world);
             let mut registry = Registry::new();
             crate::scene::register_components(&mut registry);
             crate::scene::load(SCENE, &mut world, &registry).unwrap();

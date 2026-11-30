@@ -19,8 +19,8 @@
 
 use criterion::{Criterion, black_box, criterion_group, criterion_main};
 
-use orrin_core::App;
 use orrin_core::gfx::HeadlessBackend;
+use orrin_core::runtime::Runtime;
 use orrin_core::scene::entities::build_default_scene;
 use orrin_core::scene::register_components;
 use orrin_ecs::World;
@@ -31,7 +31,7 @@ fn boot() -> (World, HeadlessBackend) {
     let mut world = World::new();
     let mut registry = Registry::new();
     register_components(&mut registry);
-    App::install_default_resources(&mut world);
+    Runtime::install_default_resources(&mut world);
 
     let mut backend = HeadlessBackend::new();
     build_default_scene(&mut world, &mut backend);

@@ -881,7 +881,7 @@ mod tests {
 
     fn world() -> World {
         let mut world = World::default();
-        crate::App::install_default_resources(&mut world);
+        crate::runtime::Runtime::install_default_resources(&mut world);
         world
     }
 

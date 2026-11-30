@@ -33,7 +33,11 @@ Rust edition 2024, resolver 3. Cargo workspace, `members = ["crates/*"]`.
 
 Inside `crates/core/src`:
 
-- `app.rs` — winit event loop, window, per-frame driver
+- `runtime.rs` — the engine with no window: the world, the script host, the
+  watchers, and the frame as six ordered stages a host calls. Its module docs
+  say what belongs to a host and what to the frame
+- `app.rs` — winit's host over the runtime: the window, the egui editor, the
+  fly camera and the cursor
 - `systems.rs` — world sweep producing `FrameGeometry` (culling, cascades, lights)
 - `physics/` — rigid bodies on Jolt: colliders and `RigidBody` in, poses and
   enter/exit events out, forces and raycasts for scripts. Read its module docs

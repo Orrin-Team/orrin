@@ -15,7 +15,7 @@
 //! # A fresh world each
 //!
 //! Every test gets a world of its own, with the resources the app installs
-//! ([`App::install_default_resources`]), the engine's built-in meshes and
+//! ([`Runtime::install_default_resources`]), the engine's built-in meshes and
 //! materials, the project's input bindings and prefabs, and the transport in
 //! Playing. It is dropped before the next test starts, which destroys every
 //! Behaviour in it — so nothing one test spawned is alive in the next, and no
@@ -37,7 +37,7 @@
 //! extent — and lifting the game half out would restructure the one frame
 //! every session runs. A system added to the app's game half belongs here too.
 //!
-//! [`App::install_default_resources`]: crate::app::App::install_default_resources
+//! [`Runtime::install_default_resources`]: crate::runtime::Runtime::install_default_resources
 //! [`ScriptHost::begin_test`]: orrin_script::ScriptHost::begin_test
 //! [`ScriptHost::resume_test`]: orrin_script::ScriptHost::resume_test
 
@@ -271,7 +271,7 @@ impl<'a> Runner<'a> {
     /// The world a test starts in.
     fn world(&mut self) -> World {
         let mut world = World::default();
-        crate::app::App::install_default_resources(&mut world);
+        crate::runtime::Runtime::install_default_resources(&mut world);
         crate::scene::entities::install_library(
             &mut world,
             &mut crate::gfx::HeadlessBackend::new(),
