@@ -29,6 +29,7 @@ use orrin_core::scene::{Camera, Diagnostics, InputState, Play, PlayState, Presen
 use orrin_core::stats::FrameStats;
 
 use crate::host::EngineView;
+use crate::panels::hierarchy::{self, Hierarchy};
 use crate::{keys, theme};
 
 const LEFT_PANEL: Pixels = px(260.);
@@ -41,8 +42,8 @@ pub struct Workspace {
     renderer: VulkanRenderer,
     /// The editor this window draws: selection, history, the play fork, the
     /// remote. It flushes the settings and waits for autosave as it goes.
-    session: EditorSession,
-    runtime: Runtime,
+    pub(crate) session: EditorSession,
+    pub(crate) runtime: Runtime,
     /// The NSView the renderer presents to, which must outlive it.
     _view: EngineView,
     camera: CameraController,
@@ -55,6 +56,7 @@ pub struct Workspace {
     pointer_down: bool,
     shift: bool,
     stats: Readout,
+    pub(crate) hierarchy: Hierarchy,
 }
 
 /// What the title bar says about the frame, refreshed twice a second rather
@@ -122,6 +124,7 @@ impl Workspace {
             pointer_down: false,
             shift: false,
             stats: Readout::default(),
+            hierarchy: Hierarchy::new(window, cx),
         }
     }
 
@@ -203,6 +206,26 @@ impl Workspace {
             cx.notify();
         }
         schedule(window, cx);
+    }
+
+    /// A click on an entity, here or in the scene: Cmd adds or removes it,
+    /// Shift selects the rows between it and the primary, and otherwise it
+    /// is the selection.
+    pub(crate) fn click_entity(
+        &mut self,
+        entity: orrin_ecs::Entity,
+        modifiers: gpui_kit::Modifiers,
+        cx: &mut Context<Self>,
+    ) {
+        let selection = &mut self.session.state.selection;
+        if modifiers.platform {
+            selection.toggle(entity);
+        } else if modifiers.shift {
+            selection.extend_to(entity, self.hierarchy.order());
+        } else {
+            selection.set(entity);
+        }
+        cx.notify();
     }
 
     fn play_state(&self) -> PlayState {
@@ -393,6 +416,11 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let query = self.hierarchy.filter.read(cx).value();
+        self.hierarchy.refresh(&mut self.runtime.world, &query);
+        let scene = panel("Scene", LEFT_PANEL)
+            .border_r_1()
+            .child(hierarchy::render(self, cx));
         v_flex()
             .size_full()
             .text_size(theme::TEXT_SIZE)
@@ -402,7 +430,7 @@ impl Render for Workspace {
                 h_flex()
                     .flex_1()
                     .min_h_0()
-                    .child(panel("Scene", LEFT_PANEL).border_r_1())
+                    .child(scene)
                     .child(self.viewport(cx))
                     .child(panel("Inspector", RIGHT_PANEL).border_l_1()),
             )

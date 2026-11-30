@@ -66,6 +66,8 @@ pub fn danger() -> Hsla {
     hsla(rgb(0xff7b72))
 }
 
+/// One row of a list or tree, and the height of every control.
+pub const ROW: Pixels = px(24.);
 pub const TITLE_BAR: Pixels = px(38.);
 pub const TEXT_SIZE: Pixels = px(12.5);
 pub const MONO: &str = "Menlo";
@@ -171,4 +173,32 @@ pub fn apply(cx: &mut App) {
         c.danger = danger();
         c.info = accent();
     });
+}
+
+/// One icon and one tint per kind of entity, on the icon and nowhere else: a
+/// row's text stays neutral, so a tree of a thousand lights does not read as a
+/// warning. The hues are the egui editor's, so the two agree while both exist.
+pub fn kind(kind: orrin_core::editor::kind::Kind) -> (gpui_kit::assets::IconName, Hsla) {
+    use gpui_kit::assets::IconName as I;
+    use orrin_core::editor::kind::Kind as K;
+    let mesh = hsla(rgb(0x7fa7e8));
+    let light = hsla(rgb(0xe2b655));
+    let camera = hsla(rgb(0x6cc4b8));
+    let script = hsla(rgb(0xb193f0));
+    let ui = hsla(rgb(0xe88f9c));
+    match kind {
+        K::Folder => (I::Folder, muted()),
+        K::Group => (I::CircleDot, muted()),
+        K::Mesh => (I::Box, mesh),
+        K::Light => (I::Lightbulb, light),
+        K::Sun => (I::Sun, light),
+        K::Camera => (I::Video, camera),
+        K::Script => (I::FileCode, script),
+        K::Canvas => (I::LayoutTemplate, ui),
+        K::UiElement => (I::Square, ui),
+        K::Image => (I::Image, ui),
+        K::Text => (I::Type, ui),
+        K::Button => (I::MousePointerClick, ui),
+        K::ScrollFrame => (I::ScrollText, ui),
+    }
 }

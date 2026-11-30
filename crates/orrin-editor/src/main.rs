@@ -8,9 +8,13 @@
 //! [`Runtime`]: orrin_core::runtime::Runtime
 
 #[cfg(target_os = "macos")]
+mod assets;
+#[cfg(target_os = "macos")]
 mod host;
 #[cfg(target_os = "macos")]
 mod keys;
+#[cfg(target_os = "macos")]
+mod panels;
 #[cfg(target_os = "macos")]
 mod theme;
 #[cfg(target_os = "macos")]
@@ -51,7 +55,7 @@ fn main() {
     let runtime = Runtime::new(project, false, console, gamepads, log_floor);
 
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
             theme::apply(cx);
