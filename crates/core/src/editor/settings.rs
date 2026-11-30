@@ -794,7 +794,7 @@ impl SettingsStore {
     }
 
     /// Keeps a change still waiting on the pointer, as the editor closes.
-    pub(super) fn flush(&mut self) {
+    pub fn flush(&mut self) {
         if self.unsaved {
             self.save();
         }

@@ -1,0 +1,438 @@
+//! The editor's one window: the engine under it, the panels over it, and the
+//! frame that ties the two together.
+//!
+//! The engine is ticked from GPUI's display-link callback, every vsync, and
+//! GPUI itself lays out and paints only when something calls `notify` — so a
+//! still editor costs the frame nothing, where egui rebuilt its whole UI on a
+//! cadence. The runtime's six stages run here in order, with the editor's own
+//! work (the fly camera, for now) where `Runtime`'s header says it belongs.
+
+use std::time::{Duration, Instant};
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::{Disableable, Selectable, Sizable, h_flex, v_flex};
+use gpui_kit::{
+    App, Context, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
+    KeyUpEvent, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent, SharedString, Styled, Window,
+    WindowControlArea, div, px,
+};
+use orrin_core::camera_controller::{CameraController, Modifiers};
+use orrin_core::editor::settings::SettingsStore;
+use orrin_core::gfx::RenderBackend;
+use orrin_core::gfx::vulkan::VulkanRenderer;
+use orrin_core::runtime::Runtime;
+use orrin_core::scene::{Camera, Diagnostics, InputState, Play, PlayState, PresentSettings};
+use orrin_core::stats::FrameStats;
+
+use crate::host::EngineView;
+use crate::{keys, theme};
+
+const LEFT_PANEL: Pixels = px(260.);
+const RIGHT_PANEL: Pixels = px(300.);
+/// The macOS traffic lights sit in the title bar's first stretch.
+const TRAFFIC_LIGHTS: Pixels = px(78.);
+
+pub struct Workspace {
+    /// Before `runtime`, so the renderer goes before the world it drew.
+    renderer: VulkanRenderer,
+    runtime: Runtime,
+    /// The NSView the renderer presents to, which must outlive it.
+    _view: EngineView,
+    camera: CameraController,
+    settings: SettingsStore,
+    viewport_focus: FocusHandle,
+    /// Where the pointer last was over the viewport, in window pixels, for
+    /// the motion the fly camera turns by.
+    pointer: Option<Point<Pixels>>,
+    shift: bool,
+    stats: Readout,
+}
+
+/// What the title bar says about the frame, refreshed twice a second rather
+/// than every frame so the readout does not make GPUI redraw at 120 Hz.
+#[derive(Default)]
+struct Readout {
+    shown: Option<Instant>,
+    text: SharedString,
+}
+
+impl Workspace {
+    pub fn new(
+        mut runtime: Runtime,
+        mut settings: SettingsStore,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let view = EngineView::below(window);
+        let extent = extent(window);
+
+        // Before the drawable exists, so the saved present mode is the one it
+        // is built with rather than a recreate on the first frame.
+        settings.current().apply_to_world(&runtime.world);
+        let present = *runtime.world.resource::<PresentSettings>();
+        let mut renderer = VulkanRenderer::windowed_metal(view.ns_view(), extent, present)
+            .unwrap_or_else(|reason| {
+                tracing::error!("the editor needs Metal and cannot start: {reason}");
+                std::process::exit(1);
+            });
+
+        let device = renderer.device_label();
+        runtime
+            .world
+            .resource_mut::<FrameStats>()
+            .set_device(device);
+        runtime.open_asset_database(orrin_core::asset_db::Target::of(&renderer));
+        settings.drive_blender(&runtime.world);
+        runtime.open_scene(&mut renderer);
+        let _scripts_dir = runtime.boot_scripting();
+        // The engine's own overlay is egui's; this editor draws none.
+        runtime.world.resource_mut::<Diagnostics>().overlay = false;
+        runtime.print_run_banner(&renderer, false);
+
+        let mut camera = CameraController::new();
+        camera.configure(settings.current().viewport);
+        camera.sync_from(&runtime.world.resource::<Camera>());
+
+        schedule(window, cx);
+        Self {
+            renderer,
+            runtime,
+            _view: view,
+            camera,
+            settings,
+            viewport_focus: cx.focus_handle(),
+            pointer: None,
+            shift: false,
+            stats: Readout::default(),
+        }
+    }
+
+    fn frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let extent = extent(window);
+        if extent != self.renderer.extent() && extent[0] > 0 && extent[1] > 0 {
+            self.renderer.resize(extent);
+        }
+        let Self {
+            renderer,
+            runtime,
+            camera,
+            ..
+        } = self;
+
+        let frame = runtime.begin_frame(renderer, |_| {});
+        if frame.scene_landed {
+            camera.sync_from(&runtime.world.resource::<Camera>());
+        }
+        camera.set_game_cursor(false);
+        let _reload = runtime.simulate(&frame, renderer.extent(), false, false);
+
+        camera.set_view_height(renderer.extent()[1]);
+        camera.update(&mut runtime.world.resource_mut::<Camera>(), frame.delta);
+
+        runtime.settle();
+        runtime.prepare(renderer);
+        runtime.render(renderer, None);
+        runtime.end_frame(renderer);
+
+        if self
+            .stats
+            .shown
+            .is_none_or(|shown| shown.elapsed() >= Duration::from_millis(500))
+        {
+            self.stats.shown = Some(Instant::now());
+            self.stats.text = readout(&self.runtime.world.resource::<FrameStats>()).into();
+            cx.notify();
+        }
+        schedule(window, cx);
+    }
+
+    fn play_state(&self) -> PlayState {
+        self.runtime.world.resource::<Play>().state()
+    }
+
+    fn set_play(&mut self, state: PlayState, cx: &mut Context<Self>) {
+        self.runtime.world.resource_mut::<Play>().set(state);
+        cx.notify();
+    }
+
+    fn step(&mut self, cx: &mut Context<Self>) {
+        self.runtime.world.resource_mut::<Play>().step();
+        cx.notify();
+    }
+
+    fn input(&self) -> std::cell::RefMut<'_, InputState> {
+        self.runtime.world.resource_mut::<InputState>()
+    }
+
+    fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.viewport_focus, cx);
+        let Some(button) = button_index(event.button) else {
+            return;
+        };
+        self.input().press_mouse_button(button);
+        self.camera.mouse_button(button, true, false);
+    }
+
+    fn mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
+        let Some(button) = button_index(event.button) else {
+            return;
+        };
+        self.input().release_mouse_button(button);
+        self.camera.mouse_button(button, false, false);
+    }
+
+    fn mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, _: &mut Context<Self>) {
+        let scale = window.scale_factor();
+        let at = (
+            f32::from(event.position.x) * scale,
+            f32::from(event.position.y) * scale,
+        );
+        if let Some(last) = self.pointer {
+            let delta = event.position - last;
+            let delta = (f32::from(delta.x) * scale, f32::from(delta.y) * scale);
+            self.input().add_mouse_motion(delta);
+            self.camera.mouse_motion(delta.0, delta.1);
+        }
+        self.pointer = Some(event.position);
+        self.input().move_cursor(at);
+        self.camera.cursor_moved(at.0, at.1);
+    }
+
+    fn scroll(&mut self, event: &ScrollEvent, _: &mut Window, _: &mut Context<Self>) {
+        // Notches, as a wheel reports them; a trackpad's pixels at the rate
+        // the winit host reads them.
+        let (x, y) = match event.delta {
+            ScrollDelta::Lines(lines) => (lines.x, lines.y),
+            ScrollDelta::Pixels(pixels) => (f32::from(pixels.x) / 50., f32::from(pixels.y) / 50.),
+        };
+        self.input().scroll_wheel((x, y));
+        self.camera.wheel(y, false);
+    }
+
+    fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, _: &mut Context<Self>) {
+        if let Some(code) = keys::engine_code(&event.keystroke.key) {
+            self.input().press(code);
+            self.camera.key(code, true, false);
+        }
+    }
+
+    fn key_up(&mut self, event: &KeyUpEvent, _: &mut Window, _: &mut Context<Self>) {
+        if let Some(code) = keys::engine_code(&event.keystroke.key) {
+            self.input().release(code);
+            self.camera.key(code, false, false);
+        }
+    }
+
+    fn modifiers(&mut self, event: &ModifiersChangedEvent, _: &mut Window, _: &mut Context<Self>) {
+        let held = event.modifiers;
+        self.camera.set_modifiers(Modifiers {
+            control: held.control,
+            alt: held.alt,
+            command: held.platform,
+        });
+        if held.shift != self.shift {
+            self.shift = held.shift;
+            let shift = keys::left_shift();
+            if held.shift {
+                self.input().press(shift);
+            } else {
+                self.input().release(shift);
+            }
+            self.camera.key(shift, held.shift, false);
+        }
+    }
+
+    fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let state = self.play_state();
+        let live = state != PlayState::Editing;
+        let title: SharedString = self
+            .runtime
+            .project()
+            .map_or_else(|| "Orrin".to_owned(), |project| project.name().to_owned())
+            .into();
+
+        let transport = h_flex()
+            .gap_1()
+            .child(
+                Button::new("play")
+                    .icon(if live {
+                        IconName::Square
+                    } else {
+                        IconName::Play
+                    })
+                    .ghost()
+                    .small()
+                    .tooltip(if live { "Stop" } else { "Play" })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let next = if live {
+                            PlayState::Editing
+                        } else {
+                            PlayState::Playing
+                        };
+                        this.set_play(next, cx);
+                    })),
+            )
+            .child(
+                Button::new("pause")
+                    .icon(IconName::Pause)
+                    .ghost()
+                    .small()
+                    .selected(state == PlayState::Paused)
+                    .disabled(!live)
+                    .tooltip("Pause")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let next = if state == PlayState::Paused {
+                            PlayState::Playing
+                        } else {
+                            PlayState::Paused
+                        };
+                        this.set_play(next, cx);
+                    })),
+            )
+            .child(
+                Button::new("step")
+                    .icon(IconName::StepForward)
+                    .ghost()
+                    .small()
+                    .disabled(state != PlayState::Paused)
+                    .tooltip("Step one frame")
+                    .on_click(cx.listener(|this, _, _, cx| this.step(cx))),
+            );
+
+        h_flex()
+            .id("title-bar")
+            .window_control_area(WindowControlArea::Drag)
+            .h(theme::TITLE_BAR)
+            .flex_none()
+            .pl(TRAFFIC_LIGHTS)
+            .pr_3()
+            .items_center()
+            .bg(theme::chrome())
+            .border_b_1()
+            .border_color(theme::hairline())
+            .child(
+                div()
+                    .flex_1()
+                    .text_color(theme::text())
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(title),
+            )
+            .child(transport)
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .justify_end()
+                    .font_family(theme::MONO)
+                    .text_size(px(11.))
+                    .text_color(theme::faint())
+                    .child(self.stats.text.clone()),
+            )
+    }
+
+    fn viewport(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        // Paints nothing: the engine's frame shows through.
+        div()
+            .id("viewport")
+            .track_focus(&self.viewport_focus)
+            .flex_1()
+            .h_full()
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::mouse_down))
+            .on_mouse_down(MouseButton::Middle, cx.listener(Self::mouse_down))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
+            .on_mouse_up(MouseButton::Right, cx.listener(Self::mouse_up))
+            .on_mouse_up(MouseButton::Middle, cx.listener(Self::mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
+            .on_mouse_up_out(MouseButton::Right, cx.listener(Self::mouse_up))
+            .on_mouse_up_out(MouseButton::Middle, cx.listener(Self::mouse_up))
+            .on_mouse_move(cx.listener(Self::mouse_move))
+            .on_scroll(cx.listener(Self::scroll))
+            .on_key_down(cx.listener(Self::key_down))
+            .on_key_up(cx.listener(Self::key_up))
+            .on_modifiers_changed(cx.listener(Self::modifiers))
+    }
+}
+
+/// The settings a session changed are kept when the window goes, as the egui
+/// editor keeps them.
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        self.settings.flush();
+    }
+}
+
+impl Render for Workspace {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .size_full()
+            .text_size(theme::TEXT_SIZE)
+            .text_color(theme::text())
+            .child(self.title_bar(cx))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(panel("Scene", LEFT_PANEL).border_r_1())
+                    .child(self.viewport(cx))
+                    .child(panel("Inspector", RIGHT_PANEL).border_l_1()),
+            )
+    }
+}
+
+fn panel(title: &'static str, width: Pixels) -> gpui_kit::Div {
+    v_flex()
+        .w(width)
+        .flex_none()
+        .h_full()
+        .bg(theme::surface())
+        .border_color(theme::hairline())
+        .child(
+            div()
+                .h(px(34.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .px_3()
+                .text_color(theme::muted())
+                .font_weight(FontWeight::MEDIUM)
+                .child(title),
+        )
+}
+
+fn readout(stats: &FrameStats) -> String {
+    let gpu = stats
+        .gpu_ms()
+        .map_or_else(|| "—".to_owned(), |ms| format!("{ms:.2}"));
+    format!("{:.0} fps   gpu {gpu} ms", stats.fps())
+}
+
+fn button_index(button: MouseButton) -> Option<u32> {
+    match button {
+        MouseButton::Left => Some(0),
+        MouseButton::Right => Some(1),
+        MouseButton::Middle => Some(2),
+        _ => None,
+    }
+}
+
+/// The window's size in device pixels, which the renderer's drawable is.
+fn extent(window: &Window) -> [u32; 2] {
+    let size = window.viewport_size();
+    let scale = window.scale_factor();
+    [
+        (f32::from(size.width) * scale).round() as u32,
+        (f32::from(size.height) * scale).round() as u32,
+    ]
+}
+
+fn schedule(window: &mut Window, cx: &mut Context<Workspace>) {
+    let this = cx.entity().downgrade();
+    window.on_next_frame(move |window, cx: &mut App| {
+        if let Some(this) = this.upgrade() {
+            this.update(cx, |workspace, cx| workspace.frame(window, cx));
+        }
+    });
+}

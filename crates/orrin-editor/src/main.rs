@@ -1,0 +1,82 @@
+//! Orrin's editor, in GPUI, over the engine's [`Runtime`].
+//!
+//! The boot is `App::run`'s, less what only a game or Vulkan needs: settings,
+//! then the log stream (whose floor is one of them), the thread pool, the
+//! project, the runtime. The window and everything in it is
+//! [`workspace::Workspace`].
+//!
+//! [`Runtime`]: orrin_core::runtime::Runtime
+
+#[cfg(target_os = "macos")]
+mod host;
+#[cfg(target_os = "macos")]
+mod keys;
+#[cfg(target_os = "macos")]
+mod theme;
+#[cfg(target_os = "macos")]
+mod workspace;
+
+#[cfg(target_os = "macos")]
+fn main() {
+    use gpui_kit::{
+        AppContext, Bounds, TitlebarOptions, WindowBackgroundAppearance, WindowBounds,
+        WindowOptions, point, px, size,
+    };
+    use orrin_core::editor::settings::SettingsStore;
+    use orrin_core::runtime::Runtime;
+
+    let (settings, heard) = SettingsStore::open(orrin_project::user::dir());
+    let startup = settings.current().startup.clone();
+    let log = orrin_core::logging::LogConfig::for_this_build_with(startup.log_floor());
+    let log_floor = log.min_level;
+    let console = orrin_core::logging::init(log);
+    for line in heard {
+        tracing::warn!("{line}");
+    }
+    orrin_core::threads::init_with(startup.threads());
+
+    let cwd = std::env::current_dir().unwrap_or_else(|err| {
+        tracing::error!("cannot read the current directory: {err}");
+        std::process::exit(1);
+    });
+    // A manifest that exists but doesn't load is fatal: silently falling back
+    // to the demo scene would hide the user's real project.
+    let project = orrin_project::Project::locate(&cwd).unwrap_or_else(|err| {
+        tracing::error!("{err}");
+        std::process::exit(1);
+    });
+    let gamepads = orrin_core::scene::input::Gamepads::new()
+        .inspect_err(|error| tracing::warn!("{error}"))
+        .ok();
+    let runtime = Runtime::new(project, false, console, gamepads, log_floor);
+
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::Assets)
+        .run(move |cx| {
+            gpui_kit::init(cx);
+            theme::apply(cx);
+            let bounds = Bounds::centered(None, size(px(1600.), px(960.)), cx);
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Orrin".into()),
+                    appears_transparent: true,
+                    traffic_light_position: Some(point(px(14.), px(13.))),
+                }),
+                window_background: WindowBackgroundAppearance::Transparent,
+                window_min_size: Some(size(px(900.), px(560.))),
+                ..Default::default()
+            };
+            gpui_kit::open_window(options, cx, |window, cx| {
+                cx.new(|cx| workspace::Workspace::new(runtime, settings, window, cx))
+            })
+            .expect("the editor's window opens");
+            cx.activate(true);
+        });
+}
+
+#[cfg(not(target_os = "macos"))]
+fn main() {
+    eprintln!("orrin-editor runs on macOS only for now; use `cargo run -p orrin-core` here");
+    std::process::exit(1);
+}

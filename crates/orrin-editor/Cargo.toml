@@ -1,0 +1,21 @@
+[package]
+name = "orrin-editor"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+# macOS only for now: the viewport sits under GPUI's window as an NSView of
+# the engine's own, and Windows and Linux have no equivalent yet. Elsewhere
+# the binary is a stub that says so, which keeps the workspace building on CI.
+[target.'cfg(target_os = "macos")'.dependencies]
+orrin-core = { path = "../core" }
+orrin-ecs.workspace = true
+orrin-project.workspace = true
+orrin-registry.workspace = true
+glam.workspace = true
+tracing.workspace = true
+gpui-kit = "0.12"
+raw-window-handle = "0.6"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSGeometry"] }
+objc2-app-kit = { version = "0.3", features = ["NSView", "NSResponder", "NSGraphics"] }

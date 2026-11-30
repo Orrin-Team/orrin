@@ -1,0 +1,174 @@
+//! The editor's one look: a dark, quiet palette, and gpui-component's tokens
+//! derived from it.
+//!
+//! A palette is a handful of named colours and nothing else: four greys for
+//! surfaces, three for text, one hairline, one accent, and the status hues.
+//! Every token gpui-component reads is set from those, so a component the
+//! editor has not styled yet still looks like the editor rather than like the
+//! library's default.
+//!
+//! `background` is transparent on purpose. The window's root surface paints
+//! it edge to edge, and the engine's frame is underneath that surface; panels
+//! paint [`surface`] themselves, so only the viewport shows through.
+
+use gpui_kit::component::theme::{Theme, ThemeMode};
+use gpui_kit::{App, Hsla, Pixels, Rgba, px, rgb, rgba};
+
+fn hsla(color: Rgba) -> Hsla {
+    color.into()
+}
+
+/// The window behind the panels: the title strip and the gaps between them.
+pub fn chrome() -> Hsla {
+    hsla(rgb(0x0f1012))
+}
+/// A panel.
+pub fn surface() -> Hsla {
+    hsla(rgb(0x151619))
+}
+/// Something raised off a panel: a field, a hovered row, a pressed button.
+pub fn raised() -> Hsla {
+    hsla(rgb(0x1d1f23))
+}
+/// A held control, or a row the pointer is pressing.
+pub fn pressed() -> Hsla {
+    hsla(rgb(0x25282d))
+}
+/// The one line between regions.
+pub fn hairline() -> Hsla {
+    hsla(rgb(0x222428))
+}
+pub fn text() -> Hsla {
+    hsla(rgb(0xe3e5e8))
+}
+/// Labels, secondary values.
+pub fn muted() -> Hsla {
+    hsla(rgb(0x8b8f97))
+}
+/// Hints and disabled text.
+pub fn faint() -> Hsla {
+    hsla(rgb(0x5b5f67))
+}
+pub fn accent() -> Hsla {
+    hsla(rgb(0x5b8cff))
+}
+/// The selection's fill: the accent, quietly.
+pub fn selection() -> Hsla {
+    hsla(rgba(0x5b8cff2e))
+}
+pub fn success() -> Hsla {
+    hsla(rgb(0x5fb55a))
+}
+pub fn warning() -> Hsla {
+    hsla(rgb(0xe8b34a))
+}
+pub fn danger() -> Hsla {
+    hsla(rgb(0xff7b72))
+}
+
+pub const TITLE_BAR: Pixels = px(38.);
+pub const TEXT_SIZE: Pixels = px(12.5);
+pub const MONO: &str = "Menlo";
+
+pub fn apply(cx: &mut App) {
+    Theme::change(ThemeMode::Dark, None, cx);
+    Theme::update(cx, |theme| {
+        theme.font_size = TEXT_SIZE;
+        theme.mono_font_family = MONO.into();
+        theme.mono_font_size = px(11.5);
+        theme.radius = px(4.);
+        theme.radius_lg = px(6.);
+        theme.shadow = false;
+
+        let transparent = Hsla::transparent_black();
+        let c = &mut theme.colors;
+        c.background = transparent;
+        c.foreground = text();
+        c.border = hairline();
+        c.ring = accent();
+        c.caret = accent();
+        c.selection = selection();
+        c.overlay = hsla(rgba(0x00000099));
+        c.window_border = hairline();
+
+        c.muted = raised();
+        c.muted_foreground = muted();
+        c.accent = raised();
+        c.accent_foreground = text();
+        c.primary = accent();
+        c.primary_hover = hsla(rgb(0x6f9bff));
+        c.primary_active = hsla(rgb(0x4c7de8));
+        c.primary_foreground = hsla(rgb(0x0b0c0e));
+        c.secondary = raised();
+        c.secondary_hover = pressed();
+        c.secondary_active = pressed();
+        c.secondary_foreground = text();
+
+        c.button = raised();
+        c.button_hover = pressed();
+        c.button_active = pressed();
+        c.button_foreground = text();
+        c.button_primary = accent();
+        c.button_primary_hover = c.primary_hover;
+        c.button_primary_active = c.primary_active;
+        c.button_primary_foreground = c.primary_foreground;
+        c.button_secondary = raised();
+        c.button_secondary_hover = pressed();
+        c.button_secondary_active = pressed();
+        c.button_secondary_foreground = text();
+
+        c.input = hairline();
+        c.popover = hsla(rgb(0x1a1c1f));
+        c.popover_foreground = text();
+
+        c.list = surface();
+        c.list_even = surface();
+        c.list_head = surface();
+        c.list_hover = raised();
+        c.list_active = selection();
+        c.list_active_border = transparent;
+        c.table = surface();
+        c.table_even = surface();
+        c.table_head = surface();
+        c.table_head_foreground = muted();
+        c.table_hover = raised();
+        c.table_active = selection();
+        c.table_active_border = transparent;
+        c.table_row_border = transparent;
+
+        c.tab_bar = surface();
+        c.tab = surface();
+        c.tab_active = surface();
+        c.tab_foreground = muted();
+        c.tab_active_foreground = text();
+        c.title_bar = chrome();
+        c.title_bar_border = hairline();
+        c.status_bar = chrome();
+        c.status_bar_border = hairline();
+        c.sidebar = surface();
+        c.sidebar_border = hairline();
+        c.sidebar_foreground = text();
+        c.sidebar_accent = raised();
+        c.sidebar_accent_foreground = text();
+
+        c.scrollbar = transparent;
+        c.scrollbar_thumb = hsla(rgba(0xffffff1f));
+        c.scrollbar_thumb_hover = hsla(rgba(0xffffff33));
+        c.slider_bar = accent();
+        c.slider_thumb = text();
+        c.switch = pressed();
+        c.switch_thumb = text();
+        c.progress_bar = accent();
+        c.skeleton = raised();
+        c.drag_border = accent();
+        c.drop_target = selection();
+        c.link = accent();
+        c.link_hover = c.primary_hover;
+        c.link_active = c.primary_active;
+
+        c.success = success();
+        c.warning = warning();
+        c.danger = danger();
+        c.info = accent();
+    });
+}
