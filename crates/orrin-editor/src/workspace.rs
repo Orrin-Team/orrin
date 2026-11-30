@@ -19,7 +19,9 @@ use gpui_kit::{
     WindowControlArea, div, px,
 };
 use orrin_core::camera_controller::{CameraController, Modifiers};
+use orrin_core::editor::session::EditorSession;
 use orrin_core::editor::settings::SettingsStore;
+use orrin_core::gfx::BackendChoice;
 use orrin_core::gfx::RenderBackend;
 use orrin_core::gfx::vulkan::VulkanRenderer;
 use orrin_core::runtime::Runtime;
@@ -37,15 +39,20 @@ const TRAFFIC_LIGHTS: Pixels = px(78.);
 pub struct Workspace {
     /// Before `runtime`, so the renderer goes before the world it drew.
     renderer: VulkanRenderer,
+    /// The editor this window draws: selection, history, the play fork, the
+    /// remote. It flushes the settings and waits for autosave as it goes.
+    session: EditorSession,
     runtime: Runtime,
     /// The NSView the renderer presents to, which must outlive it.
     _view: EngineView,
     camera: CameraController,
-    settings: SettingsStore,
     viewport_focus: FocusHandle,
     /// Where the pointer last was over the viewport, in window pixels, for
     /// the motion the fly camera turns by.
     pointer: Option<Point<Pixels>>,
+    /// Whether a button is held over the viewport, which defers prefs the
+    /// session would otherwise write mid-drag.
+    pointer_down: bool,
     shift: bool,
     stats: Readout,
 }
@@ -86,29 +93,40 @@ impl Workspace {
         runtime.open_asset_database(orrin_core::asset_db::Target::of(&renderer));
         settings.drive_blender(&runtime.world);
         runtime.open_scene(&mut renderer);
-        let _scripts_dir = runtime.boot_scripting();
+        let scripts_dir = runtime.boot_scripting();
         // The engine's own overlay is egui's; this editor draws none.
         runtime.world.resource_mut::<Diagnostics>().overlay = false;
         runtime.print_run_banner(&renderer, false);
 
+        let mut session = EditorSession::new(
+            runtime.project(),
+            scripts_dir,
+            settings,
+            BackendChoice::Metal,
+        );
+        session.offer_remote();
+
         let mut camera = CameraController::new();
-        camera.configure(settings.current().viewport);
+        camera.configure(session.fly_camera());
         camera.sync_from(&runtime.world.resource::<Camera>());
 
         schedule(window, cx);
         Self {
             renderer,
+            session,
             runtime,
             _view: view,
             camera,
-            settings,
             viewport_focus: cx.focus_handle(),
             pointer: None,
+            pointer_down: false,
             shift: false,
             stats: Readout::default(),
         }
     }
 
+    /// One frame, in the order `App` runs the egui editor's: see `Runtime`'s
+    /// header for what each stage has to come after.
     fn frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let extent = extent(window);
         if extent != self.renderer.extent() && extent[0] > 0 && extent[1] > 0 {
@@ -116,33 +134,72 @@ impl Workspace {
         }
         let Self {
             renderer,
+            session,
             runtime,
             camera,
+            pointer_down,
             ..
         } = self;
 
-        let frame = runtime.begin_frame(renderer, |_| {});
+        let extent = renderer.extent();
+        let frame = runtime.begin_frame(renderer, |world| {
+            session.feed_game_input(world, extent);
+        });
         if frame.scene_landed {
             camera.sync_from(&runtime.world.resource::<Camera>());
         }
         camera.set_game_cursor(false);
-        let _reload = runtime.simulate(&frame, renderer.extent(), false, false);
 
-        camera.set_view_height(renderer.extent()[1]);
+        let reload_requested = session.take_script_reload_request();
+        if let Some(reload) = runtime.simulate(&frame, extent, false, reload_requested) {
+            session.script_reloaded(reload.swapped, reload.message);
+        }
+        let commanded = session.serve_remote(&mut runtime.world, &runtime.registry);
+
+        let play_before = runtime.world.resource::<Play>().state();
+        session.update(&mut runtime.world, &runtime.registry, *pointer_down);
+        session.sync(*pointer_down);
+        camera.configure(session.fly_camera());
+        if session.take_camera_moved() {
+            camera.sync_from(&runtime.world.resource::<Camera>());
+        }
+
+        camera.set_view_height(extent[1]);
+        if camera.wants_pivot() {
+            camera.set_selection_centre(session.selection_centre(&runtime.world));
+        }
         camera.update(&mut runtime.world.resource_mut::<Camera>(), frame.delta);
 
         runtime.settle();
+        session.outline_colliders(&runtime.world);
         runtime.prepare(renderer);
+
+        if let Some(view) = session.take_screenshot_request() {
+            renderer.request_screenshot(view);
+        }
         runtime.render(renderer, None);
+        let reading = Instant::now();
+        if let Some(taken) = renderer.take_screenshot() {
+            session.screenshot_taken(taken, reading.elapsed());
+        }
         runtime.end_frame(renderer);
 
-        if self
+        if session.take_restart_request() || session.take_quit_request() {
+            cx.quit();
+        }
+
+        // The title bar shows the transport, so a change to it from anywhere
+        // — a button, a remote, a script — redraws it.
+        let play_changed = runtime.world.resource::<Play>().state() != play_before;
+        let readout_due = self
             .stats
             .shown
-            .is_none_or(|shown| shown.elapsed() >= Duration::from_millis(500))
-        {
+            .is_none_or(|shown| shown.elapsed() >= Duration::from_millis(500));
+        if readout_due {
             self.stats.shown = Some(Instant::now());
             self.stats.text = readout(&self.runtime.world.resource::<FrameStats>()).into();
+        }
+        if readout_due || play_changed || commanded {
             cx.notify();
         }
         schedule(window, cx);
@@ -152,22 +209,13 @@ impl Workspace {
         self.runtime.world.resource::<Play>().state()
     }
 
-    fn set_play(&mut self, state: PlayState, cx: &mut Context<Self>) {
-        self.runtime.world.resource_mut::<Play>().set(state);
-        cx.notify();
-    }
-
-    fn step(&mut self, cx: &mut Context<Self>) {
-        self.runtime.world.resource_mut::<Play>().step();
-        cx.notify();
-    }
-
     fn input(&self) -> std::cell::RefMut<'_, InputState> {
         self.runtime.world.resource_mut::<InputState>()
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.viewport_focus, cx);
+        self.pointer_down = true;
         let Some(button) = button_index(event.button) else {
             return;
         };
@@ -176,6 +224,7 @@ impl Workspace {
     }
 
     fn mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
+        self.pointer_down = false;
         let Some(button) = button_index(event.button) else {
             return;
         };
@@ -265,14 +314,7 @@ impl Workspace {
                     .ghost()
                     .small()
                     .tooltip(if live { "Stop" } else { "Play" })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let next = if live {
-                            PlayState::Editing
-                        } else {
-                            PlayState::Playing
-                        };
-                        this.set_play(next, cx);
-                    })),
+                    .on_click(cx.listener(|this, _, _, _| this.session.state.request_play())),
             )
             .child(
                 Button::new("pause")
@@ -282,14 +324,7 @@ impl Workspace {
                     .selected(state == PlayState::Paused)
                     .disabled(!live)
                     .tooltip("Pause")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let next = if state == PlayState::Paused {
-                            PlayState::Playing
-                        } else {
-                            PlayState::Paused
-                        };
-                        this.set_play(next, cx);
-                    })),
+                    .on_click(cx.listener(|this, _, _, _| this.session.state.request_pause())),
             )
             .child(
                 Button::new("step")
@@ -298,7 +333,7 @@ impl Workspace {
                     .small()
                     .disabled(state != PlayState::Paused)
                     .tooltip("Step one frame")
-                    .on_click(cx.listener(|this, _, _, cx| this.step(cx))),
+                    .on_click(cx.listener(|this, _, _, _| this.session.state.request_step())),
             );
 
         h_flex()
@@ -353,14 +388,6 @@ impl Workspace {
             .on_key_down(cx.listener(Self::key_down))
             .on_key_up(cx.listener(Self::key_up))
             .on_modifiers_changed(cx.listener(Self::modifiers))
-    }
-}
-
-/// The settings a session changed are kept when the window goes, as the egui
-/// editor keeps them.
-impl Drop for Workspace {
-    fn drop(&mut self) {
-        self.settings.flush();
     }
 }
 
