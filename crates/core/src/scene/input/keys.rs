@@ -264,6 +264,11 @@ pub fn key_by_name(name: &str) -> Option<u32> {
         .map(|key| key.code)
 }
 
+/// The canonical name of an engine key code, or `None` for a code no key has.
+pub fn key_name(code: u32) -> Option<&'static str> {
+    KEYS.iter().find(|key| key.code == code).map(|key| key.name)
+}
+
 /// The engine code for a winit key, or `None` for one the engine has no name
 /// for. Linear over the table, on an event that arrives at human speed.
 pub fn key_from_winit(code: KeyCode) -> Option<u32> {
