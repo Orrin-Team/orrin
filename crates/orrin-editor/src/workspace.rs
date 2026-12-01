@@ -89,6 +89,9 @@ pub struct Workspace {
     pub(crate) console: Console,
     pub(crate) assets: Assets,
     pub(crate) profiler: profiler::ProfilerPanel,
+    /// The selected entity's material on the renderer's sphere.
+    pub(crate) inspector_sphere: crate::sphere::Sphere,
+    pub(crate) previews: crate::previews::Previews,
     pub(crate) layouts: Layouts,
     /// A control raised a request whose effect shows only once the session
     /// has applied it, so the frame that applies it redraws.
@@ -240,6 +243,10 @@ impl Workspace {
             console: Console::default(),
             assets: Assets::default(),
             profiler: profiler::ProfilerPanel::default(),
+            inspector_sphere: crate::sphere::Sphere::new(
+                orrin_core::gfx::vulkan::material_preview::Viewer::Inspector,
+            ),
+            previews: crate::previews::Previews::default(),
             layouts,
             redraw_after_update: false,
             errors_seen: 0,
@@ -399,11 +406,18 @@ impl Workspace {
         session.state.outline.clear();
         overlay.wireframe = session.state.wireframe;
         overlay.material_previews = std::mem::take(&mut session.state.material_previews);
-        // The panels draw only when notified; the sphere is wanted every frame.
+        // The panels draw only when notified; a sphere is wanted every frame.
         if let Some(doc) = &mut self.shader {
             doc.resolve(&runtime.world);
-            overlay.material_previews
-                [orrin_core::gfx::vulkan::material_preview::Viewer::Shader as usize] = doc.subject;
+        }
+        for sphere in self
+            .shader
+            .as_ref()
+            .map(|doc| &doc.sphere)
+            .into_iter()
+            .chain([&self.inspector_sphere])
+        {
+            overlay.material_previews[sphere.viewer() as usize] = sphere.subject();
         }
         overlay.pixels_per_point = window.scale_factor();
         // With no viewport on screen there is no drawable to wait for.
@@ -414,7 +428,8 @@ impl Workspace {
         let pictured = self
             .shader
             .as_mut()
-            .is_some_and(|doc| doc.refresh_picture(renderer));
+            .is_some_and(|doc| doc.sphere.refresh(renderer))
+            | self.inspector_sphere.refresh(renderer);
         if let Some(taken) = renderer.take_screenshot() {
             session.screenshot_taken(taken, reading.elapsed());
         }

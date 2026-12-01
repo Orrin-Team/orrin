@@ -20,6 +20,10 @@ mod layout;
 #[cfg(target_os = "macos")]
 mod panels;
 #[cfg(target_os = "macos")]
+mod previews;
+#[cfg(target_os = "macos")]
+mod sphere;
+#[cfg(target_os = "macos")]
 mod theme;
 #[cfg(target_os = "macos")]
 mod workspace;

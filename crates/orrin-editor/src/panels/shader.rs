@@ -27,13 +27,14 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, ParentElement, SharedString, StatefulInteractiveElement,
-    Styled, Window, div, px,
+    AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use orrin_core::asset_db::{AssetDatabase, AssetKind};
 use orrin_core::gfx::surface::ParamKind;
-use orrin_core::gfx::vulkan::material_preview::{self, Orbit, Subject, Viewer};
+use orrin_core::gfx::vulkan::material_preview::Viewer;
+
+use crate::sphere::Sphere;
 use orrin_registry::AssetId;
 
 use crate::theme;
@@ -48,19 +49,11 @@ pub struct ShaderDoc {
     /// Which material the sphere is drawn as: `None` for the shader's
     /// defaults, else a material that uses it.
     on: Option<Option<AssetId>>,
-    pub(crate) orbit: Orbit,
-    /// Where a drag on the sphere last was.
-    dragging: Option<gpui_kit::Point<gpui_kit::Pixels>>,
     /// The material the panel chose to draw the sphere as, `None` for the
     /// shader's defaults; the frame looks its handle up again each time,
     /// because a handle is handed out pending and bound by a later update.
     chosen: Option<AssetId>,
-    /// What the frame asks the renderer to draw.
-    pub(crate) subject: Option<Subject>,
-    pub(crate) picture: Option<std::sync::Arc<gpui_kit::RenderImage>>,
-    /// When the picture was last read, and a read wanted sooner.
-    pub(crate) read_at: Option<std::time::Instant>,
-    pub(crate) read_now: bool,
+    pub(crate) sphere: Sphere,
     /// The errors the code is marked with, so it is marked again only when
     /// they change.
     marked: Vec<(Option<u32>, String)>,
@@ -70,52 +63,14 @@ impl ShaderDoc {
     /// What the sphere is drawn as this frame.
     pub fn resolve(&mut self, world: &orrin_ecs::World) {
         let Some(mut db) = world.get_resource_mut::<AssetDatabase>() else {
-            self.subject = None;
+            self.sphere.show(None);
             return;
         };
         let material = match self.chosen {
             Some(material) => db.material(material).ok(),
             None => db.shader_preview_material(self.id).ok(),
         };
-        let subject = material.map(|material| Subject {
-            material,
-            orbit: self.orbit,
-        });
-        if subject != self.subject {
-            self.read_now = true;
-        }
-        self.subject = subject;
-    }
-
-    /// Read the sphere back if it is due, as a GPUI image.
-    pub fn refresh_picture(
-        &mut self,
-        renderer: &mut orrin_core::gfx::vulkan::VulkanRenderer,
-    ) -> bool {
-        let due = self.read_now
-            || self
-                .read_at
-                .is_none_or(|at| at.elapsed() >= std::time::Duration::from_millis(500));
-        if self.subject.is_none() || !due {
-            return false;
-        }
-        let Some(mut rgba) = renderer.read_material_preview(Viewer::Shader) else {
-            return false;
-        };
-        self.read_now = false;
-        self.read_at = Some(std::time::Instant::now());
-        // GPUI draws BGRA.
-        for pixel in rgba.as_chunks_mut::<4>().0 {
-            pixel.swap(0, 2);
-        }
-        let side = material_preview::SIZE;
-        let Some(buffer) = image::RgbaImage::from_raw(side, side, rgba) else {
-            return false;
-        };
-        self.picture = Some(std::sync::Arc::new(gpui_kit::RenderImage::new(vec![
-            image::Frame::new(buffer),
-        ])));
-        true
+        self.sphere.show(material);
     }
 }
 
@@ -147,12 +102,7 @@ pub fn open(
         saved: text,
         on: None,
         chosen: None,
-        orbit: Orbit::default(),
-        dragging: None,
-        subject: None,
-        picture: None,
-        read_at: None,
-        read_now: true,
+        sphere: Sphere::new(Viewer::Shader),
         marked: Vec::new(),
     });
     cx.notify();
@@ -267,10 +217,6 @@ fn side(workspace: &mut Workspace, cx: &mut Context<Workspace>) -> AnyElement {
     if let Some(doc) = &mut workspace.shader {
         doc.chosen = chosen;
     }
-    let picture = workspace
-        .shader
-        .as_ref()
-        .and_then(|doc| doc.picture.clone());
 
     let shown = chosen
         .and_then(|material| users.iter().find(|(m, _)| *m == material))
@@ -300,48 +246,15 @@ fn side(workspace: &mut Workspace, cx: &mut Context<Workspace>) -> AnyElement {
             menu
         });
 
-    let sphere = div()
-        .id("shader-sphere")
-        .size(px(SPHERE))
-        .flex_none()
-        .rounded(px(6.))
-        .bg(theme::chrome())
-        .cursor_grab()
-        .overflow_hidden()
-        .map(|this| match picture {
-            Some(picture) => this.child(gpui_kit::img(picture).size_full()),
-            None => this.flex().items_center().justify_center().child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(theme::faint())
-                    .child("Drawing…"),
-            ),
-        })
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|this, event: &MouseDownEvent, _, _| {
-                if let Some(doc) = &mut this.shader {
-                    doc.dragging = Some(event.position);
-                }
-            }),
-        )
-        .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
-            let Some(doc) = &mut this.shader else {
-                return;
-            };
-            let (Some(from), true) = (
-                doc.dragging,
-                event.pressed_button == Some(MouseButton::Left),
-            ) else {
-                doc.dragging = None;
-                return;
-            };
-            let delta = event.position - from;
-            doc.dragging = Some(event.position);
-            doc.orbit = doc.orbit.dragged([f32::from(delta.x), f32::from(delta.y)]);
-            doc.read_now = true;
-            cx.notify();
-        }));
+    let sphere = match &workspace.shader {
+        Some(doc) => doc.sphere.element(
+            "shader-sphere",
+            SPHERE,
+            |workspace| workspace.shader.as_mut().map(|doc| &mut doc.sphere),
+            cx,
+        ),
+        None => div().into_any_element(),
+    };
 
     v_flex()
         .id("shader-side")

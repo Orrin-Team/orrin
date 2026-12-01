@@ -77,7 +77,39 @@ const FILTERS: [(AssetKind, &str); 8] = [
 /// What GPUI decodes, and so what a texture's tile can show.
 const PICTURES: [&str; 6] = ["png", "jpg", "jpeg", "gif", "bmp", "webp"];
 
+/// A tile dragged from the browser, for a slot that takes assets: Unity's
+/// object fields take one dropped on them.
+#[derive(Clone)]
+pub struct AssetDrag {
+    pub id: orrin_registry::AssetId,
+    pub kind: AssetKind,
+    name: SharedString,
+    picture: Option<crate::previews::Picture>,
+}
+
+impl gpui_kit::Render for AssetDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        h_flex()
+            .px_2()
+            .py_1()
+            .gap_2()
+            .items_center()
+            .rounded(px(5.))
+            .bg(theme::raised())
+            .border_1()
+            .border_color(theme::hairline())
+            .children(
+                self.picture
+                    .clone()
+                    .map(|picture| img(picture).size(px(20.)).rounded(px(3.))),
+            )
+            .child(self.name.clone())
+    }
+}
+
 struct Tile {
+    /// The import's thumbnail, for the kinds that have one.
+    picture: Option<crate::previews::Picture>,
     id: Option<orrin_registry::AssetId>,
     path: String,
     name: SharedString,
@@ -163,6 +195,7 @@ fn tiles(db: &AssetDatabase, here: &str, kind: Option<AssetKind>, query: &str) -
                 tint: theme::muted(),
                 folder: true,
                 kind: None,
+                picture: None,
             })
             .collect()
     };
@@ -187,6 +220,7 @@ fn tiles(db: &AssetDatabase, here: &str, kind: Option<AssetKind>, query: &str) -
                 tint,
                 folder: false,
                 kind: Some(entry.kind),
+                picture: None,
             }
         })
         .collect();
@@ -238,7 +272,10 @@ fn browser(
     };
     let here = workspace.assets.folder.clone();
     let kind = workspace.assets.kind;
-    let tiles = tiles(&db, &here, kind, &query);
+    let mut tiles = tiles(&db, &here, kind, &query);
+    for tile in &mut tiles {
+        tile.picture = tile.id.and_then(|id| workspace.previews.asset(&db, id));
+    }
     let root = db.dir().to_path_buf();
     drop(db);
 
@@ -552,14 +589,26 @@ fn tile_element(
         tint,
         folder,
         kind,
+        picture: thumbnail,
     } = tile;
     let name_for_open = name.clone();
-    let picture = (kind == Some(AssetKind::Texture))
+    // A texture GPUI can decode is shown from its file until its import has
+    // made a thumbnail.
+    let file = (kind == Some(AssetKind::Texture) && thumbnail.is_none())
         .then(|| root.join(&path))
         .filter(|file| {
             file.extension()
                 .and_then(|ext| ext.to_str())
                 .is_some_and(|ext| PICTURES.contains(&ext.to_ascii_lowercase().as_str()))
+        });
+    let dragged = id
+        .zip(kind)
+        .filter(|_| !folder)
+        .map(|(id, kind)| AssetDrag {
+            id,
+            kind,
+            name: name.clone(),
+            picture: thumbnail.clone(),
         });
     v_flex()
         .id(("asset", ix))
@@ -582,8 +631,11 @@ fn tile_element(
                 .justify_center()
                 .rounded(px(4.))
                 .overflow_hidden()
-                .map(|this| match picture {
-                    Some(file) => this.bg(theme::raised()).child(
+                .map(|this| match (thumbnail, file) {
+                    (Some(picture), _) => this
+                        .bg(theme::raised())
+                        .child(img(picture).size_full().object_fit(ObjectFit::Cover)),
+                    (None, Some(file)) => this.bg(theme::raised()).child(
                         img(file)
                             .size_full()
                             .object_fit(ObjectFit::Cover)
@@ -594,9 +646,12 @@ fn tile_element(
                                     .into_any_element()
                             }),
                     ),
-                    None => this.child(Icon::new(icon).size(px(28.)).text_color(tint)),
+                    (None, None) => this.child(Icon::new(icon).size(px(28.)).text_color(tint)),
                 }),
         )
+        .when_some(dragged, |this, dragged| {
+            this.on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+        })
         .when_some(kind.filter(|_| !folder), |this, kind| {
             this.child(
                 div()
