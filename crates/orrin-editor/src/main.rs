@@ -10,6 +10,8 @@
 #[cfg(target_os = "macos")]
 mod assets;
 #[cfg(target_os = "macos")]
+mod commands;
+#[cfg(target_os = "macos")]
 mod host;
 #[cfg(target_os = "macos")]
 mod keys;
@@ -59,6 +61,7 @@ fn main() {
         .run(move |cx| {
             gpui_kit::init(cx);
             theme::apply(cx);
+            commands::install(cx);
             let bounds = Bounds::centered(None, size(px(1600.), px(960.)), cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),

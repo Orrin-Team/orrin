@@ -31,7 +31,8 @@ use orrin_core::stats::FrameStats;
 use crate::host::EngineView;
 use crate::panels::hierarchy::{self, Hierarchy};
 use crate::panels::inspector::{self, Inspector};
-use crate::{keys, theme};
+use crate::{commands, keys, theme};
+use orrin_core::editor::state::SceneRequest;
 
 const LEFT_PANEL: Pixels = px(260.);
 const RIGHT_PANEL: Pixels = px(300.);
@@ -48,6 +49,8 @@ pub struct Workspace {
     /// The NSView the renderer presents to, which must outlive it.
     _view: EngineView,
     camera: CameraController,
+    /// The root's: where commands land when nothing deeper holds the keys.
+    focus: FocusHandle,
     viewport_focus: FocusHandle,
     /// Where the pointer last was over the viewport, in window pixels, for
     /// the motion the fly camera turns by.
@@ -115,12 +118,15 @@ impl Workspace {
         camera.sync_from(&runtime.world.resource::<Camera>());
 
         schedule(window, cx);
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
         Self {
             renderer,
             session,
             runtime,
             _view: view,
             camera,
+            focus,
             viewport_focus: cx.focus_handle(),
             pointer: None,
             pointer_down: false,
@@ -430,7 +436,58 @@ impl Render for Workspace {
             .child(inspector::render(self, cx));
         v_flex()
             .id("workspace")
+            .key_context(commands::context())
+            .track_focus(&self.focus)
             .size_full()
+            .on_action(cx.listener(|this, _: &commands::Save, _, _| {
+                this.session.state.request_scene(SceneRequest::Save);
+            }))
+            .on_action(cx.listener(|this, _: &commands::Undo, _, _| {
+                this.session.state.request_undo();
+            }))
+            .on_action(cx.listener(|this, _: &commands::Redo, _, _| {
+                this.session.state.request_redo();
+            }))
+            .on_action(cx.listener(|this, _: &commands::Delete, _, _| {
+                this.session.state.request_despawn_selection();
+            }))
+            .on_action(cx.listener(|this, _: &commands::Duplicate, _, _| {
+                this.session.state.request_duplicate();
+            }))
+            .on_action(cx.listener(|this, _: &commands::Copy, _, _| {
+                this.session.state.request_copy();
+            }))
+            .on_action(cx.listener(|this, _: &commands::Paste, _, _| {
+                this.session.state.request_paste();
+            }))
+            .on_action(cx.listener(|this, _: &commands::Frame, _, _| {
+                this.session.state.request_frame();
+            }))
+            .on_action(cx.listener(|this, _: &commands::SelectAll, _, cx| {
+                let order = this.hierarchy.order();
+                if let (Some(&first), Some(&last)) = (order.first(), order.last()) {
+                    let selection = &mut this.session.state.selection;
+                    selection.set(first);
+                    selection.extend_to(last, order);
+                }
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &commands::SelectNone, _, cx| {
+                this.session.state.selection.clear();
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &commands::Play, _, _| {
+                this.session.state.request_play();
+            }))
+            .on_action(cx.listener(|this, _: &commands::Pause, _, _| {
+                this.session.state.request_pause();
+            }))
+            .on_action(cx.listener(|this, _: &commands::Step, _, _| {
+                this.session.state.request_step();
+            }))
+            .on_action(cx.listener(|this, _: &commands::ReloadScripts, _, _| {
+                this.session.state.request_script_reload();
+            }))
             // Window-wide, so a drag that leaves the field it started on keeps
             // going and a release anywhere ends it.
             .capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, _, _| {
