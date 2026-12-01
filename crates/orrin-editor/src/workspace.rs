@@ -723,6 +723,7 @@ impl Workspace {
                     })
                     .ghost()
                     .small()
+                    .selected(live)
                     .tooltip(if live { "Stop" } else { "Play" })
                     .on_click(cx.listener(|this, _, _, _| this.session.state.request_play())),
             )
@@ -802,6 +803,17 @@ impl Workspace {
             .on_modifiers_changed(cx.listener(Self::modifiers))
             .when(self.play_state() == PlayState::Editing, |this| {
                 this.child(tools::render(self, cx))
+            })
+            // Unreal's play-in-editor outline: what is edited now is the
+            // game's fork, and Stop throws it away.
+            .when(self.play_state() != PlayState::Editing, |this| {
+                this.child(div().absolute().inset_0().border_2().border_color(
+                    if self.play_state() == PlayState::Paused {
+                        theme::warning()
+                    } else {
+                        theme::accent()
+                    },
+                ))
             })
     }
 }

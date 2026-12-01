@@ -26,11 +26,14 @@ pub struct Palette {
 
 #[derive(Clone)]
 enum Hit {
-    Command(&'static str, fn() -> Box<dyn Action>),
+    Command(&'static str, MakeAction),
     Entity(orrin_ecs::Entity, SharedString),
 }
 
-fn command_list() -> Vec<(&'static str, fn() -> Box<dyn Action>)> {
+/// How a listed command makes its action.
+type MakeAction = fn() -> Box<dyn Action>;
+
+fn command_list() -> Vec<(&'static str, MakeAction)> {
     vec![
         ("Play", || Box::new(commands::Play)),
         ("Pause", || Box::new(commands::Pause)),
