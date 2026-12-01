@@ -689,16 +689,38 @@ impl SettingsStore {
         state: &mut EditorState,
         themes: &mut ThemeSet,
     ) {
-        if !self.pushed {
-            self.applied.apply_to_world(world);
-            self.pushed = true;
-        }
         // Restyling mid-frame would leave the panels already drawn on the old
         // palette, so a pick is a request the editor drains after them.
         if let Some(name) = state.take_theme_request()
             && themes.names().any(|known| known == name)
         {
             state.settings.appearance.theme = (name != super::theme::BUILT_IN).then_some(name);
+        }
+        let pointer_down = ctx.input(|input| input.pointer.any_down());
+        if let Some((old, new)) = self.settle_model(world, state, pointer_down) {
+            if new.theme != old.theme && themes.select(new.theme_name()) {
+                super::theme::apply(ctx, themes.active());
+            }
+            if new.ui_scale != old.ui_scale {
+                ctx.set_zoom_factor(new.ui_scale);
+            }
+        }
+    }
+
+    /// Everything [`settle`](Self::settle) does that is not restyling a
+    /// toolkit, for a view that draws its own: apply what changed in
+    /// `state.settings` to the world and the autosave, and keep it once
+    /// `pointer_down` lets go. Returns the appearance before and after when
+    /// anything changed, for the view to restyle by.
+    pub fn settle_model(
+        &mut self,
+        world: &World,
+        state: &mut EditorState,
+        pointer_down: bool,
+    ) -> Option<(Appearance, Appearance)> {
+        if !self.pushed {
+            self.applied.apply_to_world(world);
+            self.pushed = true;
         }
         let settings = &mut state.settings;
         // The Profiler's present mode and the Scripts panel's checkbox edit
@@ -716,15 +738,10 @@ impl SettingsStore {
             settings.scripting.reload_after_rebuild = status.auto_reload;
         }
 
+        let mut changed = None;
         if *settings != self.applied {
             settings.sanitise();
-            let (old, new) = (&self.applied.appearance, &settings.appearance);
-            if new.theme != old.theme && themes.select(new.theme_name()) {
-                super::theme::apply(ctx, themes.active());
-            }
-            if new.ui_scale != old.ui_scale {
-                ctx.set_zoom_factor(new.ui_scale);
-            }
+            changed = Some((self.applied.appearance.clone(), settings.appearance.clone()));
             state.autosave.configure(settings.saving.every());
             settings.apply_to_world(world);
             self.applied.clone_from(settings);
@@ -736,9 +753,10 @@ impl SettingsStore {
                 state.link_error.clone_from(&self.link_error);
             }
         }
-        if self.unsaved && !ctx.input(|input| input.pointer.any_down()) {
+        if self.unsaved && !pointer_down {
             self.save();
         }
+        changed
     }
 
     /// Hand the asset database Blender's path and the live link now, and
@@ -785,11 +803,17 @@ impl SettingsStore {
         state: &mut EditorState,
         themes: &mut ThemeSet,
     ) {
+        self.begin_model(state);
+        themes.select(self.applied.appearance.theme_name());
+        ctx.set_zoom_factor(self.applied.appearance.ui_scale);
+    }
+
+    /// Hand `state` the settings as saved, for the panels to edit, and the
+    /// autosave its interval. [`begin`](Self::begin) less the restyle.
+    pub fn begin_model(&self, state: &mut EditorState) {
         state.settings.clone_from(&self.applied);
         state.started_with.clone_from(&self.applied.startup);
         state.link_error.clone_from(&self.link_error);
-        themes.select(self.applied.appearance.theme_name());
-        ctx.set_zoom_factor(self.applied.appearance.ui_scale);
         state.autosave.configure(self.applied.saving.every());
     }
 
