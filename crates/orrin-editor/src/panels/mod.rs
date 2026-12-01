@@ -4,6 +4,7 @@
 pub mod assets;
 pub mod console;
 pub mod hierarchy;
+pub mod import;
 pub mod inspector;
 pub mod palette;
 pub mod profiler;

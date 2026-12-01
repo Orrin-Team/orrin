@@ -36,6 +36,7 @@ use crate::host::{EngineView, RawMotion};
 use crate::panels::assets::{self, Assets};
 use crate::panels::console::{self, Console};
 use crate::panels::hierarchy::{self, Hierarchy};
+use crate::panels::import;
 use crate::panels::inspector::{self, Inspector};
 use crate::panels::palette::{self, Palette};
 use crate::panels::profiler;
@@ -96,6 +97,14 @@ pub struct Workspace {
     pub(crate) palette: Option<Palette>,
     pub(crate) settings_dialog: Option<SettingsDialog>,
     pub(crate) shader: Option<ShaderDoc>,
+    /// The asset the inspector shows instead of the selection: the last thing
+    /// clicked, as Unity's Inspector follows it.
+    pub(crate) inspecting_asset: Option<orrin_registry::AssetId>,
+    /// The mesh scale field of the asset inspected, kept across renders.
+    pub(crate) import_field: Option<(
+        orrin_registry::AssetId,
+        gpui_kit::Entity<gpui_kit::component::input::InputState>,
+    )>,
 }
 
 /// Which tool the region right of the viewport shows.
@@ -230,6 +239,8 @@ impl Workspace {
             palette: None,
             settings_dialog: None,
             shader: None,
+            inspecting_asset: None,
+            import_field: None,
         }
     }
 
@@ -365,7 +376,11 @@ impl Workspace {
         // The title bar shows the transport, so a change to it from anywhere
         // — a button, a remote, a script — redraws it.
         let play_changed = runtime.world.resource::<Play>().state() != play_before;
-        let edited = session.state.selection.entities() != selection_before.as_slice()
+        let selection_moved = session.state.selection.entities() != selection_before.as_slice();
+        if selection_moved {
+            self.inspecting_asset = None;
+        }
+        let edited = selection_moved
             || session.state.history.version() != history_before
             || (session.state.pending_close() || session.state.pending_open().is_some())
                 != asking_before;
@@ -397,6 +412,7 @@ impl Workspace {
         modifiers: gpui_kit::Modifiers,
         cx: &mut Context<Self>,
     ) {
+        self.inspecting_asset = None;
         let selection = &mut self.session.state.selection;
         if modifiers.platform {
             selection.toggle(entity);
@@ -908,7 +924,10 @@ impl Render for Workspace {
             );
         let side_tabs = self.side_tabs(cx);
         let side_body = match self.side {
-            Side::Inspector => inspector::render(self, window, cx),
+            Side::Inspector => match self.inspecting_asset {
+                Some(id) => import::render(self, id, window, cx),
+                None => inspector::render(self, window, cx),
+            },
             Side::Render => inspector::render_settings(self, window, cx),
         };
         let inspector = v_flex()

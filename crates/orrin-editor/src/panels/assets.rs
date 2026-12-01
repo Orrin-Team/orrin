@@ -252,6 +252,9 @@ fn tile_element(
                 }
             } else {
                 this.assets.selected = Some(path.clone());
+                if let Some(id) = id {
+                    this.inspecting_asset = Some(id);
+                }
             }
             cx.notify();
         }))
