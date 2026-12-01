@@ -167,6 +167,10 @@ pub struct CaptureSettings {
     /// where a reflection has the fewest rays that hit anything, and the
     /// sweep's own row has one sphere of it against nine that say nothing.
     pub rough_metal_sweep: bool,
+    /// Whether every `Animator` is taken off after the scene is built, so the
+    /// skinned meshes draw their bind pose through the static path: the other
+    /// half of a capture of a posed scene, from the same build.
+    pub bind_pose: bool,
 }
 
 /// A reflective finish for the rig's ground, all metal so the reflection is
@@ -216,6 +220,7 @@ impl Default for CaptureSettings {
             surface_time: Some(0.0),
             floor: None,
             rough_metal_sweep: false,
+            bind_pose: false,
         }
     }
 }
@@ -304,6 +309,15 @@ pub fn prepare(world: &mut World, renderer: &mut VulkanRenderer, settings: &Capt
     }
     if settings.rough_metal_sweep {
         refinish_sweep(world, renderer);
+    }
+    if settings.bind_pose {
+        let animated: Vec<_> = world
+            .entities()
+            .filter(|&entity| world.has::<crate::scene::Animator>(entity))
+            .collect();
+        for entity in animated {
+            world.remove::<crate::scene::Animator>(entity);
+        }
     }
     if let Some(camera) = settings.camera {
         world.insert_resource(camera);
@@ -436,7 +450,12 @@ pub fn render(
         // only local ones — the propagation that derives them is a system, not
         // something spawning does. Without it every renderable fails the query
         // and the frame is a skybox with nothing in front of it.
+        //
+        // Poses first, held at their authored times as the editor holds them,
+        // so an attachment propagates from where its joint is this frame.
+        crate::scene::animation::animate(world, 0.0, false);
         crate::scene::propagate_transforms(world);
+        crate::scene::animation::sync_skinning(world, renderer);
         systems::extract_lighting(world, &mut lighting);
         let camera = *world.resource::<Camera>();
         systems::extract_geometry(world, aspect, &mut geometry);

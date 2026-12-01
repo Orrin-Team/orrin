@@ -21,8 +21,8 @@
 //! BC5 where the device has block compression, RGBA8 where it does not (see
 //! `asset_db::texture`) — in the standard container, so it opens in KTX tools
 //! (see `asset_db::ktx`). A mesh is its vertices and indices exactly as
-//! [`CpuMesh`] holds them, behind a short header; no standard container is
-//! worth a parser for that. What the cache saves is the work: a decode, a mip
+//! [`CpuMesh`] holds them, behind a short header, and then its skin and clips
+//! where it has them; no standard container is worth a parser for that. What the cache saves is the work: a decode, a mip
 //! chain and a compression are tens of milliseconds to seconds where reading
 //! the artifact is a copy. When a layout changes, [`FORMAT`] moves, which
 //! reimports everything once. A surface shader is the
@@ -31,15 +31,20 @@
 //! compile, a third of a second a shader.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use xxhash_rust::xxh3::Xxh3;
 
 use super::ktx;
+use crate::geom::Aabb;
 use crate::gfx::surface::SurfaceArtifact;
 use crate::gfx::thumbnail::{Pixels, Thumbnail};
 use crate::gfx::{TexelFormat, Vertex};
 use crate::scene::CpuMesh;
+use crate::scene::animation::{
+    Clip, Influence, Interpolation, Joint, MeshAnimation, Property, Skeleton, Skin, Track,
+};
 
 /// The artifact layout's version, hashed into every key: bumping it makes every
 /// existing artifact unreachable rather than misread.
@@ -159,6 +164,12 @@ impl Artifact {
         for index in &mesh.indices {
             out.extend_from_slice(&index.to_le_bytes());
         }
+        let mut animation = Vec::new();
+        if let Some(clips) = &mesh.animation {
+            write_animation(&mut animation, clips);
+        }
+        out.extend_from_slice(&(animation.len() as u32).to_le_bytes());
+        out.extend_from_slice(&animation);
         out
     }
 
@@ -219,7 +230,19 @@ impl Artifact {
                     .iter()
                     .map(|chunk| u32::from_le_bytes(*chunk))
                     .collect();
-                Self::Mesh(CpuMesh::new(vertices, indices))
+                let mut mesh = CpuMesh::new(vertices, indices);
+                let animation = reader.u32()? as usize;
+                if animation > 0 {
+                    let mut section = Reader {
+                        bytes: reader.take(animation)?,
+                        at: 0,
+                    };
+                    mesh.animation = Some(Arc::new(read_animation(&mut section)?));
+                    if section.at != section.bytes.len() {
+                        return Err("has bytes past the end of its animation".to_owned());
+                    }
+                }
+                Self::Mesh(mesh)
             }
             other => return Err(format!("holds an artifact of unknown kind {other}")),
         };
@@ -399,6 +422,221 @@ impl<'a> Reader<'a> {
     fn u32(&mut self) -> Result<u32, String> {
         Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))
     }
+
+    fn u16(&mut self) -> Result<u16, String> {
+        Ok(u16::from_le_bytes(self.take(2)?.try_into().unwrap()))
+    }
+
+    fn u8(&mut self) -> Result<u8, String> {
+        Ok(self.take(1)?[0])
+    }
+
+    fn f32(&mut self) -> Result<f32, String> {
+        Ok(f32::from_le_bytes(self.take(4)?.try_into().unwrap()))
+    }
+
+    fn floats<const N: usize>(&mut self) -> Result<[f32; N], String> {
+        let mut out = [0.0; N];
+        for value in &mut out {
+            *value = self.f32()?;
+        }
+        Ok(out)
+    }
+
+    fn string(&mut self) -> Result<String, String> {
+        let len = self.u32()? as usize;
+        String::from_utf8(self.take(len)?.to_vec())
+            .map_err(|_| "names something in text that is not UTF-8".to_owned())
+    }
+
+    /// A count of items at least `size` bytes each, refused when the rest of
+    /// the file could not hold that many — so a corrupt count is an error
+    /// rather than an allocation of gigabytes.
+    fn count(&mut self, size: usize) -> Result<usize, String> {
+        let count = self.u32()? as usize;
+        if count.saturating_mul(size) > self.bytes.len() - self.at {
+            return Err(cut_short());
+        }
+        Ok(count)
+    }
+}
+
+/// A mesh's skin and clips, after its indices. Floats little-endian, names
+/// length-prefixed, and every list counted, as the rest of the mesh is.
+fn write_animation(out: &mut Vec<u8>, animation: &MeshAnimation) {
+    let u32 = |out: &mut Vec<u8>, v: u32| out.extend_from_slice(&v.to_le_bytes());
+    let f32s = |out: &mut Vec<u8>, values: &[f32]| {
+        for value in values {
+            out.extend_from_slice(&value.to_le_bytes());
+        }
+    };
+    let string = |out: &mut Vec<u8>, text: &str| {
+        out.extend_from_slice(&(text.len() as u32).to_le_bytes());
+        out.extend_from_slice(text.as_bytes());
+    };
+    match &animation.skin {
+        None => out.push(0),
+        Some(skin) => {
+            out.push(1);
+            u32(out, skin.skeleton.joints.len() as u32);
+            for (joint, inverse) in skin
+                .skeleton
+                .joints
+                .iter()
+                .zip(&skin.skeleton.inverse_binds)
+            {
+                string(out, &joint.name);
+                out.extend_from_slice(&joint.parent.unwrap_or(u16::MAX).to_le_bytes());
+                f32s(out, &joint.rest.translation.to_array());
+                f32s(out, &joint.rest.rotation.to_array());
+                f32s(out, &joint.rest.scale.to_array());
+                match joint.offset {
+                    None => out.push(0),
+                    Some(offset) => {
+                        out.push(1);
+                        f32s(out, &offset.to_cols_array());
+                    }
+                }
+                f32s(out, &inverse.to_cols_array());
+            }
+            u32(out, skin.influences.len() as u32);
+            for influence in &skin.influences {
+                for joint in influence.joints {
+                    out.extend_from_slice(&joint.to_le_bytes());
+                }
+                f32s(out, &influence.weights);
+            }
+            for bounds in &skin.joint_bounds {
+                f32s(out, &bounds.min.to_array());
+                f32s(out, &bounds.max.to_array());
+            }
+        }
+    }
+    u32(out, animation.clips.len() as u32);
+    for clip in &animation.clips {
+        string(out, &clip.name);
+        u32(out, clip.tracks.len() as u32);
+        for track in &clip.tracks {
+            string(out, &track.joint);
+            out.push(match track.property {
+                Property::Translation => 0,
+                Property::Rotation => 1,
+                Property::Scale => 2,
+            });
+            out.push(match track.interpolation {
+                Interpolation::Step => 0,
+                Interpolation::Linear => 1,
+                Interpolation::CubicSpline => 2,
+            });
+            u32(out, track.times.len() as u32);
+            f32s(out, &track.times);
+            u32(out, track.values.len() as u32);
+            for value in &track.values {
+                f32s(out, &value.to_array());
+            }
+        }
+    }
+}
+
+fn read_animation(reader: &mut Reader) -> Result<MeshAnimation, String> {
+    use glam::{Mat4, Quat, Vec3, Vec4};
+    let skin = match reader.u8()? {
+        0 => None,
+        _ => {
+            let count = reader.count(2 + 40 + 1 + 64)?;
+            let mut joints = Vec::with_capacity(count);
+            let mut inverse_binds = Vec::with_capacity(count);
+            for _ in 0..count {
+                let name = reader.string()?;
+                let parent = reader.u16()?;
+                let rest = crate::scene::Transform {
+                    translation: Vec3::from_array(reader.floats()?),
+                    rotation: Quat::from_array(reader.floats()?),
+                    scale: Vec3::from_array(reader.floats()?),
+                };
+                let offset = match reader.u8()? {
+                    0 => None,
+                    _ => Some(Mat4::from_cols_array(&reader.floats()?)),
+                };
+                joints.push(Joint {
+                    name,
+                    parent: (parent != u16::MAX).then_some(parent),
+                    rest,
+                    offset,
+                });
+                inverse_binds.push(Mat4::from_cols_array(&reader.floats()?));
+            }
+            let influences = (0..reader.count(24)?)
+                .map(|_| {
+                    Ok(Influence {
+                        joints: [reader.u16()?, reader.u16()?, reader.u16()?, reader.u16()?],
+                        weights: reader.floats()?,
+                    })
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            let joint_bounds = (0..count)
+                .map(|_| {
+                    Ok(Aabb {
+                        min: glam::Vec3A::from_array(reader.floats()?),
+                        max: glam::Vec3A::from_array(reader.floats()?),
+                    })
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            Some(Skin {
+                skeleton: Skeleton {
+                    joints,
+                    inverse_binds,
+                },
+                influences,
+                joint_bounds,
+            })
+        }
+    };
+    let clips = (0..reader.count(8)?)
+        .map(|_| {
+            let name = reader.string()?;
+            let tracks = (0..reader.count(14)?)
+                .map(|_| {
+                    let joint = reader.string()?;
+                    let property = match reader.u8()? {
+                        0 => Property::Translation,
+                        1 => Property::Rotation,
+                        _ => Property::Scale,
+                    };
+                    let interpolation = match reader.u8()? {
+                        0 => Interpolation::Step,
+                        1 => Interpolation::Linear,
+                        _ => Interpolation::CubicSpline,
+                    };
+                    let times = (0..reader.count(4)?)
+                        .map(|_| reader.f32())
+                        .collect::<Result<Vec<_>, String>>()?;
+                    let values = (0..reader.count(16)?)
+                        .map(|_| reader.floats().map(Vec4::from_array))
+                        .collect::<Result<Vec<_>, String>>()?;
+                    let per_key = if interpolation == Interpolation::CubicSpline {
+                        3
+                    } else {
+                        1
+                    };
+                    if times.is_empty() || values.len() != times.len() * per_key {
+                        return Err(format!(
+                            "has a track of `{joint}` whose keys and values do not match"
+                        ));
+                    }
+                    Ok(Track {
+                        joint,
+                        property,
+                        interpolation,
+                        times,
+                        values,
+                    })
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            Ok(Clip::new(name, tracks))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok(MeshAnimation { skin, clips })
 }
 
 #[cfg(test)]

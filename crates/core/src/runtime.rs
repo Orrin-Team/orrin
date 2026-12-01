@@ -238,6 +238,8 @@ impl Runtime {
         world.insert_resource(MotionBlurSettings::default());
         world.insert_resource(DofSettings::default());
         world.insert_resource(FogSettings::default());
+        world.insert_resource(crate::scene::animation::Animation::default());
+        world.insert_resource(crate::scene::animation::AnimationLibrary::default());
         // `ORRIN_HDRI` names an environment relative to the assets directory,
         // the same env-var-over-default shape the scripts directory and entry
         // type resolve by. It exists because nothing persists the choice yet:
@@ -782,6 +784,33 @@ impl Runtime {
         #[cfg(not(feature = "scripting"))]
         let reload = None;
 
+        // After the tick, so a time or a weight a script set is the pose
+        // this frame draws. Evaluated in edit mode too, without advancing,
+        // so the editor shows the pose at the authored time.
+        {
+            profile_scope!("animation");
+            let live = self.world.resource::<crate::scene::Play>().is_live();
+            if live
+                && let Some(mut animation) = self
+                    .world
+                    .get_resource_mut::<crate::scene::animation::Animation>()
+            {
+                animation.stop_preview();
+            }
+            // Edit mode advances nothing but a preview, which runs on the
+            // real clock rather than a game time that stands still.
+            let dt = if simulate { game_delta } else { frame.delta };
+            crate::scene::animation::animate(&self.world, dt, simulate);
+            if !simulate
+                && !live
+                && let Some(mut animation) = self
+                    .world
+                    .get_resource_mut::<crate::scene::animation::Animation>()
+            {
+                animation.clear_events();
+            }
+        }
+
         // After the tick, so a tween started in it moves this frame,
         // and before the layout, which draws where it moved to. A
         // paused game's tweens hold; a stopped one's are gone with the
@@ -849,6 +878,13 @@ impl Runtime {
         {
             profile_scope!("assets");
             crate::asset_db::service(&self.world, renderer);
+        }
+        // After the service, so a skinned mesh that landed this frame is
+        // skinned this frame, and before extraction, which draws each animated
+        // entity's span in place of its mesh.
+        {
+            profile_scope!("skinning");
+            crate::scene::animation::sync_skinning(&self.world, renderer);
         }
         // After the service, with the backend in hand, for the same
         // reason: an image the tick drew first gets its slot here. The

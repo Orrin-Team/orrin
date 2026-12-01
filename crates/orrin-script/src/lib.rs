@@ -299,6 +299,41 @@ pub struct OrrinApi {
     // `physics_shape_cast` writes a `CRaycastHit` of the size given.
     pub physics_overlap: extern "C" fn(*const CShapeQuery, u32, *mut CEntity, u32) -> u32,
     pub physics_shape_cast: extern "C" fn(*const CShapeQuery, u32, *mut CRaycastHit, u32) -> bool,
+    // Animation, appended after the shape queries. A clip is named by its
+    // asset's 16 bytes and a UTF-8 name of the given length, `story_float`'s
+    // protocol. `animator_play` makes it the entity's one layer, at full
+    // weight from its start; `animator_crossfade` ramps it to full over the
+    // seconds given while every other layer ramps out, reusing a layer that
+    // already plays it. Both return the layer's index, or -1, and neither adds
+    // an `Animator`: the entity must have one. A layer's numbers are read and
+    // written as a `CAnimatorLayer` of the size given. `animator_joint` writes
+    // a joint's transform in the entity's model space, as last evaluated.
+    pub animator_play: extern "C" fn(CEntity, *const u8, *const u8, u32, bool) -> i32,
+    pub animator_crossfade: extern "C" fn(CEntity, *const u8, *const u8, u32, f32, bool) -> i32,
+    pub animator_layer_count: extern "C" fn(CEntity) -> u32,
+    pub animator_get_layer: extern "C" fn(CEntity, u32, *mut CAnimatorLayer, u32) -> bool,
+    pub animator_set_layer: extern "C" fn(CEntity, u32, *const CAnimatorLayer, u32) -> bool,
+    pub animator_joint: extern "C" fn(CEntity, *const u8, u32, *mut CTransform) -> bool,
+    // Animation graphs, appended after the animator. A parameter is named by
+    // UTF-8 and its length; a bool or a trigger is set by whether the value is
+    // non-zero, and reads back as nought or one. `animator_state` writes the
+    // current state's name by `get_tag`'s protocol: its length, or -1 where
+    // no graph runs.
+    pub animator_set_parameter: extern "C" fn(CEntity, *const u8, u32, f32) -> bool,
+    pub animator_get_parameter: extern "C" fn(CEntity, *const u8, u32, *mut f32) -> bool,
+    pub animator_state: extern "C" fn(CEntity, *mut u8, i32) -> i32,
+    // Root motion and IK, appended after the graphs. `animator_root_motion`
+    // returns -1 without an `Animator`, else whether root motion is on, and
+    // when it is writes the last advancing frame's motion as x, y, z in the
+    // entity's model space and the turn in degrees. `animator_set_ik` sets the
+    // goal of its kind (0 two-bone, 1 look-at) on the joint named by UTF-8 to
+    // the world position and weight given, adding it to the entity's
+    // `AnimatorIk`, which must exist; `animator_clear_ik` removes every goal
+    // on the joint.
+    pub animator_set_root_motion: extern "C" fn(CEntity, bool) -> bool,
+    pub animator_root_motion: extern "C" fn(CEntity, *mut [f32; 4]) -> i32,
+    pub animator_set_ik: extern "C" fn(CEntity, *const u8, u32, u32, f32, f32, f32, f32) -> bool,
+    pub animator_clear_ik: extern "C" fn(CEntity, *const u8, u32) -> bool,
 }
 
 /// The handle `action_id` returns when there is no engine behind the table.
@@ -421,12 +456,102 @@ pub fn default_api() -> OrrinApi {
         set_time_scale: stub_audio_volume,
         scroll_delta: stub_mouse_delta,
         physics_overlap: stub_physics_overlap,
+        animator_play: stub_animator_play,
+        animator_crossfade: stub_animator_crossfade,
+        animator_layer_count: stub_animator_layer_count,
+        animator_get_layer: stub_animator_get_layer,
+        animator_set_layer: stub_animator_set_layer,
+        animator_joint: stub_animator_joint,
+        animator_set_parameter: stub_animator_set_parameter,
+        animator_get_parameter: stub_animator_get_parameter,
+        animator_state: stub_animator_state,
+        animator_set_root_motion: stub_animator_set_root_motion,
+        animator_root_motion: stub_animator_root_motion,
+        animator_set_ik: stub_animator_set_ik,
+        animator_clear_ik: stub_animator_clear_ik,
         physics_shape_cast: stub_physics_shape_cast,
     }
 }
 
 extern "C" fn stub_time_scale() -> f32 {
     1.0
+}
+
+extern "C" fn stub_animator_play(_: CEntity, _: *const u8, _: *const u8, _: u32, _: bool) -> i32 {
+    -1
+}
+
+extern "C" fn stub_animator_crossfade(
+    _: CEntity,
+    _: *const u8,
+    _: *const u8,
+    _: u32,
+    _: f32,
+    _: bool,
+) -> i32 {
+    -1
+}
+
+extern "C" fn stub_animator_layer_count(_: CEntity) -> u32 {
+    0
+}
+
+extern "C" fn stub_animator_get_layer(_: CEntity, _: u32, _: *mut CAnimatorLayer, _: u32) -> bool {
+    false
+}
+
+extern "C" fn stub_animator_set_layer(
+    _: CEntity,
+    _: u32,
+    _: *const CAnimatorLayer,
+    _: u32,
+) -> bool {
+    false
+}
+
+extern "C" fn stub_animator_joint(_: CEntity, _: *const u8, _: u32, _: *mut CTransform) -> bool {
+    false
+}
+
+extern "C" fn stub_animator_set_parameter(_: CEntity, _: *const u8, _: u32, _: f32) -> bool {
+    false
+}
+
+extern "C" fn stub_animator_get_parameter(_: CEntity, _: *const u8, _: u32, _: *mut f32) -> bool {
+    false
+}
+
+extern "C" fn stub_animator_state(_: CEntity, _: *mut u8, _: i32) -> i32 {
+    -1
+}
+
+extern "C" fn stub_animator_set_root_motion(_: CEntity, _: bool) -> bool {
+    false
+}
+
+extern "C" fn stub_animator_root_motion(_: CEntity, _: *mut [f32; 4]) -> i32 {
+    -1
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the ABI's shape: a joint, a kind, a position and a weight"
+)]
+extern "C" fn stub_animator_set_ik(
+    _: CEntity,
+    _: *const u8,
+    _: u32,
+    _: u32,
+    _: f32,
+    _: f32,
+    _: f32,
+    _: f32,
+) -> bool {
+    false
+}
+
+extern "C" fn stub_animator_clear_ik(_: CEntity, _: *const u8, _: u32) -> bool {
+    false
 }
 
 extern "C" fn stub_physics_overlap(_: *const CShapeQuery, _: u32, _: *mut CEntity, _: u32) -> u32 {
@@ -1248,6 +1373,18 @@ pub struct CCollider {
     pub layer: u32,
 }
 
+/// One layer of an `Animator` as a script reads and writes it; matches C#
+/// `Orrin.AnimatorLayer`. `fade` is weight per second, and `looping` a flag.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CAnimatorLayer {
+    pub time: f32,
+    pub speed: f32,
+    pub weight: f32,
+    pub fade: f32,
+    pub looping: u32,
+}
+
 /// What `physics_raycast` hit; matches C# `Orrin.RaycastHit`.
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -1368,6 +1505,7 @@ impl Hooks {
     pub const FIXED_UPDATE: Self = Self(1);
     pub const COLLISION_STAY: Self = Self(1 << 1);
     pub const TRIGGER_STAY: Self = Self(1 << 2);
+    pub const ANIMATION_EVENT: Self = Self(1 << 3);
 
     pub fn from_bits(bits: u32) -> Self {
         Self(bits)
@@ -1485,6 +1623,10 @@ pub struct ScriptHost {
     trigger_stay_fn: extern "system" fn(u64, *const CCollision) -> u8,
     // Returns 0 handled, 1 faulted, 2 not handled; see `Delivery`.
     pointer_fn: extern "system" fn(u64, u32, *const CPointerEvent) -> u8,
+    // An animation event: its kind (C# `Orrin.AnimationEventKind`), then its
+    // name and its clip as UTF-8 slices the call borrows. Made only to a type
+    // whose `Hooks` has `ANIMATION_EVENT`.
+    animation_event_fn: extern "system" fn(u64, u32, *const u8, u32, *const u8, u32) -> u8,
     // Runs and forgets whatever the game asked to happen when tween `id`
     // finished. Contains its own exceptions, like the hooks.
     tween_complete_fn: extern "system" fn(u64),
@@ -1570,7 +1712,7 @@ impl ScriptHost {
         let (
             init, create_fn, start_fn, update_fn, enable_fn, disable_fn,
             collision_enter_fn, collision_exit_fn, trigger_enter_fn, trigger_exit_fn,
-            fixed_update_fn, collision_stay_fn, trigger_stay_fn, pointer_fn,
+            fixed_update_fn, collision_stay_fn, trigger_stay_fn, pointer_fn, animation_event_fn,
             tween_complete_fn, story_names_fn, story_build_fn,
             test_list_fn, test_begin_fn, test_resume_fn, test_abandon_fn, test_failure_fn,
             destroy,
@@ -1635,6 +1777,10 @@ impl ScriptHost {
                 *loader.get_function_with_unmanaged_callers_only::<extern "system" fn(u64, u32, *const CPointerEvent) -> u8>(
                     pdcstr!("Orrin.Behaviours, Orrin"),
                     pdcstr!("Pointer"),
+                )?,
+                *loader.get_function_with_unmanaged_callers_only::<extern "system" fn(u64, u32, *const u8, u32, *const u8, u32) -> u8>(
+                    pdcstr!("Orrin.Behaviours, Orrin"),
+                    pdcstr!("AnimationEvent"),
                 )?,
                 *loader.get_function_with_unmanaged_callers_only::<extern "system" fn(u64)>(
                     pdcstr!("Orrin.Tweens, Orrin"),
@@ -1754,6 +1900,7 @@ impl ScriptHost {
             collision_stay_fn,
             trigger_stay_fn,
             pointer_fn,
+            animation_event_fn,
             tween_complete_fn,
             story_names_fn,
             story_build_fn,
@@ -1890,6 +2037,22 @@ impl ScriptHost {
 
     pub fn trigger_exit(&self, handle: u64, collision: &CCollision) -> bool {
         self.dispatch(|| (self.trigger_exit_fn)(handle, collision) != 0)
+    }
+
+    /// Only for a behaviour whose [`Hooks`] has [`Hooks::ANIMATION_EVENT`]:
+    /// an event of `kind` (C# `Orrin.AnimationEventKind`) named `name`, on
+    /// clip `clip` where it has one.
+    pub fn animation_event(&self, handle: u64, kind: u32, name: &str, clip: &str) -> bool {
+        self.dispatch(|| {
+            (self.animation_event_fn)(
+                handle,
+                kind,
+                name.as_ptr(),
+                name.len() as u32,
+                clip.as_ptr(),
+                clip.len() as u32,
+            ) != 0
+        })
     }
 
     /// Offer pointer event `kind` (C# `Orrin.PointerEventKind`) to a behaviour.

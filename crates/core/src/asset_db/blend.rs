@@ -8,9 +8,11 @@
 //! mesh import a `.glb` does, so merging, node transforms, mirrored winding,
 //! tangents, the sidecar's `scale`, the thumbnail and the summary are all that
 //! code's; there is no second mesh path to drift from it. What is exported is
-//! [`EXPORT`]: objects visible in the viewport, modifiers applied, +Y up, and no
-//! materials, images, animations or skins, none of which a mesh asset reads.
-//! What Blender's viewport shows is what the engine draws.
+//! [`EXPORT`]: objects visible in the viewport, modifiers applied, +Y up, the
+//! armature's skin and every action as a clip, and no materials or images,
+//! which a mesh asset does not read. What Blender's viewport shows is what the
+//! engine draws; the exporter applies every modifier but the armature, which
+//! it exports as the skin instead.
 //!
 //! **Blender opens the bytes that were hashed.** `import` hands an importer the
 //! bytes the cache key hashed, never a second read of a file that may be
@@ -81,8 +83,8 @@ pub const EXPORT: &str = concat!(
     "if not bpy.data.filepath: raise RuntimeError(\"the file did not open as a .blend\")\n",
     "bpy.ops.export_scene.gltf(filepath=sys.argv[sys.argv.index(\"--\") + 1], ",
     "export_format=\"GLB\", export_apply=True, use_visible=True, export_yup=True, ",
-    "export_materials=\"NONE\", export_image_format=\"NONE\", export_animations=False, ",
-    "export_skins=False, export_morph=False)",
+    "export_materials=\"NONE\", export_image_format=\"NONE\", export_animations=True, ",
+    "export_skins=True, export_morph=False)",
 );
 
 /// How long an export may run before Blender is killed. An export is well under
@@ -705,6 +707,102 @@ mod tests {
         let bounds = backend.mesh_bounds(handle(&world, entity)).unwrap();
         assert_eq!(bounds.min, glam::Vec3A::new(-1.0, 2.0, -1.0));
         assert_eq!(bounds.max, glam::Vec3A::new(1.0, 4.0, 1.0));
+    }
+
+    /// A two-bone rig with a mesh bound to it and one action, exported the way
+    /// every `.blend` is, arrives skinned with its clip.
+    #[test]
+    #[ignore = "needs Blender"]
+    fn a_rigged_blend_exports_its_skin_and_its_actions() {
+        let blender = locate(std::env::var_os("ORRIN_BLENDER"), None)
+            .expect("no Blender found; set ORRIN_BLENDER");
+        let dir = Dir::new("blend-rig");
+        let source = dir.path().join("rig.blend");
+        let made = std::process::Command::new(&blender)
+            .args([
+                "--background",
+                "--factory-startup",
+                "--python-exit-code",
+                "1",
+            ])
+            .arg("--python-expr")
+            .arg(
+                "import bpy, sys\n\
+                 bpy.ops.object.select_all(action='SELECT')\n\
+                 bpy.ops.object.delete()\n\
+                 bpy.ops.mesh.primitive_cylinder_add(vertices=8, depth=2, location=(0, 0, 1))\n\
+                 mesh = bpy.context.active_object\n\
+                 bpy.ops.object.armature_add(location=(0, 0, 0))\n\
+                 rig = bpy.context.active_object\n\
+                 bpy.ops.object.mode_set(mode='EDIT')\n\
+                 lower = rig.data.edit_bones[0]\n\
+                 lower.name = 'lower'\n\
+                 lower.head = (0, 0, 0)\n\
+                 lower.tail = (0, 0, 1)\n\
+                 upper = rig.data.edit_bones.new('upper')\n\
+                 upper.head = (0, 0, 1)\n\
+                 upper.tail = (0, 0, 2)\n\
+                 upper.parent = lower\n\
+                 bpy.ops.object.mode_set(mode='OBJECT')\n\
+                 bpy.ops.object.select_all(action='DESELECT')\n\
+                 mesh.select_set(True)\n\
+                 rig.select_set(True)\n\
+                 bpy.context.view_layer.objects.active = rig\n\
+                 bpy.ops.object.parent_set(type='ARMATURE_AUTO')\n\
+                 bend = rig.pose.bones['upper']\n\
+                 bend.rotation_mode = 'XYZ'\n\
+                 bend.rotation_euler = (0, 0, 0)\n\
+                 bend.keyframe_insert('rotation_euler', frame=1)\n\
+                 bend.rotation_euler = (0.8, 0, 0)\n\
+                 bend.keyframe_insert('rotation_euler', frame=24)\n\
+                 rig.animation_data.action.name = 'bend'\n\
+                 bpy.ops.wm.save_as_mainfile(filepath=sys.argv[sys.argv.index('--') + 1])",
+            )
+            .arg("--")
+            .arg(&source)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+
+        let glb = export(
+            "rig.blend",
+            &std::fs::read(&source).unwrap(),
+            &configured(blender),
+            &dir.path().join(".cache"),
+        )
+        .unwrap();
+        let inputs = [("rig.glb".to_owned(), glb)];
+        let artifact = super::super::import::import(
+            super::super::sidecar::AssetKind::Mesh,
+            "rig.glb",
+            &Settings::Mesh(super::super::sidecar::MeshSettings { scale: 1.0 }),
+            super::super::texture::Target::Rgba8,
+            &inputs,
+        )
+        .unwrap();
+        let super::super::cache::Artifact::Mesh(mesh) = artifact else {
+            panic!("a .blend imports as a mesh");
+        };
+        let skin = mesh.skin().expect("the cylinder is skinned to the rig");
+        let names: Vec<&str> = skin
+            .skeleton
+            .joints
+            .iter()
+            .map(|joint| joint.name.as_str())
+            .collect();
+        assert_eq!(names, ["lower", "upper"]);
+        assert!(
+            skin.influences
+                .iter()
+                .any(|i| i.joints[0] == 1 && i.weights[0] > 0.5),
+            "nothing follows the upper bone"
+        );
+        let clips = &mesh.animation.as_ref().unwrap().clips;
+        assert!(
+            clips
+                .iter()
+                .any(|clip| clip.name.contains("bend") && !clip.tracks.is_empty())
+        );
     }
 
     /// Blender's own save — written to `crate.blend@`, the old file renamed to

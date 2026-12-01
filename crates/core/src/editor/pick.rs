@@ -2,6 +2,9 @@
 //! bounds. The same test says where on the scene a drop stands
 //! ([`surface_at`]), on the face of the box it enters.
 //!
+//! An animated mesh's box is its pose's, as `scene::animation` measures it
+//! each frame, so a figure caught mid-stride is picked where it is drawn.
+//!
 //! Bounds rather than an ID buffer, the open choice #60 left: no render
 //! target, no GPU readback and the frame of latency it brings, and the bounds
 //! already exist for culling. The price is precision on a mesh that fills
@@ -241,11 +244,17 @@ pub fn surface_at(world: &World, camera: &Camera, screen: Rect, pointer: Vec2) -
 /// `direction` enters, and how far along the ray, in its own units.
 fn mesh_hit(world: &World, origin: Vec3, direction: Vec3) -> Option<(f32, Entity)> {
     let bounds = world.get_resource::<MeshBounds>()?;
+    let animation = world.get_resource::<crate::scene::animation::Animation>();
     let mut nearest: Option<(f32, Entity)> = None;
     world
         .query::<(&WorldTransform, &MeshHandle)>()
         .for_each(|entity, (model, mesh)| {
-            let Some(aabb) = bounds.get(*mesh) else {
+            // An animated mesh is picked by its pose's box, which is where it
+            // is drawn, rather than its bind pose's.
+            let posed = animation
+                .as_ref()
+                .and_then(|animation| animation.bounds(entity));
+            let Some(aabb) = posed.or_else(|| bounds.get(*mesh)) else {
                 return;
             };
             if is_locked(world, entity) || is_hidden(world, entity) {

@@ -37,6 +37,7 @@ mod refraction;
 mod rendering;
 mod resources;
 mod shadow;
+mod skin;
 mod ssao;
 mod ssr;
 mod subsurface;
@@ -155,7 +156,7 @@ use crate::gfx::format::Format as EngineFormat;
 use crate::gfx::images::ImageTable;
 use crate::gfx::rhi::{
     BindGroupId, BlockKind, BufferDesc, BufferId, Device, Encoder, Feature, MemoryLocation,
-    TextureViewId,
+    MeshSpan, TextureViewId,
 };
 use crate::profile::Profiler;
 use crate::profile_scope;
@@ -319,6 +320,10 @@ pub struct VulkanRenderer {
     /// Which casters are standing still, which is what a cached shadow layer
     /// holds.
     shadow_casters: CasterTracker,
+    /// Every skinned mesh's sources and this frame's skinning. See `skin`.
+    skin: skin::SkinPass,
+    /// Mesh slots an instance gave back, for the next instance to take.
+    free_instance_slots: Vec<u32>,
     /// This frame's plan, replanned in place each frame so its lists are
     /// allocated once. Shared so that a frame can read it while the renderer
     /// is borrowed mutably around it; only the frame holds the other handle,
@@ -910,6 +915,7 @@ impl VulkanRenderer {
             ray_path_trace: false,
             gi_probes: 0,
             gi_gather: 0,
+            skinning: false,
             upscaling: crate::scene::Upscaling::Native,
             vendor_resolve: false,
         };
@@ -943,6 +949,8 @@ impl VulkanRenderer {
             shadow,
             shadow_planner: ShadowPlanner::default(),
             shadow_casters: CasterTracker::default(),
+            skin: skin::SkinPass::new(&device),
+            free_instance_slots: Vec::new(),
             shadow_plan: Arc::new(ShadowPlan::default()),
             shadow_atlas_fresh: false,
             light_clusters: Default::default(),
@@ -1463,6 +1471,9 @@ impl VulkanRenderer {
                 .ray
                 .is_some_and(|ray| id == ray.meshes || id == ray.scene)
             || ids.gi.is_some_and(|gi| gi.holds_buffer(id))
+            || ids.skin.is_some_and(|skin| {
+                id == skin.positions || id == skin.surfaces || id == skin.previous
+            })
         {
             return Some(record::Target::Memory);
         }
@@ -1652,7 +1663,64 @@ impl RenderBackend for VulkanRenderer {
             bounds,
             vertices: mesh.vertices.len() as u32,
         });
+        self.skin.set_source(handle, mesh);
         handle
+    }
+
+    /// The span is the mesh uploaded again, from the copy the skin pass keeps
+    /// of every skinned mesh: that is the one time its uvs, colours and
+    /// indices are written. Its slot in the mesh table is one an earlier
+    /// instance gave back where there is one.
+    fn create_skin_instance(&mut self, mesh: MeshHandle) -> Option<MeshHandle> {
+        let source = self.skin.source_mesh(mesh)?;
+        let (span, bounds) = self
+            .device
+            .upload_deforming_mesh(&source.vertices, &source.indices);
+        let entry = GpuMesh {
+            span,
+            bounds,
+            vertices: source.vertices.len() as u32,
+        };
+        let handle = match self.free_instance_slots.pop() {
+            Some(slot) => {
+                self.meshes[slot as usize] = entry;
+                MeshHandle(slot)
+            }
+            None => {
+                self.meshes.push(entry);
+                MeshHandle(self.meshes.len() as u32 - 1)
+            }
+        };
+        self.skin.add_instance(handle, mesh);
+        Some(handle)
+    }
+
+    fn release_skin_instance(&mut self, instance: MeshHandle) {
+        let Some(slot) = self.meshes.get_mut(instance.0 as usize) else {
+            return;
+        };
+        self.device.retire_mesh(slot.span, slot.vertices);
+        *slot = GpuMesh {
+            span: MeshSpan::default(),
+            bounds: Aabb::EMPTY,
+            vertices: 0,
+        };
+        self.skin.remove_instance(instance);
+        self.free_instance_slots.push(instance.0);
+    }
+
+    /// Each instance's box is the pose's, which is what the cull tests and a
+    /// shadow view is fitted to.
+    fn skin(&mut self, frame: &crate::scene::animation::SkinFrame) {
+        for job in &frame.jobs {
+            if let Some(mesh) = self.meshes.get_mut(job.instance.0 as usize) {
+                mesh.bounds = job.bounds;
+            }
+        }
+        let meshes = &self.meshes;
+        self.skin.prepare(&self.device, frame, |handle| {
+            meshes.get(handle.0 as usize).map(|mesh| mesh.span)
+        });
     }
 
     /// The new geometry is placed in the arena like any upload and the slot
@@ -1674,6 +1742,7 @@ impl RenderBackend for VulkanRenderer {
             bounds,
             vertices: mesh.vertices.len() as u32,
         };
+        self.skin.set_source(handle, mesh);
         // The same mesh handle is other geometry now, which every cached
         // shadow layer it was drawn into still holds the old shape of.
         self.shadow_casters.reset();
@@ -2197,9 +2266,12 @@ impl VulkanRenderer {
         // is part of the frame's structure.
         {
             let meshes = &self.meshes;
-            self.shadow_casters.update(draws, |mesh| {
-                meshes.get(mesh as usize).map(|mesh| mesh.bounds)
-            });
+            let skin = &self.skin;
+            self.shadow_casters.update(
+                draws,
+                |mesh| meshes.get(mesh as usize).map(|mesh| mesh.bounds),
+                |mesh| skin.moved(mesh),
+            );
         }
         self.plan_shadows(shadows, camera, lighting);
 
@@ -2303,6 +2375,7 @@ impl VulkanRenderer {
             } else {
                 0
             },
+            skinning: self.skin.live(),
         });
 
         self.follow_texture_bias();
@@ -2765,7 +2838,9 @@ impl VulkanRenderer {
         // ahead of every pass that reads them.
         {
             let mut encoder = commands.encoder(&self.device);
-            self.instances.sync(&self.device, &mut encoder, items);
+            let skin = &self.skin;
+            self.instances
+                .sync(&self.device, &mut encoder, items, |mesh| skin.offset(mesh));
             if let Some(ui) = ui {
                 self.ui
                     .prepare(&self.device, &mut encoder, ui, &self.textures);
@@ -3005,8 +3080,12 @@ impl VulkanRenderer {
             textures: shadow_texture_set,
         });
         let prepass_object_set = self.frame.ids.prepass.map(|_| {
-            self.prepass
-                .build_object_set(&self.device, object_rows, opaque_indices)
+            self.prepass.build_object_set(
+                &self.device,
+                object_rows,
+                opaque_indices,
+                self.skin.previous_buffer(),
+            )
         });
 
         // Uploaded once even though the prepass and the SSAO resolve both read
@@ -3176,6 +3255,7 @@ impl VulkanRenderer {
             meshes: &self.meshes,
             frame: &self.frame,
             table: &self.table,
+            skin: &self.skin,
             swapchain_id,
             render_extent: render,
             output_extent: extents.output,
@@ -3678,6 +3758,7 @@ struct FrameRecord<'a> {
     shadows: Option<ShadowFrame<'a>>,
     objects: instances::InstanceLists,
     cull: &'a CullPass,
+    skin: &'a skin::SkinPass,
     /// The persistent object rows, which the cull dispatch reads for the model
     /// matrix that turns a batch's object-space box into a world one.
     object_rows: BufferId,
@@ -3957,6 +4038,9 @@ impl FrameRecord<'_> {
                 .ray
                 .is_some_and(|ray| id == ray.meshes || id == ray.scene)
             || ids.gi.is_some_and(|gi| gi.holds_buffer(id))
+            || ids.skin.is_some_and(|skin| {
+                id == skin.positions || id == skin.surfaces || id == skin.previous
+            })
         {
             return Some(record::Target::Memory);
         }
@@ -4175,6 +4259,7 @@ impl FrameRecord<'_> {
     /// A compute pass's body: dispatches, with no render pass around them.
     fn record_compute(&self, encoder: &mut Encoder, body: PassBody) {
         match body {
+            PassBody::Skin => self.skin.record(self.device, encoder),
             PassBody::RayMeshes => encoder.build_mesh_accel(),
             PassBody::RayScene => encoder.build_scene_accel(),
             PassBody::PathTrace => {
@@ -4993,6 +5078,7 @@ impl FrameRecord<'_> {
             | PassBody::BloomPrefilter
             | PassBody::BloomDownsample(_)
             | PassBody::BloomUpsample(_)
+            | PassBody::Skin
             | PassBody::CullReset
             | PassBody::Cull
             | PassBody::RayMeshes

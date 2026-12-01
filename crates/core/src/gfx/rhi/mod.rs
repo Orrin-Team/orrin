@@ -116,6 +116,21 @@ impl Device {
         device_dispatch!(self, driver => driver.replace_mesh(old, old_vertices, vertices, indices))
     }
 
+    /// [`upload_mesh`](Self::upload_mesh) for a skinned instance's span,
+    /// whose positions the skin pass rewrites every frame: on a device that
+    /// traces, its acceleration structure is one that is refitted rather than
+    /// built once.
+    pub fn upload_deforming_mesh(&self, vertices: &[Vertex], indices: &[u32]) -> (MeshSpan, Aabb) {
+        device_dispatch!(self, driver => driver.upload_deforming_mesh(vertices, indices))
+    }
+
+    /// Give a span back to the arena once every frame that may still draw it
+    /// has retired. `vertices` is its vertex count, which a span does not
+    /// carry.
+    pub fn retire_mesh(&self, span: MeshSpan, vertices: u32) {
+        device_dispatch!(self, driver => driver.retire_mesh(span, vertices))
+    }
+
     /// Where each of the arena's two address spaces ends, in vertices and
     /// indices.
     #[cfg(test)]

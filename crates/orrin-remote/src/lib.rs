@@ -79,3 +79,18 @@ pub mod wire;
 pub use client::{Client, Error};
 pub use discovery::Discovery;
 pub use token::Token;
+
+/// The asset kinds `asset_find` filters by, as a request names them. The MCP
+/// tool offers exactly these and the editor maps each to its own kind, so the
+/// two cannot list different ones.
+pub const ASSET_KINDS: [&str; 9] = [
+    "texture",
+    "mesh",
+    "prefab",
+    "material",
+    "scene",
+    "font",
+    "audio",
+    "shader",
+    "anim_graph",
+];

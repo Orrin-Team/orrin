@@ -133,6 +133,10 @@ name = "physics"
 harness = false
 
 [[bench]]
+name = "animation"
+harness = false
+
+[[bench]]
 name = "sh"
 harness = false
 

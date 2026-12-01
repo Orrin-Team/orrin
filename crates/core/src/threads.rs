@@ -163,6 +163,20 @@ where
     items.par_iter().map(f).collect()
 }
 
+/// `f` on every element of `items`, across the pool. Allocates nothing on
+/// either path, so it may run every frame.
+pub fn for_each_mut<T, F>(items: &mut [T], f: F)
+where
+    T: Send,
+    F: Fn(&mut T) + Send + Sync,
+{
+    if !is_parallel() {
+        items.iter_mut().for_each(f);
+        return;
+    }
+    items.par_iter_mut().for_each(f);
+}
+
 /// `f(y, rows)` for every row of `maps`, across the pool, where `rows` holds
 /// row `y` of each map.
 ///

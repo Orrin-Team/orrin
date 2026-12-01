@@ -1,3 +1,4 @@
+mod animator;
 mod audio;
 mod camera;
 mod collider;
@@ -19,6 +20,7 @@ mod tag;
 mod unknown;
 mod world_transform;
 
+pub use animator::{Animator, AnimatorIk, AnimatorLayer, BoneAttachment, IkGoal, IkKind};
 pub use audio::{AudioListener, AudioSource, Rolloff};
 pub use camera::CameraComponent;
 pub use collider::{Collider, ColliderShape};

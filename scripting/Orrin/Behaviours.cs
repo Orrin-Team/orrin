@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Text;
 
 namespace Orrin;
 
@@ -38,6 +39,7 @@ public static unsafe class Behaviours
     internal const uint FixedUpdateHook = 1;
     internal const uint CollisionStayHook = 1 << 1;
     internal const uint TriggerStayHook = 1 << 2;
+    internal const uint AnimationEventHook = 1 << 3;
 
     /// The optional hooks `type` overrides: those the engine may call once per
     /// physics step, or once per touching pair per step. The engine skips the
@@ -55,6 +57,8 @@ public static unsafe class Behaviours
             hooks |= CollisionStayHook;
         if (Overrides(type, nameof(Behaviour.OnTriggerStay), typeof(Collision)))
             hooks |= TriggerStayHook;
+        if (Overrides(type, nameof(Behaviour.OnAnimationEvent), typeof(Orrin.AnimationEvent)))
+            hooks |= AnimationEventHook;
         return hooks;
     }
 
@@ -362,6 +366,28 @@ public static unsafe class Behaviours
         catch (Exception e)
         {
             return Fault(behaviour, nameof(Behaviour.OnTriggerExit), e);
+        }
+    }
+
+    /// An animation event, an <see cref="AnimationEventKind"/>, with its name
+    /// and its clip as UTF-8 bytes the engine owns for the length of the call.
+    /// Called only for a type that overrides OnAnimationEvent.
+    [UnmanagedCallersOnly]
+    public static byte AnimationEvent(ulong handle, uint kind, byte* name, uint nameLength, byte* clip, uint clipLength)
+    {
+        if (Resolve(handle) is not { } behaviour)
+            return Ok;
+        try
+        {
+            behaviour.OnAnimationEvent(new Orrin.AnimationEvent(
+                (AnimationEventKind)kind,
+                Encoding.UTF8.GetString(name, (int)nameLength),
+                Encoding.UTF8.GetString(clip, (int)clipLength)));
+            return Ok;
+        }
+        catch (Exception e)
+        {
+            return Fault(behaviour, nameof(Behaviour.OnAnimationEvent), e);
         }
     }
 

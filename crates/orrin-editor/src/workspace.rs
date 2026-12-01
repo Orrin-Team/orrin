@@ -119,6 +119,8 @@ pub struct Workspace {
     /// The Preferences window, while it is open.
     pub(crate) preferences: Option<gpui_kit::AnyWindowHandle>,
     pub(crate) shader: Option<ShaderDoc>,
+    /// The animation graph open on the canvas.
+    pub(crate) graph: Option<crate::panels::graph::GraphDoc>,
     /// The asset the inspector shows instead of the selection: the last thing
     /// clicked, as Unity's Inspector follows it.
     pub(crate) inspecting_asset: Option<orrin_registry::AssetId>,
@@ -127,6 +129,8 @@ pub struct Workspace {
         orrin_registry::AssetId,
         gpui_kit::Entity<gpui_kit::component::input::InputState>,
     )>,
+    /// The clip event fields of the mesh inspected, kept across renders.
+    pub(crate) clip_event_fields: Option<crate::panels::clip_events::Fields>,
 }
 
 #[derive(Default)]
@@ -272,8 +276,10 @@ impl Workspace {
             palette: None,
             preferences: None,
             shader: None,
+            graph: None,
             inspecting_asset: None,
             import_field: None,
+            clip_event_fields: None,
         }
     }
 
@@ -415,6 +421,7 @@ impl Workspace {
 
         runtime.settle();
         session.outline_colliders(&runtime.world);
+        session.outline_skeletons(&runtime.world);
         runtime.prepare(renderer);
 
         if let Some(view) = session.take_screenshot_request() {
@@ -513,6 +520,10 @@ impl Workspace {
             != self.console.seen;
         if turned {
             self.layouts.notify_viewport(cx);
+        }
+        // When the graph being watched changes state, and not otherwise.
+        if crate::panels::graph::live_moved(self) {
+            self.layouts.notify_panel(Kind::Graph, cx);
         }
         // Every frame, as Unity's Profiler window draws, unless paused.
         if !self.profiler.paused() {
@@ -651,6 +662,20 @@ impl Workspace {
         window.focus(&self.focus, cx);
     }
 
+    /// Open an animation graph on the canvas and show it.
+    pub(crate) fn open_graph(
+        &mut self,
+        id: orrin_registry::AssetId,
+        name: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        crate::panels::graph::open(self, id, name);
+        if self.graph.is_some() {
+            self.layouts.show(Kind::Graph, window, cx);
+        }
+    }
+
     /// Open a shader for editing and show it.
     pub(crate) fn open_shader(
         &mut self,
@@ -704,7 +729,9 @@ impl Workspace {
         );
         let camera = *self.runtime.world.resource::<Camera>();
         match dragged.kind {
-            AssetKind::Prefab => {
+            // A model drops as an entity drawing it, through the request a
+            // prefab drops through, so it stands where it lands either way.
+            AssetKind::Prefab | AssetKind::Mesh => {
                 let point = pick::surface_at(&self.runtime.world, &camera, screen, at)
                     .or_else(|| {
                         let ndc = at / screen.size() * 2.0 - glam::Vec2::ONE;
@@ -1329,6 +1356,7 @@ impl Workspace {
             Kind::Assets => assets::render(self, window, cx),
             Kind::Profiler => profiler::render(self, window, cx),
             Kind::Shader if self.shader.is_some() => shader::render(self, cx),
+            Kind::Graph => crate::panels::graph::render(self, window, cx),
             Kind::Shader => v_flex()
                 .size_full()
                 .items_center()
@@ -1552,6 +1580,12 @@ impl Render for Workspace {
                 this.layouts.show(Kind::Shader, window, cx);
                 cx.notify();
             }))
+            .on_action(
+                cx.listener(|this, _: &commands::ShowAnimation, window, cx| {
+                    this.layouts.show(Kind::Graph, window, cx);
+                    cx.notify();
+                }),
+            )
             // Window-wide, so a drag that leaves the field it started on keeps
             // going and a release anywhere ends it.
             .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, cx| {
@@ -1561,12 +1595,12 @@ impl Render for Workspace {
             .capture_any_mouse_up(cx.listener(|this, _: &MouseUpEvent, _, cx| {
                 this.pointer_down = false;
                 this.layouts.release(&mut this.limits);
-                if this.inspector.drag.take().is_some() {
+                if this.inspector.drag.take().is_some() | crate::panels::graph::release(this) {
                     cx.notify();
                 }
             }))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
-                if Inspector::drag_to(this, event) {
+                if Inspector::drag_to(this, event) | crate::panels::graph::drag_to(this, event) {
                     cx.notify();
                 }
             }))

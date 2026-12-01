@@ -592,7 +592,7 @@ fn component_list(registry: &Registry, params: &Value) -> Result<Value, String> 
     }))
 }
 
-const KINDS: [(&str, AssetKind); 8] = [
+const KINDS: [(&str, AssetKind); orrin_remote::ASSET_KINDS.len()] = [
     ("texture", AssetKind::Texture),
     ("mesh", AssetKind::Mesh),
     ("prefab", AssetKind::Prefab),
@@ -601,6 +601,7 @@ const KINDS: [(&str, AssetKind); 8] = [
     ("font", AssetKind::Font),
     ("audio", AssetKind::Audio),
     ("shader", AssetKind::Shader),
+    ("anim_graph", AssetKind::AnimGraph),
 ];
 
 #[derive(Default, Deserialize)]
@@ -849,6 +850,14 @@ mod tests {
             Reply::Now(answer) => answer,
             _ => panic!("{method} was held"),
         }
+    }
+
+    /// The kinds `asset_find` filters by are the protocol's list, in order,
+    /// which is also the MCP tool's enum.
+    #[test]
+    fn asset_find_filters_by_every_kind_the_protocol_names() {
+        let names: Vec<&str> = KINDS.iter().map(|(name, _)| *name).collect();
+        assert_eq!(names, orrin_remote::ASSET_KINDS);
     }
 
     /// The folder rules govern what the tools do with a project path: an

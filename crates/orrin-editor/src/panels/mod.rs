@@ -2,7 +2,9 @@
 //! writes the shared `EditorSession` and keeps only what is its own to draw.
 
 pub mod assets;
+pub mod clip_events;
 pub mod console;
+pub mod graph;
 pub mod hierarchy;
 pub mod import;
 pub mod inspector;

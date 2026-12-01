@@ -519,6 +519,7 @@ extern "C" fn has_component(entity: CEntity, kind: u32) -> bool {
                 world.has::<MeshHandle>(entity) && world.has::<MaterialHandle>(entity)
             }
             KIND_SCROLL_FRAME => world.has::<crate::ui::ScrollFrame>(entity),
+            KIND_ANIMATOR => world.has::<crate::scene::Animator>(entity),
             _ => false,
         }
     })
@@ -1195,7 +1196,7 @@ extern "C" fn find_asset(path: *const c_char, out: *mut u8) -> u32 {
                 AssetKind::Scene => orrin_script::ASSET_SCENE,
                 AssetKind::Font => orrin_script::ASSET_FONT,
                 AssetKind::Audio => orrin_script::ASSET_AUDIO,
-                AssetKind::Folder | AssetKind::Shader => return None,
+                AssetKind::Folder | AssetKind::Shader | AssetKind::AnimGraph => return None,
             };
             Some((entry.id, kind))
         });
@@ -1688,6 +1689,8 @@ const KIND_SCROLL_FRAME: u32 = 13;
 const KIND_RIGID_BODY: u32 = 14;
 const KIND_AUDIO_SOURCE: u32 = 15;
 const KIND_MESH_RENDERER: u32 = 16;
+/// Not blittable: a list of layers, reached through the `animator_*` calls.
+const KIND_ANIMATOR: u32 = 17;
 /// Not blittable as a component; named for `add_collider`'s messages.
 const KIND_COLLIDER: u32 = 2;
 
@@ -1714,6 +1717,7 @@ fn kind_name(kind: u32) -> &'static str {
         KIND_RIGID_BODY => "Rigidbody",
         KIND_AUDIO_SOURCE => "AudioSource",
         KIND_MESH_RENDERER => "MeshRenderer",
+        KIND_ANIMATOR => "Animator",
         KIND_COLLIDER => "Collider",
         _ => "an unknown component",
     }
@@ -2691,6 +2695,414 @@ extern "C" fn audio_set_music_volume(volume: f32) {
 }
 
 /// A control's name, or `None` for bytes that are not one.
+/// The clip a script names: its asset's 16 bytes and its name.
+fn clip_of<'a>(asset: *const u8, name: *const u8, length: u32) -> Option<(AssetId, &'a str)> {
+    if asset.is_null() {
+        return None;
+    }
+    // SAFETY: `asset` is the 16 bytes of an `AssetRef` C# holds.
+    let asset = AssetId::from_bytes(unsafe { *asset.cast::<[u8; 16]>() });
+    Some((asset, control_name(name, length)?))
+}
+
+/// `f` on `entity`'s `Animator`, or a warning naming `call` where it has none.
+fn with_animator<T>(
+    call: &str,
+    entity: CEntity,
+    missing: T,
+    f: impl FnOnce(&World, &mut crate::scene::Animator) -> T,
+) -> T {
+    orrin_script::with_world(None, |world| {
+        let Some(mut animator) = world.get_mut::<crate::scene::Animator>(entity_of(entity)) else {
+            tracing::warn!("Animator.{call}: the entity has no Animator; add one in the inspector");
+            return None;
+        };
+        Some(f(world, &mut animator))
+    })
+    .unwrap_or(missing)
+}
+
+/// Whether `asset` carries a clip called `clip`, warning by name if not.
+fn has_clip(world: &World, call: &str, asset: AssetId, clip: &str) -> bool {
+    let found = world
+        .get_resource::<crate::scene::animation::AnimationLibrary>()
+        .is_some_and(|library| library.clips(asset).iter().any(|c| c.name == clip));
+    if !found {
+        tracing::warn!("Animator.{call}: asset {asset} has no clip `{clip}`");
+    }
+    found
+}
+
+extern "C" fn animator_play(
+    entity: CEntity,
+    asset: *const u8,
+    name: *const u8,
+    length: u32,
+    looping: bool,
+) -> i32 {
+    let Some((asset, clip)) = clip_of(asset, name, length) else {
+        return -1;
+    };
+    with_animator("Play", entity, -1, |world, animator| {
+        if !has_clip(world, "Play", asset, clip) {
+            return -1;
+        }
+        animator.layers = vec![crate::scene::AnimatorLayer {
+            source: asset,
+            clip: clip.to_owned(),
+            looping,
+            ..Default::default()
+        }];
+        0
+    })
+}
+
+extern "C" fn animator_crossfade(
+    entity: CEntity,
+    asset: *const u8,
+    name: *const u8,
+    length: u32,
+    seconds: f32,
+    looping: bool,
+) -> i32 {
+    let Some((asset, clip)) = clip_of(asset, name, length) else {
+        return -1;
+    };
+    with_animator("CrossFade", entity, -1, |world, animator| {
+        if !has_clip(world, "CrossFade", asset, clip) {
+            return -1;
+        }
+        let rate = if seconds > 0.0 {
+            seconds.recip()
+        } else {
+            f32::INFINITY
+        };
+        // The layer that already plays the clip, else one that has faded all
+        // the way out, else a new one: crossfading back and forth between two
+        // clips keeps two layers.
+        let index = animator
+            .layers
+            .iter()
+            .position(|layer| layer.source == asset && layer.clip == clip)
+            .or_else(|| {
+                let spare = animator
+                    .layers
+                    .iter()
+                    .position(|layer| layer.weight == 0.0 && layer.fade <= 0.0)?;
+                animator.layers[spare] = crate::scene::AnimatorLayer {
+                    source: asset,
+                    clip: clip.to_owned(),
+                    weight: 0.0,
+                    ..Default::default()
+                };
+                Some(spare)
+            })
+            .unwrap_or_else(|| {
+                animator.layers.push(crate::scene::AnimatorLayer {
+                    source: asset,
+                    clip: clip.to_owned(),
+                    weight: 0.0,
+                    ..Default::default()
+                });
+                animator.layers.len() - 1
+            });
+        for (other, layer) in animator.layers.iter_mut().enumerate() {
+            if other == index {
+                layer.looping = looping;
+                layer.fade = rate.min(1e6);
+            } else {
+                layer.fade = -rate.min(1e6);
+            }
+        }
+        index as i32
+    })
+}
+
+extern "C" fn animator_layer_count(entity: CEntity) -> u32 {
+    orrin_script::with_world(0, |world| {
+        world
+            .get::<crate::scene::Animator>(entity_of(entity))
+            .map_or(0, |animator| animator.layers.len() as u32)
+    })
+}
+
+extern "C" fn animator_get_layer(
+    entity: CEntity,
+    index: u32,
+    out: *mut orrin_script::CAnimatorLayer,
+    size: u32,
+) -> bool {
+    if out.is_null() || !sized::<orrin_script::CAnimatorLayer>("GetLayer", KIND_ANIMATOR, size) {
+        return false;
+    }
+    orrin_script::with_world(false, |world| {
+        let Some(animator) = world.get::<crate::scene::Animator>(entity_of(entity)) else {
+            return false;
+        };
+        let Some(layer) = animator.layers.get(index as usize) else {
+            return false;
+        };
+        let c = orrin_script::CAnimatorLayer {
+            time: layer.time,
+            speed: layer.speed,
+            weight: layer.weight,
+            fade: layer.fade,
+            looping: layer.looping.into(),
+        };
+        // SAFETY: `out` is a `CAnimatorLayer` C# reserved, its size checked above.
+        unsafe { out.write(c) };
+        true
+    })
+}
+
+extern "C" fn animator_set_layer(
+    entity: CEntity,
+    index: u32,
+    layer: *const orrin_script::CAnimatorLayer,
+    size: u32,
+) -> bool {
+    if layer.is_null() || !sized::<orrin_script::CAnimatorLayer>("SetLayer", KIND_ANIMATOR, size) {
+        return false;
+    }
+    // SAFETY: `layer` is a `CAnimatorLayer` C# holds, its size checked above.
+    let c = unsafe { layer.read() };
+    if ![c.time, c.speed, c.weight, c.fade]
+        .iter()
+        .all(|v| v.is_finite())
+    {
+        tracing::warn!("Animator.SetLayer: a layer's numbers must be finite");
+        return false;
+    }
+    with_animator("SetLayer", entity, false, |_, animator| {
+        let Some(target) = animator.layers.get_mut(index as usize) else {
+            tracing::warn!("Animator.SetLayer: there is no layer {index}");
+            return false;
+        };
+        target.time = c.time;
+        target.speed = c.speed;
+        target.weight = c.weight.clamp(0.0, 1.0);
+        target.fade = c.fade;
+        target.looping = c.looping != 0;
+        true
+    })
+}
+
+extern "C" fn animator_joint(
+    entity: CEntity,
+    name: *const u8,
+    length: u32,
+    out: *mut CTransform,
+) -> bool {
+    let Some(name) = control_name(name, length) else {
+        return false;
+    };
+    if out.is_null() {
+        return false;
+    }
+    orrin_script::with_world(false, |world| {
+        let Some(matrix) = world
+            .get_resource::<crate::scene::animation::Animation>()
+            .and_then(|animation| animation.joint(entity_of(entity), name))
+        else {
+            return false;
+        };
+        let (scale, rotation, translation) = matrix.to_scale_rotation_translation();
+        // SAFETY: `out` is a `CTransform` C# reserved.
+        unsafe {
+            out.write(CTransform {
+                position: translation.to_array(),
+                rotation: rotation.to_array(),
+                scale: scale.to_array(),
+            })
+        };
+        true
+    })
+}
+
+extern "C" fn animator_set_parameter(
+    entity: CEntity,
+    name: *const u8,
+    length: u32,
+    value: f32,
+) -> bool {
+    let Some(name) = control_name(name, length) else {
+        return false;
+    };
+    if !value.is_finite() {
+        tracing::warn!("Animator.SetFloat: `{name}` must be finite");
+        return false;
+    }
+    orrin_script::with_world(false, |world| {
+        let Some(mut animation) = world.get_resource_mut::<crate::scene::animation::Animation>()
+        else {
+            return false;
+        };
+        let set = animation.set_parameter(entity_of(entity), name, value);
+        if !set {
+            tracing::warn!(
+                "Animator.SetParameter: the entity runs no animation graph with a parameter \
+                 `{name}`"
+            );
+        }
+        set
+    })
+}
+
+extern "C" fn animator_get_parameter(
+    entity: CEntity,
+    name: *const u8,
+    length: u32,
+    out: *mut f32,
+) -> bool {
+    let Some(name) = control_name(name, length) else {
+        return false;
+    };
+    if out.is_null() {
+        return false;
+    }
+    orrin_script::with_world(false, |world| {
+        let Some(value) = world
+            .get_resource::<crate::scene::animation::Animation>()
+            .and_then(|animation| animation.parameter(entity_of(entity), name))
+        else {
+            return false;
+        };
+        // SAFETY: `out` is a float C# reserved.
+        unsafe { out.write(value) };
+        true
+    })
+}
+
+extern "C" fn animator_state(entity: CEntity, out: *mut u8, capacity: i32) -> i32 {
+    if out.is_null() && capacity > 0 {
+        return -1;
+    }
+    orrin_script::with_world(-1, |world| {
+        let animation = world.get_resource::<crate::scene::animation::Animation>();
+        let Some(run) = animation
+            .as_ref()
+            .and_then(|animation| animation.graph_run(entity_of(entity)))
+        else {
+            return -1;
+        };
+        let bytes = run.state_name().as_bytes();
+        let n = bytes.len().min(capacity.max(0) as usize);
+        if n > 0 {
+            // SAFETY: C# reserved `capacity` writable bytes at `out`, and the
+            // name is the graph's own storage, so the two cannot overlap.
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), out, n) };
+        }
+        bytes.len() as i32
+    })
+}
+
+extern "C" fn animator_set_root_motion(entity: CEntity, on: bool) -> bool {
+    with_animator("ApplyRootMotion", entity, false, |_, animator| {
+        animator.root_motion = on;
+        true
+    })
+}
+
+extern "C" fn animator_root_motion(entity: CEntity, out: *mut [f32; 4]) -> i32 {
+    orrin_script::with_world(-1, |world| {
+        let entity = entity_of(entity);
+        let Some(on) = world
+            .get::<crate::scene::Animator>(entity)
+            .map(|a| a.root_motion)
+        else {
+            return -1;
+        };
+        if !on {
+            return 0;
+        }
+        let (translation, yaw) = world
+            .get_resource::<crate::scene::animation::Animation>()
+            .and_then(|animation| animation.root_motion(entity))
+            .unwrap_or_default();
+        if !out.is_null() {
+            let written = [
+                translation.x,
+                translation.y,
+                translation.z,
+                yaw.to_degrees(),
+            ];
+            // SAFETY: `out` is four floats C# reserved.
+            unsafe { out.write(written) };
+        }
+        1
+    })
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the ABI's shape: a joint, a kind, a position and a weight"
+)]
+extern "C" fn animator_set_ik(
+    entity: CEntity,
+    joint: *const u8,
+    length: u32,
+    kind: u32,
+    x: f32,
+    y: f32,
+    z: f32,
+    weight: f32,
+) -> bool {
+    let Some(joint) = control_name(joint, length) else {
+        return false;
+    };
+    let kind = match kind {
+        0 => crate::scene::IkKind::TwoBone,
+        1 => crate::scene::IkKind::LookAt,
+        _ => {
+            tracing::warn!("Animator.SetIKGoal: {kind} is not a kind of goal");
+            return false;
+        }
+    };
+    if ![x, y, z, weight].iter().all(|v| v.is_finite()) {
+        tracing::warn!("Animator.SetIKGoal: the position and the weight must be finite");
+        return false;
+    }
+    orrin_script::with_world(false, |world| {
+        let Some(mut ik) = world.get_mut::<crate::scene::AnimatorIk>(entity_of(entity)) else {
+            tracing::warn!(
+                "Animator.SetIKGoal: the entity has no Animator IK; add one in the inspector"
+            );
+            return false;
+        };
+        let at = ik
+            .goals
+            .iter()
+            .position(|goal| goal.joint == joint && goal.kind == kind)
+            .unwrap_or_else(|| {
+                ik.goals.push(crate::scene::IkGoal {
+                    kind,
+                    joint: joint.to_owned(),
+                    ..crate::scene::IkGoal::default()
+                });
+                ik.goals.len() - 1
+            });
+        let goal = &mut ik.goals[at];
+        goal.target = orrin_registry::EntityId::NIL;
+        goal.position = glam::Vec3::new(x, y, z);
+        goal.weight = weight.clamp(0.0, 1.0);
+        true
+    })
+}
+
+extern "C" fn animator_clear_ik(entity: CEntity, joint: *const u8, length: u32) -> bool {
+    let Some(joint) = control_name(joint, length) else {
+        return false;
+    };
+    orrin_script::with_world(false, |world| {
+        let Some(mut ik) = world.get_mut::<crate::scene::AnimatorIk>(entity_of(entity)) else {
+            return false;
+        };
+        let before = ik.goals.len();
+        ik.goals.retain(|goal| goal.joint != joint);
+        ik.goals.len() != before
+    })
+}
+
 fn control_name<'a>(name: *const u8, length: u32) -> Option<&'a str> {
     if name.is_null() {
         return None;
@@ -3159,6 +3571,19 @@ fn build_api() -> OrrinApi {
         scroll_delta,
         physics_overlap,
         physics_shape_cast,
+        animator_play,
+        animator_crossfade,
+        animator_layer_count,
+        animator_get_layer,
+        animator_set_layer,
+        animator_joint,
+        animator_set_parameter,
+        animator_get_parameter,
+        animator_state,
+        animator_set_root_motion,
+        animator_root_motion,
+        animator_set_ik,
+        animator_clear_ik,
         ..orrin_script::default_api()
     }
 }
@@ -4185,6 +4610,9 @@ impl Scripting {
         let mut events: Vec<CollisionEvent> = world
             .get_resource_mut::<CollisionState>()
             .map_or_else(Vec::new, |mut state| std::mem::take(&mut state.events));
+        let animation_events = world
+            .get_resource_mut::<crate::scene::animation::Animation>()
+            .map_or_else(Vec::new, |mut animation| animation.take_events());
         let mut clock = self.clock(world);
 
         // Built here and not inside the window, and only when there is
@@ -4197,7 +4625,7 @@ impl Scripting {
 
         let mut routing = self.routing.take();
         routing.clear();
-        if !events.is_empty() || !pointer_events.is_empty() {
+        if !events.is_empty() || !pointer_events.is_empty() || !animation_events.is_empty() {
             let mut start = 0;
             for run in pending.chunk_by(|a, b| a.entity == b.entity) {
                 let end = start + run.len();
@@ -4281,6 +4709,29 @@ impl Scripting {
                         if clock.time(script.type_index, || call(host, handle, &collision)) {
                             script.faulted = true;
                         }
+                    }
+                }
+            }
+
+            // What last frame's pose raised, to the scripts on the animated
+            // entity that listen; see `scene::animation::events`.
+            for event in &animation_events {
+                let Some(&(start, end)) = routing.get(&event.entity) else {
+                    continue;
+                };
+                for script in &mut pending[start as usize..end as usize] {
+                    if !script.active
+                        || script.faulted
+                        || !script.hooks.contains(Hooks::ANIMATION_EVENT)
+                    {
+                        continue;
+                    }
+                    let handle = script.handle;
+                    let kind = event.kind as u32;
+                    if clock.time(script.type_index, || {
+                        host.animation_event(handle, kind, &event.name, &event.clip)
+                    }) {
+                        script.faulted = true;
                     }
                 }
             }

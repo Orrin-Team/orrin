@@ -307,10 +307,19 @@ impl MtlDriver {
                             resource.index as usize,
                         );
                     }
+                    // Written by the skin pass, and a write has to be declared
+                    // as one for Metal to order the draws that read it behind it.
+                    let written = writers
+                        .iter()
+                        .any(|writer| writer.declared().get(&resource.index) == Some(&true));
                     declare(
                         &mut uses,
                         ProtocolObject::from_retained(buffer.clone()),
-                        MTLResourceUsage::Read,
+                        if written {
+                            MTLResourceUsage::Read | MTLResourceUsage::Write
+                        } else {
+                            MTLResourceUsage::Read
+                        },
                     );
                 }
                 BindingResource::StorageBuffer(id) | BindingResource::UniformBuffer(id) => {

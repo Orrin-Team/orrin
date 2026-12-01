@@ -488,6 +488,7 @@ mod tests {
                 corner(-0.5, 0.5),
             ],
             indices: vec![0, 1, 2, 0, 2, 3],
+            animation: None,
         }
     }
 

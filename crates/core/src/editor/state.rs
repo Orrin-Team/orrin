@@ -1568,7 +1568,7 @@ impl EditorState {
                 .unwrap_or_else(|| asset.to_string());
             let placed =
                 editor.replace(format!("Place {name}"), &[], |world, registry| match place(
-                    world, registry, asset, parent, at,
+                    world, registry, asset, parent, at, None,
                 ) {
                     Ok(root) => (Ok(root), vec![root]),
                     Err(error) => (Err(error), Vec::new()),
@@ -1678,11 +1678,24 @@ pub(super) fn place(
     asset: AssetId,
     parent: Option<Entity>,
     at: Option<Vec3>,
+    id: Option<EntityId>,
 ) -> Result<Entity, String> {
     let root = match mesh_name(world, asset) {
-        Some(name) => spawn_mesh_asset(world, asset, name)?,
+        Some(name) => {
+            let root = spawn_mesh_asset(world, asset, name)?;
+            if let Some(id) = id {
+                world.insert(root, id);
+            }
+            root
+        }
         None => {
-            let (root, issues) = scene::prefab::instantiate(world, registry, asset)?;
+            // Not `unwrap_or_default`: a default `EntityId` is the nil one,
+            // and every instance would share it.
+            let id = match id {
+                Some(id) => id,
+                None => EntityId::new(),
+            };
+            let (root, issues) = scene::prefab::instantiate_as(world, registry, asset, id)?;
             for issue in issues {
                 log(world, LogLevel::Warning, issue.to_string());
             }

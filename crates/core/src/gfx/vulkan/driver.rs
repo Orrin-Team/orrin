@@ -201,6 +201,34 @@ impl VkDriver {
         placed
     }
 
+    /// A skinned instance's span. Its structure, on a device that traces, is
+    /// built to be refitted after every skin pass rather than built once.
+    pub fn upload_deforming_mesh(&self, vertices: &[Vertex], indices: &[u32]) -> (MeshSpan, Aabb) {
+        let placed = self
+            .arena
+            .write()
+            .expect("a pass panicked while using the device")
+            .upload(&self.ctx, vertices, indices);
+        if let Some(accel) = &self.accel {
+            accel
+                .lock()
+                .unwrap()
+                .add_deforming(placed.0, vertices.len() as u32);
+        }
+        placed
+    }
+
+    pub fn retire_mesh(&self, span: MeshSpan, vertices: u32) {
+        let frame = self.frame.load(Ordering::Relaxed);
+        self.arena
+            .write()
+            .expect("a pass panicked while using the device")
+            .retire(span, vertices, frame);
+        if let Some(accel) = &self.accel {
+            accel.lock().unwrap().retire(span, frame);
+        }
+    }
+
     fn accel(&self) -> std::sync::MutexGuard<'_, SceneAccel> {
         self.accel
             .as_ref()

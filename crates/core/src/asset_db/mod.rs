@@ -114,6 +114,7 @@
 //! [`AssetId::named`], so a scene can reference one the same way it
 //! references a file.
 
+pub mod anim_graph;
 pub mod blend;
 pub mod cache;
 mod handles;
@@ -191,6 +192,8 @@ pub struct Entry {
     pub bytes: u64,
     /// When the source file was last written, as of the last scan.
     pub modified: Option<std::time::SystemTime>,
+    /// The events marked on a mesh's clips, as its sidecar lists them.
+    pub events: Vec<crate::scene::animation::ClipEvent>,
 }
 
 impl Entry {
@@ -246,6 +249,12 @@ pub struct AssetDatabase {
     font_changes: Vec<AssetId>,
     /// Sounds indexed or changed since [`take_audio_changes`](Self::take_audio_changes).
     audio_changes: Vec<AssetId>,
+    /// Animation graphs indexed or changed since
+    /// [`take_graph_changes`](Self::take_graph_changes).
+    graph_changes: Vec<AssetId>,
+    /// Meshes whose clip events were read or changed since
+    /// [`take_event_changes`](Self::take_event_changes).
+    event_changes: Vec<AssetId>,
     /// Ids the UI drew as an image that are not textures, each reported once.
     refused_ui: HashSet<AssetId, FxBuildHasher>,
     /// Each uploaded texture's size, which a sliced UI image is measured in.
@@ -320,6 +329,8 @@ impl AssetDatabase {
             pack: None,
             font_changes: Vec::new(),
             audio_changes: Vec::new(),
+            graph_changes: Vec::new(),
+            event_changes: Vec::new(),
             refused_ui: HashSet::default(),
             extents: FxHashMap::default(),
             shaders: FxHashMap::default(),
@@ -503,6 +514,111 @@ impl AssetDatabase {
     /// them decoded should decode again.
     pub fn take_audio_changes(&mut self) -> Vec<AssetId> {
         std::mem::take(&mut self.audio_changes)
+    }
+
+    /// Animation graphs indexed or changed since the last call, which anything
+    /// holding them read should read again.
+    pub fn take_graph_changes(&mut self) -> Vec<AssetId> {
+        std::mem::take(&mut self.graph_changes)
+    }
+
+    /// Meshes whose clip events were read or changed since the last call,
+    /// which anything firing them should take again from
+    /// [`clip_events`](Self::clip_events).
+    pub fn take_event_changes(&mut self) -> Vec<AssetId> {
+        std::mem::take(&mut self.event_changes)
+    }
+
+    /// The events marked on mesh `id`'s clips.
+    pub fn clip_events(&self, id: AssetId) -> &[crate::scene::animation::ClipEvent] {
+        self.get(id).map_or(&[], |entry| &entry.events)
+    }
+
+    /// Mark `events` on mesh `id`'s clips in place of what it had, writing its
+    /// sidecar with the settings and the id it has. Nothing is imported: an
+    /// event is not part of what an import makes.
+    pub fn set_clip_events(
+        &mut self,
+        id: AssetId,
+        mut events: Vec<crate::scene::animation::ClipEvent>,
+    ) -> Result<(), String> {
+        let entry = self
+            .get(id)
+            .filter(|entry| entry.kind == AssetKind::Mesh)
+            .ok_or_else(|| format!("mesh {id} is not in the project"))?;
+        if let Some(event) = events
+            .iter()
+            .find(|event| !(event.time.is_finite() && event.time >= 0.0))
+        {
+            return Err(format!(
+                "{}: event `{}` is at {} s; an event is zero or more seconds into its clip",
+                entry.path, event.name, event.time
+            ));
+        }
+        events.sort_by(|a, b| a.clip.cmp(&b.clip).then(a.time.total_cmp(&b.time)));
+        let rel = entry.path.clone();
+        let meta = sidecar::path_of(&self.dir.join(&rel));
+        write_atomically(&meta, &sidecar::text(id, &entry.settings, &events))
+            .map_err(|error| format!("could not write {rel}.meta: {error}"))?;
+        if let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id) {
+            entry.events = events;
+        }
+        if !self.event_changes.contains(&id) {
+            self.event_changes.push(id);
+        }
+        Ok(())
+    }
+
+    /// Animation graph `id`, read from its file: the source in a project, the
+    /// packed copy in an exported game.
+    pub fn anim_graph(&self, id: AssetId) -> Result<crate::scene::animation::AnimGraph, String> {
+        let entry = self
+            .get(id)
+            .ok_or_else(|| format!("animation graph {id} is not in the project"))?;
+        if entry.kind != AssetKind::AnimGraph {
+            return Err(format!(
+                "`{}` is a {}, not an animation graph",
+                entry.path,
+                entry.kind.label()
+            ));
+        }
+        let text = std::fs::read_to_string(self.dir.join(&entry.path))
+            .map_err(|error| format!("{}: {error}", entry.path))?;
+        anim_graph::parse(&text, &entry.path)
+    }
+
+    /// Write `graph` as animation graph `id`'s file, through a temporary file
+    /// and a rename. The watcher hearing it reports the change, and every
+    /// animator running the graph reads it again.
+    pub fn write_anim_graph(
+        &mut self,
+        id: AssetId,
+        graph: &crate::scene::animation::AnimGraph,
+    ) -> Result<(), String> {
+        let entry = self
+            .get(id)
+            .filter(|entry| entry.kind == AssetKind::AnimGraph)
+            .ok_or_else(|| format!("animation graph {id} is not in the project"))?;
+        let rel = entry.path.clone();
+        write_atomically(&self.dir.join(&rel), &anim_graph::write(graph))
+            .map_err(|error| format!("could not write {rel}: {error}"))?;
+        if !self.graph_changes.contains(&id) {
+            self.graph_changes.push(id);
+        }
+        Ok(())
+    }
+
+    /// Write a graph with one empty state into `folder`, named `New Animation
+    /// Graph` and numbered past any already there, with its sidecar.
+    pub fn create_anim_graph(&mut self, folder: &str) -> Result<AssetId, String> {
+        let text = anim_graph::write(&anim_graph::starter());
+        self.create_file(
+            folder,
+            "New Animation Graph",
+            anim_graph::EXTENSION,
+            &text,
+            AssetKind::AnimGraph,
+        )
     }
 
     /// Texture `id`'s slot for the in-game UI, loading it the first time as a
@@ -910,8 +1026,7 @@ impl AssetDatabase {
     /// Import asset `id` with `settings` from now on, writing them to its
     /// sidecar.
     ///
-    /// The sidecar is rewritten whole, with the id it had: an asset's holds
-    /// nothing else. Settings that do not fit the asset's kind, or a scale
+    /// The sidecar is rewritten whole, with the id and the clip events it had. Settings that do not fit the asset's kind, or a scale
     /// that is not a positive number, are refused before anything is written.
     pub fn set_settings(&mut self, id: AssetId, settings: Settings) -> Result<(), String> {
         let Some(entry) = self.get(id) else {
@@ -937,7 +1052,7 @@ impl AssetDatabase {
             ));
         }
         let meta = sidecar::path_of(&self.dir.join(&rel));
-        write_atomically(&meta, &sidecar::text(id, &settings))
+        write_atomically(&meta, &sidecar::text(id, &settings, &entry.events))
             .map_err(|error| format!("could not write {rel}.meta: {error}"))?;
         if let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id) {
             entry.settings = settings;
@@ -1186,6 +1301,13 @@ impl AssetDatabase {
                         || entry.inputs.contains(t)
                 })
             };
+            let known = self.entries.iter().find(|entry| entry.id == sidecar.id);
+            if known.map_or(!sidecar.events.is_empty(), |entry| {
+                entry.events != sidecar.events
+            }) && !self.event_changes.contains(&sidecar.id)
+            {
+                self.event_changes.push(sidecar.id);
+            }
             match self.entries.iter_mut().find(|entry| entry.id == sidecar.id) {
                 Some(entry) => {
                     // A moved asset is imported again: the files it reads are
@@ -1197,6 +1319,7 @@ impl AssetDatabase {
                     entry.path = rel;
                     entry.kind = kind;
                     entry.settings = sidecar.settings;
+                    entry.events = sidecar.events;
                     entry.on_disk = true;
                     entry.bytes = bytes;
                     entry.modified = modified;
@@ -1218,6 +1341,7 @@ impl AssetDatabase {
                         summary: None,
                         bytes,
                         modified,
+                        events: sidecar.events,
                     });
                     queue.push(sidecar.id);
                 }
@@ -1262,6 +1386,7 @@ impl AssetDatabase {
             let changes = match entry.kind {
                 AssetKind::Font => Some(&mut self.font_changes),
                 AssetKind::Audio => Some(&mut self.audio_changes),
+                AssetKind::AnimGraph => Some(&mut self.graph_changes),
                 _ => None,
             };
             if let Some(changes) = changes
@@ -1456,6 +1581,7 @@ impl AssetDatabase {
                     bounds.insert(handle, mesh.bounds());
                     bounds.insert_geometry(handle, &mesh);
                 }
+                register_animation(world, handle, id, &mesh);
                 if let Some(mut previews) = world.get_resource_mut::<AssetPreviews>() {
                     previews.insert_rendered_mesh(handle, preview);
                 }
@@ -1500,6 +1626,7 @@ impl AssetDatabase {
                     bounds.insert(MeshHandle(slot), cube.bounds());
                     bounds.insert_geometry(MeshHandle(slot), &cube);
                 }
+                register_animation(world, MeshHandle(slot), id, &cube);
                 self.meshes.set_resident(id, failed);
             }
             AssetKind::Texture => {
@@ -1525,7 +1652,8 @@ impl AssetDatabase {
             | AssetKind::Font
             | AssetKind::Audio
             | AssetKind::Folder
-            | AssetKind::Shader => {}
+            | AssetKind::Shader
+            | AssetKind::AnimGraph => {}
         }
     }
 
@@ -1559,6 +1687,7 @@ impl AssetDatabase {
                 bounds.insert(handle, mesh.bounds());
                 bounds.insert_geometry(handle, &mesh);
             }
+            register_animation(world, handle, id, &mesh);
             self.meshes.bind(id, handle.0, state);
             rebound.insert(promised, handle.0);
             if state == LoadState::Loading {
@@ -1773,6 +1902,15 @@ const FLAT_NORMAL: [u8; 4] = [128, 128, 255, 255];
 
 /// A failed mesh: a cube whose vertex colour tints whatever material it is
 /// drawn with pink.
+/// What a mesh slot now carries of skins and clips, for the animation that
+/// names it by slot or by asset. See `scene::animation`.
+pub(crate) fn register_animation(world: &World, handle: MeshHandle, id: AssetId, mesh: &CpuMesh) {
+    if let Some(mut library) = world.get_resource_mut::<crate::scene::animation::AnimationLibrary>()
+    {
+        library.insert(handle, id, mesh.animation.as_deref());
+    }
+}
+
 fn placeholder_mesh() -> CpuMesh {
     let mut cube = CpuMesh::cube();
     for vertex in &mut cube.vertices {
@@ -2606,6 +2744,51 @@ pub(crate) mod tests {
             assert!(error.contains(named), "{error}");
         }
         assert_eq!(db.get(tree).unwrap().settings, mesh(1.0), "left as it was");
+    }
+
+    /// Clip events are work kept in a file that import settings rewrite whole:
+    /// marking one imports nothing, a scale change after it keeps it, and the
+    /// project opened again reads it back and reports it to whatever fires
+    /// them.
+    #[test]
+    fn clip_events_import_nothing_and_survive_a_settings_change() {
+        use crate::scene::animation::ClipEvent;
+        use sidecar::MeshSettings;
+        let dir = Dir::new("db-clip-events");
+        project(&dir);
+        let mut db = open(&dir);
+        assert!(db.wait_idle(WAIT));
+        db.update(&World::new(), &mut HeadlessBackend::new());
+        let tree = db.find("models/tree.gltf").unwrap().id;
+        assert!(db.take_event_changes().is_empty(), "no mesh marks any yet");
+        let imported = db.get(tree).unwrap().status.clone();
+
+        let event = |time, name: &str| ClipEvent {
+            clip: "sway".to_owned(),
+            time,
+            name: name.to_owned(),
+        };
+        db.set_clip_events(
+            tree,
+            vec![event(0.5, "creak"), event(0.25, "rustle \"left\"")],
+        )
+        .unwrap();
+        let sorted = [event(0.25, "rustle \"left\""), event(0.5, "creak")];
+        assert_eq!(db.get(tree).unwrap().status, imported, "nothing imports");
+        assert_eq!(db.take_event_changes(), [tree]);
+        assert_eq!(db.clip_events(tree), sorted);
+
+        db.set_settings(tree, Settings::Mesh(MeshSettings { scale: 0.5 }))
+            .unwrap();
+        let mut reopened = open(&dir);
+        assert_eq!(reopened.clip_events(tree), sorted);
+        assert_eq!(reopened.take_event_changes(), [tree]);
+
+        let error = db
+            .set_clip_events(tree, vec![event(-1.0, "early")])
+            .unwrap_err();
+        assert!(error.contains("models/tree.gltf"), "{error}");
+        assert_eq!(db.clip_events(tree), sorted, "left as it was");
     }
 
     /// Reimport goes past the cache: the same artifact, imported rather than

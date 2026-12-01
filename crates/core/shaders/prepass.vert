@@ -80,6 +80,14 @@ layout(set = 1, binding = 1, std430) readonly buffer Instances {
     uvec2 instances[];
 };
 
+// Where a skinned vertex stood last frame, which `skin.comp` writes beside the
+// pose: a skinned mesh moves without its matrix moving. An object row names
+// its slice of this in `flags.y`, as an offset from the vertex's own index;
+// zero is a rigid mesh, whose last position is its position.
+layout(set = 1, binding = 2, std430) readonly buffer Previous {
+    float previous_positions[];
+};
+
 #include "normal_matrix.glsl"
 
 void main() {
@@ -117,5 +125,12 @@ void main() {
     // `proj` carries the jitter as a translation of clip.xy by jitter * w, so
     // subtracting exactly that recovers the unjittered position.
     v_clip = vec4(clip.xy - frame.jitter.xy * clip.w, clip.zw);
-    v_previous_clip = frame.prev_view_proj * object_prev_model(objects[object]) * vec4(position, 1.0);
+    vec3 previous_position = position;
+    uint skinned = objects[object].flags.y;
+    if (skinned != 0u) {
+        uint at = (uint(gl_VertexIndex) + skinned) * 3u;
+        previous_position = vec3(
+            previous_positions[at], previous_positions[at + 1u], previous_positions[at + 2u]);
+    }
+    v_previous_clip = frame.prev_view_proj * object_prev_model(objects[object]) * vec4(previous_position, 1.0);
 }

@@ -223,6 +223,7 @@ impl GeometryPrepass {
         device: &Device,
         rows: BufferId,
         indices: BufferId,
+        previous: BufferId,
     ) -> BindGroupId {
         device.create_transient_bind_group(
             self.pipeline,
@@ -235,6 +236,11 @@ impl GeometryPrepass {
                 Binding {
                     binding: 1,
                     resource: BindingResource::StorageBuffer(indices),
+                },
+                // Last frame's skinned poses. See `skin`.
+                Binding {
+                    binding: 2,
+                    resource: BindingResource::StorageBuffer(previous),
                 },
             ],
         )

@@ -1,3 +1,4 @@
+pub mod animation;
 mod assets;
 mod bloom;
 mod camera;
@@ -44,11 +45,11 @@ pub use assets::Assets;
 pub use bloom::BloomSettings;
 pub use camera::{ActiveCamera, Camera, active_camera, follow_active_camera};
 pub use components::{
-    ALL_CHANNELS, AmbientLight, AudioListener, AudioSource, CameraComponent, Collider,
-    ColliderShape, Folder, INHERIT, Light, LightShadows, LocalTransform, Locked, MAX_CONE_ANGLE,
-    MIN_CONE_ANGLE, MaterialHandle, MeshHandle, MeshLighting, Name, PHYSICS_LAYERS, Parent,
-    PendingScripts, PhysicsSettings, RigidBody, Rolloff, ShadowCasting, ShadowUpdate, Spin, Tag,
-    UnknownComponents, WorldTransform,
+    ALL_CHANNELS, AmbientLight, Animator, AnimatorIk, AnimatorLayer, AudioListener, AudioSource,
+    BoneAttachment, CameraComponent, Collider, ColliderShape, Folder, INHERIT, IkGoal, IkKind,
+    Light, LightShadows, LocalTransform, Locked, MAX_CONE_ANGLE, MIN_CONE_ANGLE, MaterialHandle,
+    MeshHandle, MeshLighting, Name, PHYSICS_LAYERS, Parent, PendingScripts, PhysicsSettings,
+    RigidBody, Rolloff, ShadowCasting, ShadowUpdate, Spin, Tag, UnknownComponents, WorldTransform,
 };
 #[cfg(feature = "scripting")]
 pub use components::{ScriptComponent, Scripts, canonical_type_name};

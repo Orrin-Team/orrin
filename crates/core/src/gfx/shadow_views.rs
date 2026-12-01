@@ -1675,12 +1675,16 @@ mod tests {
                 .map(|(index, at)| caster(index as u32, *at))
                 .collect();
             let order: Vec<u32> = (0..items.len() as u32).collect();
-            self.tracker.update(DrawList::new(&items, &order), |_| {
-                Some(Aabb {
-                    min: Vec3A::splat(-0.5),
-                    max: Vec3A::splat(0.5),
-                })
-            });
+            self.tracker.update(
+                DrawList::new(&items, &order),
+                |_| {
+                    Some(Aabb {
+                        min: Vec3A::splat(-0.5),
+                        max: Vec3A::splat(0.5),
+                    })
+                },
+                |_| false,
+            );
             self.planner.plan(
                 Some(&ShadowInputs {
                     camera: &self.camera,

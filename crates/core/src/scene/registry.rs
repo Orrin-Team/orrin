@@ -1,9 +1,9 @@
 use orrin_registry::{ComponentId, Registry};
 
 use super::{
-    AudioListener, AudioSource, CameraComponent, Collider, Folder, Light, LocalTransform, Locked,
-    MaterialHandle, MeshHandle, MeshLighting, Name, PhysicsSettings, RenderSettings, RigidBody,
-    Spin, Tag,
+    Animator, AudioListener, AudioSource, BoneAttachment, CameraComponent, Collider, Folder, Light,
+    LocalTransform, Locked, MaterialHandle, MeshHandle, MeshLighting, Name, PhysicsSettings,
+    RenderSettings, RigidBody, Spin, Tag,
 };
 
 pub const TRANSFORM: ComponentId = ComponentId::new("orrin.transform");
@@ -16,6 +16,9 @@ pub const RIGID_BODY: ComponentId = ComponentId::new("orrin.rigid_body");
 pub const PHYSICS_SETTINGS: ComponentId = ComponentId::new("orrin.physics_settings");
 pub const AUDIO_SOURCE: ComponentId = ComponentId::new("orrin.audio_source");
 pub const AUDIO_LISTENER: ComponentId = ComponentId::new("orrin.audio_listener");
+pub const ANIMATOR: ComponentId = ComponentId::new("orrin.animator");
+pub const BONE_ATTACHMENT: ComponentId = ComponentId::new("orrin.bone_attachment");
+pub const ANIMATOR_IK: ComponentId = ComponentId::new("orrin.animator_ik");
 pub const SPIN: ComponentId = ComponentId::new("orrin.spin");
 pub const LOCKED: ComponentId = ComponentId::new("orrin.locked");
 pub const FOLDER: ComponentId = ComponentId::new("orrin.folder");
@@ -87,6 +90,9 @@ pub fn register_components(registry: &mut Registry) {
     registry.register::<AudioSource>(AUDIO_SOURCE, "Audio Source");
     registry.register::<AudioListener>(AUDIO_LISTENER, "Audio Listener");
     registry.register::<Spin>(SPIN, "Spin");
+    registry.register::<Animator>(ANIMATOR, "Animator");
+    registry.register::<BoneAttachment>(BONE_ATTACHMENT, "Bone Attachment");
+    registry.register::<crate::scene::AnimatorIk>(ANIMATOR_IK, "Animator IK");
     registry.register::<Locked>(LOCKED, "Locked");
     registry.register::<Folder>(FOLDER, "Folder");
     registry.register::<RenderSettings>(RENDER_SETTINGS, "Render Settings");
@@ -140,6 +146,60 @@ mod tests {
         assert_eq!(
             loaded.get::<crate::scene::Folder>(entity).as_deref(),
             Some(&tinted)
+        );
+    }
+
+    /// What an animator plays and where each layer is, and the joint an
+    /// attachment follows, are saved; the pose is not.
+    #[test]
+    fn an_animator_and_an_attachment_survive_a_save_and_a_load() {
+        let mut registry = Registry::new();
+        register_components(&mut registry);
+        let mut world = World::new();
+        let entity = world.spawn();
+        let animator = crate::scene::Animator {
+            layers: vec![
+                crate::scene::AnimatorLayer {
+                    source: orrin_registry::AssetId::named("mesh", "hero"),
+                    clip: "walk".into(),
+                    time: 0.25,
+                    speed: 1.5,
+                    looping: true,
+                    weight: 0.7,
+                    fade: -2.0,
+                    mask: String::new(),
+                },
+                crate::scene::AnimatorLayer {
+                    clip: "wave".into(),
+                    looping: false,
+                    weight: 0.3,
+                    mask: "spine_2".into(),
+                    ..Default::default()
+                },
+            ],
+            graph: orrin_registry::AssetId::named("anim_graph", "hero"),
+            root_motion: true,
+        };
+        world.insert(entity, animator.clone());
+        let attachment = crate::scene::BoneAttachment {
+            joint: "hand_r".into(),
+        };
+        world.insert(entity, attachment.clone());
+        let text = crate::scene::save(&mut world, &registry);
+        assert!(text.contains("orrin.animator"), "{text}");
+
+        let mut loaded = World::new();
+        crate::scene::load(&text, &mut loaded, &registry).unwrap();
+        let entity = loaded.entities().next().unwrap();
+        assert_eq!(
+            loaded.get::<crate::scene::Animator>(entity).as_deref(),
+            Some(&animator)
+        );
+        assert_eq!(
+            loaded
+                .get::<crate::scene::BoneAttachment>(entity)
+                .as_deref(),
+            Some(&attachment)
         );
     }
 

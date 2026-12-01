@@ -54,11 +54,12 @@ pub struct Assets {
 
 /// The kinds the browser filters by, in Unreal's order of how often each is
 /// reached for.
-const FILTERS: [(AssetKind, &str); 8] = [
+const FILTERS: [(AssetKind, &str); 9] = [
     (AssetKind::Mesh, "Meshes"),
     (AssetKind::Material, "Materials"),
     (AssetKind::Texture, "Textures"),
     (AssetKind::Shader, "Shaders"),
+    (AssetKind::AnimGraph, "Animation"),
     (AssetKind::Prefab, "Prefabs"),
     (AssetKind::Scene, "Scenes"),
     (AssetKind::Audio, "Audio"),
@@ -129,6 +130,7 @@ fn kind_icon(kind: AssetKind) -> (IconName, Hsla) {
         AssetKind::Audio => (IconName::AudioLines, hsla_of(0xf09a5e)),
         AssetKind::Folder => (IconName::Folder, theme::muted()),
         AssetKind::Shader => (IconName::FileCode, hsla_of(0xb193f0)),
+        AssetKind::AnimGraph => (IconName::Workflow, hsla_of(0x6fd0a8)),
         #[allow(unreachable_patterns)]
         _ => (IconName::File, theme::muted()),
     }
@@ -144,6 +146,7 @@ fn kind_colour(kind: AssetKind) -> Hsla {
         AssetKind::Scene => 0xe8b34a,
         AssetKind::Shader => 0xb193f0,
         AssetKind::Audio => 0xf09a5e,
+        AssetKind::AnimGraph => 0x6fd0a8,
         _ => 0x5b5f67,
     })
 }
@@ -159,6 +162,7 @@ fn kind_name(kind: AssetKind) -> &'static str {
         AssetKind::Audio => "Audio",
         AssetKind::Folder => "Folder",
         AssetKind::Shader => "Shader",
+        AssetKind::AnimGraph => "Animation Graph",
         #[allow(unreachable_patterns)]
         _ => "File",
     }
@@ -684,6 +688,10 @@ fn tile_element(
                     && let Some(id) = id
                 {
                     this.open_shader(id, name_for_open.clone(), window, cx);
+                } else if kind == Some(AssetKind::AnimGraph)
+                    && let Some(id) = id
+                {
+                    this.open_graph(id, name_for_open.clone(), window, cx);
                 } else if folder {
                     this.assets.folder = path.clone();
                     this.assets.selected = None;
@@ -772,6 +780,11 @@ fn background_menu(
         AssetKind::Shader,
         |db, folder| db.create_shader(folder).map(drop),
     ))
+    .item(make(
+        "New animation graph",
+        AssetKind::AnimGraph,
+        |db, folder| db.create_anim_graph(folder).map(drop),
+    ))
     .item(PopupMenuItem::separator())
     .item(import)
     .item(reveal)
@@ -799,6 +812,16 @@ fn tile_menu(
                 cx.notify();
             });
         }));
+    }
+    if let (Some(AssetKind::AnimGraph), Some(id)) = (kind, id) {
+        let (workspace, name) = (workspace.clone(), name(&path).to_owned());
+        menu = menu.item(
+            PopupMenuItem::new("Edit graph").on_click(move |_, window, cx| {
+                let _ = workspace.update(cx, |this, cx| {
+                    this.open_graph(id, name.clone().into(), window, cx);
+                });
+            }),
+        );
     }
     if let (Some(AssetKind::Shader), Some(id)) = (kind, id) {
         let (workspace, name) = (workspace.clone(), name(&path).to_owned());

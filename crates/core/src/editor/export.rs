@@ -266,6 +266,7 @@ pub fn label(platform: Platform) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::time::{Duration, Instant};
 
     /// A scratch directory, removed when dropped.

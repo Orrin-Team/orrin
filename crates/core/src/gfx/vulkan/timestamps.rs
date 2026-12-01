@@ -472,6 +472,7 @@ mod tests {
 
     fn busiest_frame_fits(async_compute: bool) {
         let config = FrameConfig {
+            skinning: false,
             color_format: crate::gfx::format::Format::Bgra8Srgb,
             msaa: false,
             ssao: true,

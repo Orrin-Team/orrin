@@ -677,8 +677,19 @@ pub fn instantiate(
     registry: &Registry,
     prefab: AssetId,
 ) -> Result<(Entity, Vec<LoadIssue>), String> {
+    instantiate_as(world, registry, prefab, EntityId::new())
+}
+
+/// [`instantiate`] with the root's id chosen by the caller, which every
+/// member's id is then derived from — so it must be one no entity has.
+pub fn instantiate_as(
+    world: &mut World,
+    registry: &Registry,
+    prefab: AssetId,
+    id: EntityId,
+) -> Result<(Entity, Vec<LoadIssue>), String> {
     let root = world.spawn();
-    match instantiate_into(world, registry, prefab, root) {
+    match instantiate_record(world, registry, prefab, root, id) {
         Ok(issues) => Ok((root, issues)),
         Err(error) => {
             world.despawn(root);
@@ -694,6 +705,16 @@ pub fn instantiate_into(
     registry: &Registry,
     prefab: AssetId,
     root: Entity,
+) -> Result<Vec<LoadIssue>, String> {
+    instantiate_record(world, registry, prefab, root, EntityId::new())
+}
+
+fn instantiate_record(
+    world: &mut World,
+    registry: &Registry,
+    prefab: AssetId,
+    root: Entity,
+    id: EntityId,
 ) -> Result<Vec<LoadIssue>, String> {
     let known = world
         .get_resource::<Prefabs>()
@@ -714,7 +735,7 @@ pub fn instantiate_into(
         );
     }
     let record = SceneEntity {
-        id: EntityId::new(),
+        id,
         components: vec![(PREFAB, Changes::default().to_record(prefab))],
     };
     let reserved = FxHashMap::from_iter([(record.id, root)]);

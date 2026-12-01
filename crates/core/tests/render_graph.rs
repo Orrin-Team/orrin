@@ -52,6 +52,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
         (
             "editor frame, MSAA on",
             FrameConfig {
+                skinning: false,
                 color_format: COLOR_FORMAT,
                 msaa: true,
                 ssao: true,
@@ -96,6 +97,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
         (
             "editor frame, MSAA and subsurface on",
             FrameConfig {
+                skinning: false,
                 color_format: COLOR_FORMAT,
                 msaa: true,
                 ssao: true,
@@ -135,6 +137,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
         (
             "editor frame, TAA and SSAO on",
             FrameConfig {
+                skinning: false,
                 color_format: COLOR_FORMAT,
                 msaa: false,
                 ssao: true,
@@ -180,6 +183,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
         (
             "editor frame, four cascades",
             FrameConfig {
+                skinning: false,
                 color_format: COLOR_FORMAT,
                 msaa: false,
                 ssao: true,
@@ -224,6 +228,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
         (
             "editor frame, SSAO off",
             FrameConfig {
+                skinning: false,
                 color_format: COLOR_FORMAT,
                 msaa: false,
                 ssao: false,
@@ -266,6 +271,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
         (
             "editor frame, TAA without SSAO",
             FrameConfig {
+                skinning: false,
                 color_format: COLOR_FORMAT,
                 msaa: false,
                 ssao: false,
@@ -310,6 +316,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
         (
             "editor frame, auto exposure off",
             FrameConfig {
+                skinning: false,
                 color_format: COLOR_FORMAT,
                 msaa: false,
                 ssao: true,
@@ -353,6 +360,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
         (
             "editor frame, one bloom level",
             FrameConfig {
+                skinning: false,
                 color_format: COLOR_FORMAT,
                 msaa: false,
                 ssao: true,
@@ -400,6 +408,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
         (
             "editor frame, volumetric fog with cascades",
             FrameConfig {
+                skinning: false,
                 color_format: COLOR_FORMAT,
                 msaa: false,
                 ssao: true,
@@ -444,6 +453,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
         (
             "editor frame, depth of field and motion blur",
             FrameConfig {
+                skinning: false,
                 color_format: COLOR_FORMAT,
                 msaa: false,
                 ssao: true,
@@ -488,6 +498,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
         (
             "editor frame, depth of field and motion blur without TAA",
             FrameConfig {
+                skinning: false,
                 color_format: COLOR_FORMAT,
                 msaa: false,
                 ssao: false,
@@ -532,6 +543,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
         (
             "editor frame, screen-space reflections",
             FrameConfig {
+                skinning: false,
                 color_format: COLOR_FORMAT,
                 msaa: false,
                 ssao: true,
@@ -574,6 +586,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
         (
             "editor frame, reflections without TAA",
             FrameConfig {
+                skinning: false,
                 color_format: COLOR_FORMAT,
                 msaa: false,
                 ssao: false,
@@ -618,6 +631,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
         (
             "editor frame, contact shadows",
             FrameConfig {
+                skinning: false,
                 color_format: COLOR_FORMAT,
                 msaa: false,
                 ssao: true,
@@ -660,6 +674,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
         (
             "editor frame, contact shadows alone",
             FrameConfig {
+                skinning: false,
                 color_format: COLOR_FORMAT,
                 msaa: false,
                 ssao: false,
@@ -703,6 +718,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
         (
             "editor frame, punctual shadow atlas",
             FrameConfig {
+                skinning: false,
                 color_format: COLOR_FORMAT,
                 msaa: false,
                 ssao: true,
@@ -746,6 +762,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
         (
             "editor frame, punctual shadows without cascades",
             FrameConfig {
+                skinning: false,
                 color_format: COLOR_FORMAT,
                 msaa: false,
                 ssao: false,
@@ -791,6 +808,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
         (
             "editor frame, transparency",
             FrameConfig {
+                skinning: false,
                 color_format: COLOR_FORMAT,
                 msaa: false,
                 ssao: true,
@@ -834,6 +852,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
         (
             "editor frame, transparency alone",
             FrameConfig {
+                skinning: false,
                 color_format: COLOR_FORMAT,
                 msaa: false,
                 ssao: false,
@@ -878,6 +897,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
         (
             "editor frame, transparency and refraction",
             FrameConfig {
+                skinning: false,
                 color_format: COLOR_FORMAT,
                 msaa: false,
                 ssao: true,
@@ -920,6 +940,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
         (
             "editor frame, refraction alone",
             FrameConfig {
+                skinning: false,
                 color_format: COLOR_FORMAT,
                 msaa: false,
                 ssao: false,
@@ -967,6 +988,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
         (
             "editor frame, subsurface scattering",
             FrameConfig {
+                skinning: false,
                 color_format: COLOR_FORMAT,
                 msaa: false,
                 ssao: true,
@@ -1010,6 +1032,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
         (
             "editor frame, subsurface scattering alone",
             FrameConfig {
+                skinning: false,
                 color_format: COLOR_FORMAT,
                 msaa: false,
                 ssao: false,
@@ -1049,6 +1072,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
         (
             "headless frame, no overlay",
             FrameConfig {
+                skinning: false,
                 color_format: COLOR_FORMAT,
                 msaa: false,
                 ssao: true,
@@ -1100,6 +1124,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
         (
             "editor frame, GPU culling",
             FrameConfig {
+                skinning: false,
                 color_format: COLOR_FORMAT,
                 msaa: false,
                 ssao: true,
@@ -1146,6 +1171,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
         (
             "editor frame, GPU culling with occlusion",
             FrameConfig {
+                skinning: false,
                 color_format: COLOR_FORMAT,
                 msaa: false,
                 ssao: true,
@@ -1185,6 +1211,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
         (
             "editor frame, async compute",
             FrameConfig {
+                skinning: false,
                 color_format: COLOR_FORMAT,
                 msaa: false,
                 ssao: true,
@@ -1229,6 +1256,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
         (
             "editor frame, async compute with every optical stage",
             FrameConfig {
+                skinning: false,
                 color_format: COLOR_FORMAT,
                 msaa: false,
                 ssao: true,
@@ -1355,7 +1383,118 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 ..reference_config(false, true)
             },
         ),
+        // Something animating, with every kind of reader of the arena in the
+        // frame: the shadows, the prepass and its last pose, both blended
+        // queues, the wireframe fetching vertices, the refit of the traced
+        // meshes and a reflection shading what it hit.
+        (
+            "editor frame, skinned, with glass, the wireframe and traced reflections",
+            FrameConfig {
+                skinning: true,
+                shadow_atlas: 4096,
+                transparency: true,
+                refraction: true,
+                overlay: true,
+                wireframe: Some(Wireframe::OverShaded),
+                ssr: true,
+                ray_tracing: true,
+                ray_reflections: true,
+                ..reference_config(false, true)
+            },
+        ),
     ]
+}
+
+/// The skin pass writes the arena's vertex streams, so it has to run before
+/// every pass that reads them, and the first of those has to wait for it. A
+/// frame with nothing animating has neither the node nor the declarations, and
+/// a frame that skins is never split across queues: its trailing segment would
+/// read the arena after the next frame's head had rewritten it.
+#[test]
+fn the_skin_pass_runs_before_everything_that_reads_the_arena() {
+    let split = |skinning| {
+        declare(FrameConfig {
+            skinning,
+            async_compute: true,
+            ..reference_config(false, true)
+        })
+        .unwrap()
+        .graph
+        .segments()
+        .len()
+    };
+    assert!(split(false) > 1, "the reference frame no longer splits");
+    assert_eq!(split(true), 1, "a frame that skins was split");
+
+    let arena = ["geometry_positions", "geometry_surfaces", "skin_previous"];
+    let still = declare(reference_config(false, true)).unwrap();
+    for &pass in still.graph.order() {
+        assert_ne!(still.graph.pass_name(pass), "skin");
+        for (resource, _) in still.graph.accesses(pass) {
+            assert!(!arena.contains(&still.graph.resource_name(*resource)));
+        }
+    }
+
+    let frame = declare(FrameConfig {
+        skinning: true,
+        shadow_atlas: 4096,
+        transparency: true,
+        ssr: true,
+        ray_tracing: true,
+        ray_reflections: true,
+        ..reference_config(false, true)
+    })
+    .unwrap();
+    let graph = &frame.graph;
+    let slot_of = |name: &str| {
+        graph
+            .order()
+            .iter()
+            .position(|&pass| graph.pass_name(pass) == name)
+            .unwrap_or_else(|| panic!("no {name} pass"))
+    };
+    let skin = slot_of("skin");
+    let mut readers = Vec::new();
+    for (slot, &pass) in graph.order().iter().enumerate() {
+        if slot == skin {
+            continue;
+        }
+        if graph
+            .accesses(pass)
+            .iter()
+            .any(|(resource, _)| arena.contains(&graph.resource_name(*resource)))
+        {
+            assert!(
+                slot > skin,
+                "{} reads the arena before it is skinned",
+                graph.pass_name(pass)
+            );
+            readers.push(graph.pass_name(pass));
+        }
+    }
+    for expected in [
+        "shadows",
+        "geometry_prepass",
+        "forward",
+        "oit_accumulate",
+        "ray_meshes",
+    ] {
+        assert!(
+            readers.contains(&expected),
+            "{expected} does not declare the arena: {readers:?}"
+        );
+    }
+    let first = (skin + 1..graph.order().len())
+        .find(|&slot| readers.contains(&graph.pass_name(graph.order()[slot])))
+        .unwrap();
+    assert!(
+        graph
+            .barriers_before(first)
+            .iter()
+            .any(|barrier| graph.resource_name(barrier.resource) == "geometry_positions"),
+        "nothing waits for the skin pass before {}",
+        graph.pass_name(graph.order()[first])
+    );
 }
 
 /// The declared description of the image `name`, whether the graph owns it or
@@ -1526,6 +1665,7 @@ fn the_shadow_atlases_leave_the_frame_where_the_next_one_expects_them() {
 #[test]
 fn the_shadow_atlas_is_sixteen_bit_and_the_camera_depth_is_not() {
     let frame = declare(FrameConfig {
+        skinning: false,
         color_format: COLOR_FORMAT,
         msaa: false,
         ssao: true,
@@ -1575,6 +1715,7 @@ fn the_shadow_atlas_is_sixteen_bit_and_the_camera_depth_is_not() {
 
 fn reference_config(msaa: bool, presents: bool) -> FrameConfig {
     FrameConfig {
+        skinning: false,
         color_format: COLOR_FORMAT,
         msaa,
         ssao: true,
@@ -1759,6 +1900,7 @@ fn an_msaa_resolve_target_is_written_in_the_attachment_layout() {
 #[test]
 fn an_empty_selection_runs_no_outline_and_no_gizmo() {
     let config = |outline, gizmo| FrameConfig {
+        skinning: false,
         color_format: COLOR_FORMAT,
         msaa: false,
         ssao: true,
@@ -1831,6 +1973,7 @@ fn an_empty_selection_runs_no_outline_and_no_gizmo() {
 #[test]
 fn the_taa_history_leaves_the_frame_where_the_next_one_expects_it() {
     let frame = declare(FrameConfig {
+        skinning: false,
         color_format: COLOR_FORMAT,
         msaa: false,
         ssao: true,
@@ -1900,6 +2043,7 @@ fn the_taa_history_leaves_the_frame_where_the_next_one_expects_it() {
 #[test]
 fn the_fog_history_leaves_the_frame_where_the_next_one_expects_it() {
     let frame = declare(FrameConfig {
+        skinning: false,
         color_format: COLOR_FORMAT,
         msaa: false,
         ssao: true,
@@ -1965,6 +2109,7 @@ fn the_fog_history_leaves_the_frame_where_the_next_one_expects_it() {
 #[test]
 fn the_fog_volume_is_built_after_the_cascades_and_before_anything_shades() {
     let frame = declare(FrameConfig {
+        skinning: false,
         color_format: COLOR_FORMAT,
         msaa: false,
         ssao: true,
@@ -2039,6 +2184,7 @@ fn the_fog_volume_is_built_after_the_cascades_and_before_anything_shades() {
 #[test]
 fn transparency_composites_after_the_reflections_and_before_the_resolve() {
     let frame = declare(FrameConfig {
+        skinning: false,
         color_format: COLOR_FORMAT,
         msaa: false,
         ssao: true,
@@ -2100,6 +2246,7 @@ fn transparency_composites_after_the_reflections_and_before_the_resolve() {
 #[test]
 fn the_gizmo_draws_over_the_tonemap() {
     let config = |overlay, async_compute| FrameConfig {
+        skinning: false,
         color_format: COLOR_FORMAT,
         msaa: false,
         ssao: true,
@@ -2211,6 +2358,7 @@ fn the_game_ui_draws_over_the_tonemap_and_under_the_editor() {
 #[test]
 fn the_selection_outline_is_masked_then_drawn_under_the_gizmo() {
     let config = |overlay| FrameConfig {
+        skinning: false,
         color_format: COLOR_FORMAT,
         msaa: false,
         ssao: false,
@@ -2292,6 +2440,7 @@ fn the_selection_outline_is_masked_then_drawn_under_the_gizmo() {
 #[test]
 fn transparency_attaches_the_prepass_depth_read_only() {
     let frame = declare(FrameConfig {
+        skinning: false,
         color_format: COLOR_FORMAT,
         msaa: false,
         ssao: false,
@@ -2365,6 +2514,7 @@ fn transparency_attaches_the_prepass_depth_read_only() {
 #[test]
 fn the_diffusion_replaces_the_frame_the_forward_pass_withheld_light_from() {
     let base = FrameConfig {
+        skinning: false,
         color_format: COLOR_FORMAT,
         msaa: false,
         ssao: false,
@@ -2476,6 +2626,7 @@ fn the_diffusion_replaces_the_frame_the_forward_pass_withheld_light_from() {
 #[test]
 fn refraction_composites_after_the_transparency_and_before_the_resolve() {
     let frame = declare(FrameConfig {
+        skinning: false,
         color_format: COLOR_FORMAT,
         msaa: false,
         ssao: true,
@@ -2550,6 +2701,7 @@ fn refraction_composites_after_the_transparency_and_before_the_resolve() {
 #[test]
 fn refraction_attaches_the_prepass_depth_read_only() {
     let frame = declare(FrameConfig {
+        skinning: false,
         color_format: COLOR_FORMAT,
         msaa: false,
         ssao: false,
@@ -2615,6 +2767,7 @@ fn refraction_attaches_the_prepass_depth_read_only() {
 #[test]
 fn the_optical_chain_runs_lens_then_shutter_then_sensor() {
     let frame = declare(FrameConfig {
+        skinning: false,
         color_format: COLOR_FORMAT,
         msaa: false,
         ssao: true,
@@ -2702,6 +2855,7 @@ type Consumer = (&'static str, fn(&mut FrameConfig));
 #[test]
 fn any_single_consumer_keeps_the_geometry_prepass() {
     let base = FrameConfig {
+        skinning: false,
         color_format: COLOR_FORMAT,
         // On, and it is the premise of the whole test: a one-sample forward pass
         // is itself a consumer of the prepass, so the "nothing wants it" case
@@ -2813,6 +2967,7 @@ fn every_configuration_leaves_the_swapchain_presentable() {
 #[test]
 fn nothing_draws_before_the_cull_pass_has_filled_the_commands() {
     let frame = declare(FrameConfig {
+        skinning: false,
         color_format: COLOR_FORMAT,
         msaa: false,
         ssao: true,
@@ -3396,6 +3551,7 @@ fn occlusion_culling_keeps_the_prepass_alive_on_its_own() {
 /// The frame the three tests above vary one field of.
 fn occlusion_base() -> FrameConfig {
     FrameConfig {
+        skinning: false,
         color_format: COLOR_FORMAT,
         msaa: false,
         ssao: true,

@@ -9,8 +9,9 @@ struct Object {
     vec4 model[3];
     vec4 prev_model[3];
     // x = the light channels the object is in: a light lights it, and takes it
-    // as a shadow caster, only if the two masks share a bit. The rest is the
-    // row's padding to its own alignment.
+    // as a shadow caster, only if the two masks share a bit. y = where a
+    // skinned mesh's last pose is, for the prepass; zero for a rigid one. The
+    // rest is the row's padding to its own alignment.
     uvec4 flags;
 };
 

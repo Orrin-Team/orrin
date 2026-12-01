@@ -53,10 +53,11 @@ pub enum Kind {
     Shader,
     Scenes,
     Scripts,
+    Graph,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 10] = [
+    pub const ALL: [Kind; 11] = [
         Kind::Scene,
         Kind::Viewport,
         Kind::Inspector,
@@ -67,6 +68,7 @@ impl Kind {
         Kind::Shader,
         Kind::Scenes,
         Kind::Scripts,
+        Kind::Graph,
     ];
 
     /// The name a saved layout knows the panel by; never change one.
@@ -82,6 +84,7 @@ impl Kind {
             Kind::Shader => "orrin.shader",
             Kind::Scenes => "orrin.scenes",
             Kind::Scripts => "orrin.scripts",
+            Kind::Graph => "orrin.anim_graph",
         }
     }
 
@@ -97,6 +100,7 @@ impl Kind {
             Kind::Shader => "Shader",
             Kind::Scenes => "Scenes",
             Kind::Scripts => "Scripts",
+            Kind::Graph => "Animation",
         }
     }
 
@@ -110,9 +114,12 @@ impl Kind {
             Kind::Scene | Kind::Scenes => DockPlacement::Left,
             Kind::Inspector | Kind::Render => DockPlacement::Right,
             Kind::Viewport => DockPlacement::Center,
-            Kind::Console | Kind::Profiler | Kind::Assets | Kind::Shader | Kind::Scripts => {
-                DockPlacement::Bottom
-            }
+            Kind::Console
+            | Kind::Profiler
+            | Kind::Assets
+            | Kind::Shader
+            | Kind::Scripts
+            | Kind::Graph => DockPlacement::Bottom,
         }
     }
 
@@ -127,6 +134,7 @@ impl Kind {
             Kind::Console => (300., 120.),
             Kind::Profiler | Kind::Assets => (320., 200.),
             Kind::Shader => (360., 200.),
+            Kind::Graph => (480., 220.),
         }
     }
 }

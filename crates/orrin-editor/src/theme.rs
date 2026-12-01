@@ -767,6 +767,8 @@ pub fn component_icon(
         (id::MESH_LIGHTING, IconName::Lightbulb),
         (id::CAMERA, IconName::Video),
         (id::RENDER_SETTINGS, IconName::SlidersHorizontal),
+        (id::ANIMATOR, IconName::PersonStanding),
+        (id::BONE_ATTACHMENT, IconName::Bone),
         (id::COLLIDER, IconName::SquareDashed),
         (id::RIGID_BODY, IconName::Circle),
         (id::PHYSICS_SETTINGS, IconName::Globe),

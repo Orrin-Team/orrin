@@ -32,9 +32,14 @@
 //!   which in Sponza is the fabric awnings over the arcade. Honouring it needs a
 //!   back-face-drawing variant of all three opaque pipelines, so it is a renderer
 //!   change and not an import one.
-//! - **Cameras, animations, skins, morph targets, and every primitive mode but
-//!   `TRIANGLES`.** Nothing here consumes them yet; a skipped primitive is a
-//!   warning naming the mesh.
+//! - **Cameras, morph targets, and every primitive mode but `TRIANGLES`.**
+//!   Nothing here consumes them yet; a skipped primitive is a warning naming
+//!   the mesh.
+//! - **Skins and animations, from [`load`].** They are read by the parse
+//!   functions below ([`import_skin`], [`read_influences`], [`import_clips`]),
+//!   which the mesh asset's import (`asset_db::import`) calls, because a skin
+//!   belongs to the one merged mesh an entity draws. A file spawned through
+//!   [`instantiate`] draws its skinned primitives in their bind pose.
 //! - **`data:` URIs.** Supporting them needs a base64 decoder, and the two shapes
 //!   that matter — a `.gltf` beside its `.bin` and a self-contained `.glb` — do
 //!   not use them. An embedded buffer is a named error rather than a half-read
@@ -55,6 +60,7 @@ use orrin_ecs::{Entity, World};
 use crate::geom::Aabb;
 use crate::gfx::thumbnail::Albedo;
 use crate::gfx::{BlendMode, Material, RenderBackend, Vertex};
+use crate::scene::animation::{Clip, Influence, Interpolation, Joint, Property, Skeleton, Track};
 use crate::scene::{
     AssetPreviews, Assets, CpuMesh, LocalTransform, MaterialBlends, MaterialHandle, MeshBounds,
     MeshHandle, Name, Parent, Transform, render_mesh,
@@ -747,6 +753,400 @@ pub(crate) fn derive_tangents(
                 1.0
             };
             tangent.extend(handedness)
+        })
+        .collect()
+}
+
+/// A file's skin, read into the order a [`Skeleton`] is stored in.
+pub(crate) struct ImportedSkin {
+    pub skeleton: Skeleton,
+    /// Which skin of the file this is: the one a skinned node must name.
+    pub index: usize,
+    /// The node each joint is, in the skeleton's order.
+    pub nodes: Vec<usize>,
+    /// The file's joint numbering to the skeleton's: `JOINTS_0` indexes the
+    /// file's list, the skeleton is stored parent first.
+    pub remap: Vec<u16>,
+}
+
+impl ImportedSkin {
+    /// The skeleton's number for `node`, if it is a joint.
+    pub fn joint(&self, node: usize) -> Option<u16> {
+        self.nodes
+            .iter()
+            .position(|&joint| joint == node)
+            .map(|index| index as u16)
+    }
+}
+
+/// What a node is called, for a joint or a clip's target: its name, or its
+/// index where it has none, as [`ModelNode::name`] is.
+fn node_name(node: &gltf::Node) -> String {
+    node.name()
+        .map_or_else(|| format!("Node {}", node.index()), str::to_string)
+}
+
+/// Each node's parent, which glTF records only from the parent's side.
+fn node_parents(document: &gltf::Document) -> Vec<Option<usize>> {
+    let mut parents = vec![None; document.nodes().len()];
+    for node in document.nodes() {
+        for child in node.children() {
+            parents[child.index()] = Some(node.index());
+        }
+    }
+    parents
+}
+
+/// A node's local transform with its translation in metres. `scale` is applied
+/// to translations alone, as [`load`] applies it: everything above a vertex is
+/// then `S M S⁻¹` of what the file says, which is exactly the file scaled.
+fn scaled_local(node: &gltf::Node, scale: f32) -> Transform {
+    let (translation, rotation, node_scale) = node.transform().decomposed();
+    Transform {
+        translation: Vec3::from(translation) * scale,
+        rotation: Quat::from_array(rotation),
+        scale: Vec3::from(node_scale),
+    }
+}
+
+/// Read the file's first skin.
+///
+/// One skin a file: a second is a warning naming it, and the primitives bound
+/// to it import as rigid geometry. Joints are reordered parent before child,
+/// and what sits between a joint and the joint above it that is not itself a
+/// joint is kept as the joint's offset rather than lost.
+pub(crate) fn import_skin(
+    document: &gltf::Document,
+    buffers: &[Vec<u8>],
+    scale: f32,
+    file: &str,
+) -> Option<ImportedSkin> {
+    let mut skins = document.skins();
+    let skin = skins.next()?;
+    for extra in skins {
+        tracing::warn!(
+            "{file}: skin `{}` is ignored and the meshes bound to it import unskinned; one skin a \
+             file is supported",
+            extra.name().unwrap_or("<unnamed>")
+        );
+    }
+
+    let file_joints: Vec<usize> = skin.joints().map(|node| node.index()).collect();
+    if file_joints.is_empty() || file_joints.len() >= usize::from(u16::MAX) {
+        tracing::warn!(
+            "{file}: skin `{}` has {} joints, which cannot be skinned; it imports in its bind pose",
+            skin.name().unwrap_or("<unnamed>"),
+            file_joints.len()
+        );
+        return None;
+    }
+    let inverse_binds: Vec<Mat4> = skin
+        .reader(|buffer| buffers.get(buffer.index()).map(Vec::as_slice))
+        .read_inverse_bind_matrices()
+        .map(|matrices| {
+            matrices
+                .map(|columns| {
+                    let mut matrix = Mat4::from_cols_array_2d(&columns);
+                    matrix.w_axis = (matrix.w_axis.truncate() * scale).extend(matrix.w_axis.w);
+                    matrix
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(skeleton_of(
+        document,
+        &file_joints,
+        &inverse_binds,
+        scale,
+        skin.index(),
+    ))
+}
+
+/// A skeleton for a file with clips and no skin: one joint for each node a
+/// clip moves, its rest the node's own transform and its inverse bind the
+/// inverse of where the node stands, so the bind pose is the file as it is
+/// drawn. Geometry is then bound rigidly to the joint at or above it, and a
+/// door or a turret plays through the same skin pass as a character — what
+/// Unreal's "import as skeletal" does with a rigid hierarchy.
+///
+/// `None` with no clips, or when no clip moves a node.
+pub(crate) fn rigid_skeleton(
+    document: &gltf::Document,
+    scale: f32,
+    file: &str,
+) -> Option<ImportedSkin> {
+    use gltf::animation::Property as Gp;
+    let mut animated: Vec<usize> = document
+        .animations()
+        .flat_map(|animation| animation.channels())
+        .filter(|channel| channel.target().property() != Gp::MorphTargetWeights)
+        .map(|channel| channel.target().node().index())
+        .collect();
+    animated.sort_unstable();
+    animated.dedup();
+    if animated.is_empty() || animated.len() >= usize::from(u16::MAX) {
+        return None;
+    }
+    let nodes: Vec<gltf::Node> = document.nodes().collect();
+    let mut names: Vec<String> = animated.iter().map(|&n| node_name(&nodes[n])).collect();
+    names.sort_unstable();
+    if let Some(name) = names.windows(2).find(|pair| pair[0] == pair[1]) {
+        tracing::warn!(
+            "{file}: two animated nodes are both named `{}`; a clip names what it moves, so              both follow the first",
+            name[0]
+        );
+    }
+    let parents = node_parents(document);
+    let inverse_binds: Vec<Mat4> = animated
+        .iter()
+        .map(|&node| {
+            let mut model = Mat4::IDENTITY;
+            let mut at = Some(node);
+            let mut depth = 0;
+            while let Some(index) = at {
+                model = scaled_local(&nodes[index], scale).matrix() * model;
+                at = parents[index];
+                depth += 1;
+                if depth > MAX_NODE_DEPTH {
+                    break;
+                }
+            }
+            model.inverse()
+        })
+        .collect();
+    Some(skeleton_of(
+        document,
+        &animated,
+        &inverse_binds,
+        scale,
+        usize::MAX,
+    ))
+}
+
+/// The skeleton whose joints are `file_joints`, stored parent before child,
+/// with what lies between a joint and the joint above it kept as its offset.
+/// `inverse_binds` is in `file_joints`' order; a missing one is the identity.
+fn skeleton_of(
+    document: &gltf::Document,
+    file_joints: &[usize],
+    inverse_binds: &[Mat4],
+    scale: f32,
+    index: usize,
+) -> ImportedSkin {
+    let parents = node_parents(document);
+    let nodes: Vec<gltf::Node> = document.nodes().collect();
+    let is_joint = |node: usize| file_joints.contains(&node);
+
+    // The nearest joint above each joint, and the non-joint nodes on the way
+    // to it as one matrix.
+    let mut links: Vec<(Option<usize>, Mat4)> = Vec::with_capacity(file_joints.len());
+    for &node in file_joints {
+        let mut offset = Mat4::IDENTITY;
+        let mut at = parents[node];
+        let mut parent = None;
+        let mut depth = 0;
+        while let Some(ancestor) = at {
+            if is_joint(ancestor) {
+                parent = Some(ancestor);
+                break;
+            }
+            offset = scaled_local(&nodes[ancestor], scale).matrix() * offset;
+            at = parents[ancestor];
+            depth += 1;
+            if depth > MAX_NODE_DEPTH {
+                break;
+            }
+        }
+        links.push((parent, offset));
+    }
+
+    let depth_of = |mut node: usize| {
+        let mut depth = 0usize;
+        while let Some(parent) = parents[node] {
+            depth += usize::from(is_joint(parent));
+            node = parent;
+            if depth > MAX_NODE_DEPTH {
+                break;
+            }
+        }
+        depth
+    };
+    let mut order: Vec<usize> = (0..file_joints.len()).collect();
+    order.sort_by_key(|&index| depth_of(file_joints[index]));
+    let mut remap = vec![0u16; file_joints.len()];
+    for (new, &old) in order.iter().enumerate() {
+        remap[old] = new as u16;
+    }
+
+    let joints = order
+        .iter()
+        .map(|&old| {
+            let node = &nodes[file_joints[old]];
+            let (parent, offset) = links[old];
+            Joint {
+                name: node_name(node),
+                parent: parent
+                    .and_then(|parent| file_joints.iter().position(|&j| j == parent))
+                    .map(|file_index| remap[file_index]),
+                rest: scaled_local(node, scale),
+                offset: (!offset.abs_diff_eq(Mat4::IDENTITY, 1e-6)).then_some(offset),
+            }
+        })
+        .collect();
+
+    ImportedSkin {
+        skeleton: Skeleton {
+            joints,
+            inverse_binds: order
+                .iter()
+                .map(|&old| inverse_binds.get(old).copied().unwrap_or(Mat4::IDENTITY))
+                .collect(),
+        },
+        index,
+        nodes: order.iter().map(|&old| file_joints[old]).collect(),
+        remap,
+    }
+}
+
+/// `JOINTS_0` and `WEIGHTS_0` for one primitive, renumbered into the
+/// skeleton's order, or `None` where the primitive has neither.
+pub(crate) fn read_influences(
+    primitive: &gltf::Primitive,
+    buffers: &[Vec<u8>],
+    skin: &ImportedSkin,
+    vertices: usize,
+    mesh: &str,
+) -> Option<Vec<Influence>> {
+    let reader = primitive.reader(|buffer| buffers.get(buffer.index()).map(Vec::as_slice));
+    let joints: Vec<[u16; 4]> = reader.read_joints(0)?.into_u16().collect();
+    let weights: Vec<[f32; 4]> = reader.read_weights(0)?.into_f32().collect();
+    if reader.read_joints(1).is_some() {
+        tracing::warn!(
+            "mesh `{mesh}`: JOINTS_1 is dropped; a vertex follows its first four joints, \
+             renormalised"
+        );
+    }
+    let influences = (0..vertices)
+        .map(|vertex| {
+            let (Some(joints), Some(weights)) = (joints.get(vertex), weights.get(vertex)) else {
+                return Influence::rigid(0);
+            };
+            let mut mapped = [0u16; 4];
+            let mut kept = *weights;
+            for slot in 0..4 {
+                match skin.remap.get(usize::from(joints[slot])) {
+                    Some(&joint) => mapped[slot] = joint,
+                    None => kept[slot] = 0.0,
+                }
+            }
+            Influence::normalised(mapped, kept)
+        })
+        .collect();
+    Some(influences)
+}
+
+/// Every animation in the file as a [`Clip`].
+///
+/// With a skin, a channel that targets a node outside it is dropped, and so
+/// is any channel driving morph weights; each clip that loses one says so
+/// once, by name. Without a skin every node's channels are kept: a file of
+/// clips and no mesh is a library for whatever skeleton has the joints they
+/// name.
+pub(crate) fn import_clips(
+    document: &gltf::Document,
+    buffers: &[Vec<u8>],
+    scale: f32,
+    skin: Option<&ImportedSkin>,
+    file: &str,
+) -> Vec<Clip> {
+    use gltf::animation::util::ReadOutputs;
+    use gltf::animation::{Interpolation as Gi, Property as Gp};
+
+    document
+        .animations()
+        .filter_map(|animation| {
+            let name = animation.name().map_or_else(
+                || format!("Animation {}", animation.index()),
+                str::to_string,
+            );
+            let mut outside = 0;
+            let mut morphs = 0;
+            let mut malformed = 0;
+            let mut tracks = Vec::new();
+            for channel in animation.channels() {
+                let node = channel.target().node();
+                if skin.is_some_and(|skin| skin.joint(node.index()).is_none()) {
+                    outside += 1;
+                    continue;
+                }
+                let property = match channel.target().property() {
+                    Gp::Translation => Property::Translation,
+                    Gp::Rotation => Property::Rotation,
+                    Gp::Scale => Property::Scale,
+                    Gp::MorphTargetWeights => {
+                        morphs += 1;
+                        continue;
+                    }
+                };
+                let interpolation = match channel.sampler().interpolation() {
+                    Gi::Step => Interpolation::Step,
+                    Gi::Linear => Interpolation::Linear,
+                    Gi::CubicSpline => Interpolation::CubicSpline,
+                };
+                let reader =
+                    channel.reader(|buffer| buffers.get(buffer.index()).map(Vec::as_slice));
+                let times: Vec<f32> = reader
+                    .read_inputs()
+                    .map(Iterator::collect)
+                    .unwrap_or_default();
+                let values: Vec<Vec4> = match reader.read_outputs() {
+                    Some(ReadOutputs::Translations(iter)) => {
+                        iter.map(|v| (Vec3::from(v) * scale).extend(0.0)).collect()
+                    }
+                    Some(ReadOutputs::Scales(iter)) => {
+                        iter.map(|v| Vec3::from(v).extend(0.0)).collect()
+                    }
+                    Some(ReadOutputs::Rotations(iter)) => {
+                        iter.into_f32().map(Vec4::from_array).collect()
+                    }
+                    _ => Vec::new(),
+                };
+                let per_key = if interpolation == Interpolation::CubicSpline {
+                    3
+                } else {
+                    1
+                };
+                if times.is_empty() || values.len() != times.len() * per_key {
+                    malformed += 1;
+                    continue;
+                }
+                tracks.push(Track {
+                    joint: node_name(&node),
+                    property,
+                    interpolation,
+                    times,
+                    values,
+                });
+            }
+            if outside > 0 {
+                tracing::warn!(
+                    "{file}: clip `{name}` drops {outside} channels that animate nodes outside the \
+                     skin"
+                );
+            }
+            if morphs > 0 {
+                tracing::warn!(
+                    "{file}: clip `{name}` drops {morphs} morph-weight channels; morph targets are \
+                     not imported"
+                );
+            }
+            if malformed > 0 {
+                tracing::warn!(
+                    "{file}: clip `{name}` drops {malformed} channels whose keys and values do not \
+                     match"
+                );
+            }
+            (!tracks.is_empty()).then(|| Clip::new(name, tracks))
         })
         .collect()
 }
