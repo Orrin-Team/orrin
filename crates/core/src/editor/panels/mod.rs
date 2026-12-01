@@ -81,23 +81,8 @@ pub fn draw(
         viewport::show(ctx, world, state, themes, rect, live);
         if !live {
             viewport::accept_prefab(ctx, world, state, dock, rect);
-            if state.ui_mode {
-                // Before the click, for the reason the gizmo is.
-                viewport::rect_tool(ctx, world, state, dock, rect);
-                viewport::select_ui_on_click(ctx, world, state, dock, rect);
-            } else {
-                state.rect_drag = None;
-                viewport::hover(ctx, world, state, dock, rect);
-                // Before the click: a click on a handle is not a click on the scene.
-                viewport::gizmo(ctx, world, state, dock, rect);
-                viewport::marquee(ctx, world, state, dock, rect);
-                viewport::select_on_click(ctx, world, state, dock, rect);
-            }
-        } else {
-            state.gizmo_strokes.clear();
-            state.outline.clear();
-            state.rect_drag = None;
         }
+        viewport::interact(ctx, world, state, dock, rect);
     }
     if let Some(rels) = state.pending_delete().map(<[String]>::to_vec) {
         confirm_delete(ctx, world, state, &rels);

@@ -395,7 +395,7 @@ pub struct EditorState {
     pub hovered: Option<Entity>,
     /// Where a drag on the scene began, while it is drawing a selection
     /// rectangle.
-    pub marquee: Option<egui::Pos2>,
+    pub marquee: Option<glam::Vec2>,
     /// This frame's outlined meshes, for the renderer. Swapped into the
     /// overlay frame rather than copied, as the strokes are.
     pub outline: Vec<crate::gfx::vulkan::OutlineItem>,

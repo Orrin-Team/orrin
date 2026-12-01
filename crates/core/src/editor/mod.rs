@@ -31,6 +31,7 @@ pub(crate) mod source;
 mod spread;
 pub mod state;
 mod theme;
+pub mod viewport;
 mod widgets;
 
 use std::sync::Arc;
