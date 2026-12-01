@@ -314,11 +314,16 @@ fn gizmo(world: &World, state: &mut EditorState, pointer: &Pointer) -> Option<St
 fn outline(world: &World, state: &mut EditorState) {
     state.outline.clear();
     let hierarchy = world.get_resource::<Hierarchy>();
+    let animation = world.get_resource::<crate::scene::animation::Animation>();
     let item = |entity: Entity, selected: bool| {
         if pick::is_hidden(world, entity) {
             return None;
         }
-        let mesh = *world.get::<MeshHandle>(entity)?;
+        // Round the pose, as the frame draws it, not the bind pose.
+        let mesh = animation
+            .as_ref()
+            .and_then(|animation| animation.drawn_mesh(entity))
+            .or_else(|| world.get::<MeshHandle>(entity).map(|mesh| *mesh))?;
         let model = world.get::<WorldTransform>(entity)?.0;
         Some(OutlineItem {
             mesh,

@@ -232,6 +232,7 @@ unsafe
     Check(sizeof(Orrin.Shadow) == 32, "Shadow is a colour, a Vector2 and two floats");
     Check(sizeof(Orrin.ScrollFrame) == 52, "ScrollFrame is two Vector2s, two floats, a colour and three words");
     Check(sizeof(Orrin.TweenRequest) == 64, "TweenRequest is eight words and two Vector4s");
+    Check(sizeof(Orrin.AnimatorLayer) == 20, "AnimatorLayer is four floats and a flag");
     Check((uint)Orrin.CornerStyle.Squircle == 1, "CornerStyle.Squircle is 1");
     Check((uint)Orrin.StrokePlacement.Outside == 2, "StrokePlacement.Outside is 2");
     Check((uint)Orrin.ScrollbarVisibility.Never == 2, "ScrollbarVisibility.Never is 2");

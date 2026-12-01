@@ -152,6 +152,28 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
     #[cfg_attr(not(any(feature = "fsr", feature = "dlss")), allow(unused_mut))]
     let mut captures = vec![
         ("scene", CaptureSettings::default()),
+        // Five figures posed partway between their walk and their run, each
+        // casting onto the ground, and the same five in their bind pose: the
+        // second draws through the static path, so the pair is the skin pass,
+        // and the shadows say the shadow pass reads the pose too. The figure in
+        // the middle carries a block on its top joint.
+        (
+            "animation",
+            CaptureSettings {
+                scene: SceneChoice::Animation,
+                shadows: true,
+                ..CaptureSettings::default()
+            },
+        ),
+        (
+            "animation-bind-pose",
+            CaptureSettings {
+                scene: SceneChoice::Animation,
+                shadows: true,
+                bind_pose: true,
+                ..CaptureSettings::default()
+            },
+        ),
         // The editor's two wireframe draw modes over the same frame: edges
         // hidden by the scene's depth, and every edge alone. Against
         // `scene.png`, the first shows which surfaces are which triangles and

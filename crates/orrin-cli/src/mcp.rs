@@ -843,7 +843,7 @@ fn tools() -> Vec<Value> {
             "The project's asset index: each asset's id, path, kind, load state and import \
              error, filtered by kind and path.",
             json!({
-                "kind": {"type": "string", "enum": ["texture", "mesh", "prefab", "material", "scene", "font", "audio", "shader"]},
+                "kind": {"type": "string", "enum": orrin_remote::ASSET_KINDS},
                 "path": {"type": "string", "description": "Only assets whose path contains this, ignoring case"},
                 "limit": limit("At most this many (default 50)"),
                 "offset": offset,
@@ -951,7 +951,7 @@ fn scene_edit() -> Value {
                 "name": {"type": "string"},
                 "parent": id,
                 "text": text,
-                "prefab": {"type": "string", "description": "A prefab or mesh asset, by id or path, placed instead"},
+                "prefab": {"type": "string", "description": "A prefab or mesh asset, by id or path, placed instead; it takes `id` but not `text`, so change it with later ops naming that id"},
             }), &[]),
             op("despawn", json!({"entities": {"type": "array", "items": id}}), &["entities"]),
             op("reparent", json!({

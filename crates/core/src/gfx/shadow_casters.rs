@@ -118,7 +118,14 @@ impl Default for CasterTracker {
 impl CasterTracker {
     /// Take this frame's casters. `bounds` is a mesh's object-space box, or
     /// `None` for one that is not measurable.
-    pub fn update(&mut self, casters: DrawList<'_>, bounds: impl Fn(u32) -> Option<Aabb>) {
+    /// `posed` says whether a mesh is a skinned instance whose pose changed
+    /// since last frame: a character animating in place is a moving caster.
+    pub fn update(
+        &mut self,
+        casters: DrawList<'_>,
+        bounds: impl Fn(u32) -> Option<Aabb>,
+        posed: impl Fn(u32) -> bool,
+    ) {
         self.frame += 1;
         let frame = self.frame;
         self.changed.clear();
@@ -140,6 +147,7 @@ impl CasterTracker {
                 // and one told to cast differently is another caster.
                 || row.channels != item.channels
                 || row.mode != item.shadows
+                || posed(item.mesh.0)
                 // A row nobody offered last frame is a new caster, whatever the
                 // slot's last occupant was doing.
                 || row.seen != frame - 1;
@@ -287,7 +295,7 @@ mod tests {
 
     fn update(tracker: &mut CasterTracker, items: &[RenderItem]) {
         let order: Vec<u32> = (0..items.len() as u32).collect();
-        tracker.update(DrawList::new(items, &order), |_| unit());
+        tracker.update(DrawList::new(items, &order), |_| unit(), |_| false);
     }
 
     /// The whole life of a caster: dynamic while new, baked once it has held

@@ -436,6 +436,8 @@ fn drawn_rows(
 ) -> Option<Vec<AnyElement>> {
     if light::drawn_here(component) {
         light::rows(workspace, entity, cx)
+    } else if animator::drawn_here(component) {
+        animator::rows(workspace, entity, window, cx)
     } else if physics::drawn_here(component) {
         physics::rows(workspace, entity, component, cx)
     } else if audio::drawn_here(component) {
@@ -1170,12 +1172,12 @@ fn labelled(label: SharedString, depth: usize, editor: AnyElement) -> (SharedStr
     (label.clone(), row(label, depth, editor))
 }
 
-pub(super) fn row(label: SharedString, depth: usize, editor: AnyElement) -> AnyElement {
+pub(crate) fn row(label: SharedString, depth: usize, editor: AnyElement) -> AnyElement {
     row_with(label, None, depth, editor)
 }
 
 /// A row whose label explains itself on hover.
-pub(super) fn hinted(
+pub(crate) fn hinted(
     label: impl Into<SharedString>,
     hint: impl Into<SharedString>,
     editor: AnyElement,
@@ -1227,7 +1229,7 @@ fn row_with(
 
 /// What an asset is called: its path in the project, else the built-in
 /// name the scene gave it, else its id.
-fn asset_label(world: &orrin_ecs::World, id: orrin_registry::AssetId) -> String {
+pub(crate) fn asset_label(world: &orrin_ecs::World, id: orrin_registry::AssetId) -> String {
     if let Some(db) = world.get_resource::<orrin_core::asset_db::AssetDatabase>()
         && let Some(entry) = db.get(id)
     {
@@ -1431,6 +1433,7 @@ pub(super) fn pretty(name: &str) -> SharedString {
     }
 }
 
+mod animator;
 mod audio;
 mod folder;
 mod light;
@@ -1440,6 +1443,6 @@ mod picker;
 mod prefab;
 mod render_tab;
 mod scripts;
-mod widgets;
+pub(crate) mod widgets;
 pub(in crate::panels) use material::{Sphere, material_card};
 pub use render_tab::render_settings;

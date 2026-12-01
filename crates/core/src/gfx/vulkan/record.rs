@@ -622,10 +622,14 @@ impl Recorder {
     /// between it and the next submission, this barrier is the only thing that
     /// orders the two.
     pub(super) fn transfer_to_geometry_reads(&mut self, ray_tracing: bool) -> &mut Self {
+        // Compute too, and as a write: the skin pass rewrites spans of the
+        // arena, and a growth copy of the old contents must not land on top of
+        // a pose the next frame skinned.
         let mut dst_stages = PipelineStages::ALL_TRANSFER
             | PipelineStages::VERTEX_ATTRIBUTE_INPUT
             | PipelineStages::INDEX_INPUT
-            | PipelineStages::VERTEX_SHADER;
+            | PipelineStages::VERTEX_SHADER
+            | PipelineStages::COMPUTE_SHADER;
         // A mesh's acceleration structure is built from the same bytes, read
         // as storage. The stage only exists on a device that traces.
         if ray_tracing {
@@ -639,7 +643,8 @@ impl Recorder {
                 | AccessFlags::TRANSFER_WRITE
                 | AccessFlags::VERTEX_ATTRIBUTE_READ
                 | AccessFlags::INDEX_READ
-                | AccessFlags::SHADER_STORAGE_READ,
+                | AccessFlags::SHADER_STORAGE_READ
+                | AccessFlags::SHADER_STORAGE_WRITE,
             ..Default::default()
         };
         // SAFETY: a global memory barrier names no resource, so there is nothing
@@ -942,8 +947,9 @@ impl Recorder {
         info: AccelerationStructureBuildGeometryInfo,
         range: AccelerationStructureBuildRangeInfo,
     ) -> &mut Self {
-        // SAFETY: the inputs were written before this command — by the host, or
-        // by a copy the arena ended with a barrier — and the destination and
+        // SAFETY: the inputs were written before this command — by the host, by
+        // a copy the arena ended with a barrier, or by the skin pass, which the
+        // graph orders ahead of this one — and the destination and
         // the scratch are this build's alone until the graph's barrier after
         // the pass. `info` holds every buffer and is kept until the frame's
         // fence signals.

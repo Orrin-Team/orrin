@@ -271,6 +271,9 @@ impl AssetDatabase {
                 }
                 None => Status::Indexed,
             };
+            if !sidecar.events.is_empty() {
+                db.event_changes.push(sidecar.id);
+            }
             db.entries.push(Entry {
                 id: sidecar.id,
                 path: rel,
@@ -282,6 +285,7 @@ impl AssetDatabase {
                 summary: None,
                 bytes: 0,
                 modified: None,
+                events: sidecar.events,
             });
         }
         db.entries.sort_by(|a, b| a.path.cmp(&b.path));

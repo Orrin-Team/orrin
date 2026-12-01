@@ -539,6 +539,7 @@ pub(super) fn object_rows(material: MaterialHandle) -> (super::instances::GpuObj
             &Mat4::IDENTITY,
             &Mat4::IDENTITY,
             crate::scene::ALL_CHANNELS,
+            0,
         ),
         [0, material.0],
     )

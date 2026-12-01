@@ -147,6 +147,9 @@ pub fn extract_geometry(world: &World, aspect: f32, out: &mut FrameGeometry) {
     let bounds = world.get_resource::<MeshBounds>();
     let blends = world.get_resource::<MaterialBlends>();
     let hidden = shown_only(world);
+    let animation = world
+        .get_resource::<crate::scene::animation::Animation>()
+        .filter(|animation| !animation.is_empty());
     let mut total = 0usize;
 
     let sweep = crate::profile::scope("sweep");
@@ -166,6 +169,12 @@ pub fn extract_geometry(world: &World, aspect: f32, out: &mut FrameGeometry) {
                 return;
             }
             let model = transform.0;
+            // An animated entity draws the span its pose was skinned into,
+            // which is a mesh of its own with the pose's box.
+            let mesh = &animation
+                .as_ref()
+                .and_then(|animation| animation.drawn_mesh(entity))
+                .unwrap_or(*mesh);
 
             let material = material.copied().unwrap_or(MaterialHandle(0));
             // A blended or refractive surface leaves no depth for anything to

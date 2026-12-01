@@ -53,6 +53,9 @@ pub enum Access {
     AccelerationStructureInput,
     /// An acceleration structure a shader traces a ray query against.
     AccelerationStructureRead,
+    /// A buffer an acceleration structure is built from: the arena's
+    /// positions, which the skin pass may have just written.
+    BuildInput,
 }
 
 impl Access {
@@ -78,7 +81,8 @@ impl Access {
             | Access::IndirectRead
             | Access::AccelerationStructureBuild
             | Access::AccelerationStructureInput
-            | Access::AccelerationStructureRead => ImageLayout::Undefined,
+            | Access::AccelerationStructureRead
+            | Access::BuildInput => ImageLayout::Undefined,
         }
     }
 
@@ -102,9 +106,9 @@ impl Access {
             | Access::StorageRead
             | Access::StorageWrite
             | Access::AccelerationStructureRead => shader,
-            Access::AccelerationStructureBuild | Access::AccelerationStructureInput => {
-                PipelineStages::ACCELERATION_STRUCTURE_BUILD
-            }
+            Access::AccelerationStructureBuild
+            | Access::AccelerationStructureInput
+            | Access::BuildInput => PipelineStages::ACCELERATION_STRUCTURE_BUILD,
             Access::VertexRead => PipelineStages::VERTEX_INPUT,
             Access::IndirectRead => PipelineStages::DRAW_INDIRECT,
             Access::TransferRead | Access::TransferWrite => PipelineStages::ALL_TRANSFER,
@@ -138,6 +142,9 @@ impl Access {
             Access::AccelerationStructureInput | Access::AccelerationStructureRead => {
                 AccessFlags::ACCELERATION_STRUCTURE_READ
             }
+            // A build reads its inputs as storage, the pairing the arena's own
+            // upload barrier already makes.
+            Access::BuildInput => AccessFlags::SHADER_STORAGE_READ,
         }
     }
 
@@ -194,7 +201,8 @@ impl Access {
             | Access::IndirectRead
             | Access::AccelerationStructureBuild
             | Access::AccelerationStructureInput
-            | Access::AccelerationStructureRead => ImageUsage::empty(),
+            | Access::AccelerationStructureRead
+            | Access::BuildInput => ImageUsage::empty(),
         }
     }
 

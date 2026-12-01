@@ -20,8 +20,21 @@
 //! narrower thing a mesh slot holds. A node whose transform mirrors flips its
 //! triangles' winding back, as glTF requires, so a mirrored half of a model is
 //! not drawn inside out.
+//!
+//! A skinned primitive is the exception: glTF says a skinned mesh ignores its
+//! node's transform, so it is merged in bind pose, and its skin and the file's
+//! clips ride along on the [`CpuMesh`] (see `scene::animation`). In a file with
+//! a skin, rigid geometry is bound to the joint it hangs under, so a sword in a
+//! hand follows the hand.
+//!
+//! A file with clips and no skin is animated the same way: the nodes its clips
+//! move become a skeleton (`scene::model::rigid_skeleton`) and its geometry is
+//! bound rigidly to the joint at or above it, so a door swinging on its hinge
+//! plays through the skin pass with nothing of its own. Where no geometry hangs
+//! under a moving node the file is only a clip library, and stays one.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use glam::{Mat3, Mat4, Vec3, Vec4};
 
@@ -30,16 +43,21 @@ use super::sidecar::{AssetKind, MeshSettings, Settings, TextureSettings};
 use super::texture::{self, Target, TexelFormat};
 use crate::gfx::thumbnail::Thumbnail;
 use crate::scene::CpuMesh;
-use crate::scene::model::{import_primitive, percent_decode};
+use crate::scene::animation::{Influence, Joint, MeshAnimation, Skin};
+use crate::scene::model::{
+    import_clips, import_primitive, import_skin, percent_decode, read_influences, rigid_skeleton,
+};
 
 pub const TEXTURE: Importer = Importer {
     name: "texture",
     version: 2,
 };
 
+/// Version 2 carries the skin and the clips; 3 a rigid skeleton for a file
+/// with clips and no skin.
 pub const MESH: Importer = Importer {
     name: "gltf-mesh",
-    version: 1,
+    version: 3,
 };
 
 /// The importer for `kind`, or `None` for a kind read as it is.
@@ -52,6 +70,7 @@ pub fn importer(kind: AssetKind) -> Option<Importer> {
         | AssetKind::Material
         | AssetKind::Scene
         | AssetKind::Font
+        | AssetKind::AnimGraph
         | AssetKind::Audio
         | AssetKind::Folder => None,
     }
@@ -234,29 +253,112 @@ fn mesh(
         Some(scene) => scene.nodes().collect(),
         None => Vec::new(),
     };
+    let skin = import_skin(&document, &buffers, settings.scale, rel);
+    let clips = import_clips(&document, &buffers, settings.scale, skin.as_ref(), rel);
+    let rigid = skin.is_none() && !clips.is_empty();
+    let skin = match skin {
+        Some(skin) => Some(skin),
+        None if rigid => rigid_skeleton(&document, settings.scale, rel),
+        None => None,
+    };
+    // Whether any geometry follows a joint: a rigid skeleton nothing hangs
+    // under moves nothing, and the file is a clip library.
+    let mut follows = false;
+
     let mut merged = CpuMesh::default();
+    let mut influences: Vec<Influence> = Vec::new();
+    // Geometry that follows no joint, in a skinned file, is bound to a joint
+    // of its own that nothing animates, so it stays where the file put it.
+    let mut needs_static_joint = false;
+    let static_joint = skin
+        .as_ref()
+        .map_or(0, |skin| skin.skeleton.joints.len() as u16);
     let scale = Mat4::from_scale(Vec3::splat(settings.scale));
-    let mut stack: Vec<(gltf::Node, Mat4)> = roots.into_iter().map(|node| (node, scale)).collect();
-    while let Some((node, parent)) = stack.pop() {
+    let mut stack: Vec<(gltf::Node, Mat4, Option<u16>)> =
+        roots.into_iter().map(|node| (node, scale, None)).collect();
+    while let Some((node, parent, above)) = stack.pop() {
         let world = parent * Mat4::from_cols_array_2d(&node.transform().matrix());
+        let joint = skin
+            .as_ref()
+            .and_then(|skin| skin.joint(node.index()))
+            .or(above);
+        let skinned = skin
+            .as_ref()
+            .filter(|skin| node.skin().is_some_and(|s| s.index() == skin.index));
         if let Some(mesh) = node.mesh() {
+            let name = mesh.name().unwrap_or("<unnamed>");
             for primitive in mesh.primitives() {
                 if primitive.mode() != gltf::mesh::Mode::Triangles {
                     continue;
                 }
-                let part = import_primitive(&primitive, &buffers, 1.0);
-                append(&mut merged, part, world);
+                if let Some(skin) = skinned {
+                    // glTF: a skinned mesh ignores its node's transform. Its
+                    // vertices are in bind space, scaled like everything else.
+                    let part = import_primitive(&primitive, &buffers, settings.scale);
+                    let count = part.vertices.len();
+                    influences.extend(
+                        read_influences(&primitive, &buffers, skin, count, name)
+                            .unwrap_or_else(|| vec![Influence::rigid(0); count]),
+                    );
+                    append(&mut merged, part, Mat4::IDENTITY);
+                } else {
+                    let part = import_primitive(&primitive, &buffers, 1.0);
+                    if skin.is_some() {
+                        follows |= joint.is_some();
+                        let rigid = joint.unwrap_or_else(|| {
+                            needs_static_joint = true;
+                            static_joint
+                        });
+                        influences.extend(std::iter::repeat_n(
+                            Influence::rigid(rigid),
+                            part.vertices.len(),
+                        ));
+                    }
+                    append(&mut merged, part, world);
+                }
             }
         }
-        stack.extend(node.children().map(|child| (child, world)));
+        stack.extend(node.children().map(|child| (child, world, joint)));
     }
-    if merged.indices.is_empty() {
+    if merged.indices.is_empty() && clips.is_empty() {
         return Err(format!(
             "{rel} draws no triangles: no node in its scene has a triangle mesh"
         ));
     }
+
+    let skin = skin
+        .filter(|_| !merged.vertices.is_empty() && (!rigid || follows))
+        .map(|skin| {
+            let mut skeleton = skin.skeleton;
+            if needs_static_joint {
+                skeleton.joints.push(Joint {
+                    name: STATIC_JOINT.to_owned(),
+                    parent: None,
+                    rest: crate::scene::Transform::default(),
+                    offset: None,
+                });
+                skeleton.inverse_binds.push(Mat4::IDENTITY);
+            }
+            let joint_bounds = Skin::measure(
+                merged.vertices.iter().map(|v| Vec3::from(v.position)),
+                &influences,
+                skeleton.joints.len(),
+            );
+            Skin {
+                skeleton,
+                influences,
+                joint_bounds,
+            }
+        });
+    if skin.is_some() || !clips.is_empty() {
+        merged.animation = Some(Arc::new(MeshAnimation { skin, clips }));
+    }
     Ok(merged)
 }
+
+/// The joint geometry that follows no joint is bound to, in a file that has
+/// both. Nothing animates it, so its skinning matrix stays the identity.
+const STATIC_JOINT: &str = "<static>";
 
 /// Add `part`, drawn at `world`, to `into`.
 fn append(into: &mut CpuMesh, mut part: CpuMesh, world: Mat4) {
@@ -573,6 +675,114 @@ pub(crate) mod tests {
         }
     }
 
+    /// A file with no skin whose clip turns a hinge: the leaf hanging under
+    /// it swings with it, the floor beside it stays, and at the clip's first
+    /// key — the file's own pose — nothing has moved.
+    #[test]
+    fn a_rigid_part_follows_the_node_its_clip_moves() {
+        use crate::scene::animation::{LayerSample, Pose, Rig};
+        use glam::Quat;
+        let dir = Dir::new("import-rigid");
+        let half = std::f32::consts::FRAC_1_SQRT_2;
+        let mut bin = triangle_bin();
+        for value in [0.0f32, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, half, 0.0, half] {
+            bin.extend_from_slice(&value.to_le_bytes());
+        }
+        let gltf = triangle_gltf("")
+            .replace(
+                r#""scenes": [{"nodes": [0]}],
+  "nodes": [{"mesh": 0 }],"#,
+                r#""scenes": [{"nodes": [0, 2]}],
+  "nodes": [
+    {"name": "Hinge", "translation": [2, 0, 0], "children": [1]},
+    {"name": "Leaf", "mesh": 0, "translation": [0, 0, 1]},
+    {"name": "Floor", "mesh": 0, "translation": [0, 5, 0]}
+  ],
+  "animations": [{"name": "swing", "channels": [{"sampler": 0, "target": {"node": 0, "path": "rotation"}}],
+    "samplers": [{"input": 3, "output": 4}]}],"#,
+            )
+            .replace(r#""byteLength": 68}"#, r#""byteLength": 108}"#)
+            .replace(
+                r#"{"buffer": 0, "byteOffset": 44, "byteLength": 24}"#,
+                r#"{"buffer": 0, "byteOffset": 44, "byteLength": 24},
+    {"buffer": 0, "byteOffset": 68, "byteLength": 8},
+    {"buffer": 0, "byteOffset": 76, "byteLength": 32}"#,
+            )
+            .replace(
+                r#"{"bufferView": 2, "componentType": 5126, "count": 3, "type": "VEC2"}"#,
+                r#"{"bufferView": 2, "componentType": 5126, "count": 3, "type": "VEC2"},
+    {"bufferView": 3, "componentType": 5126, "count": 2, "type": "SCALAR", "min": [0], "max": [1]},
+    {"bufferView": 4, "componentType": 5126, "count": 2, "type": "VEC4"}"#,
+            );
+        assert!(gltf.contains("Hinge"), "the fixture was rewritten");
+        let source = dir.write("door.gltf", gltf.as_bytes());
+        dir.write("tri angle.bin", &bin);
+        let inputs = read_inputs(AssetKind::Mesh, &source, "door.gltf").unwrap();
+        let settings = Settings::Mesh(MeshSettings { scale: 1.0 });
+        let Artifact::Mesh(mesh) = import(
+            AssetKind::Mesh,
+            "door.gltf",
+            &settings,
+            Target::Rgba8,
+            &inputs,
+        )
+        .unwrap() else {
+            panic!("a mesh imports as a mesh");
+        };
+        let animation = mesh.animation.as_deref().expect("the clip rides along");
+        let skin = animation.skin.as_ref().expect("the hinge is a joint");
+        let rig = Rig::new(skin);
+        let clip = &animation.clips[0];
+        let binding = rig.bind(clip);
+
+        let posed = |time: f32| -> Vec<Vec3> {
+            let mut pose = Pose::new(&rig);
+            pose.begin();
+            let sample = LayerSample {
+                clip,
+                binding: &binding,
+                time,
+                weight: 1.0,
+                mask: None,
+            };
+            pose.accumulate(&rig, &sample, &mut vec![0; clip.tracks.len()]);
+            pose.finish(&rig);
+            mesh.vertices
+                .iter()
+                .zip(&skin.influences)
+                .map(|(vertex, influence)| {
+                    pose.palette[usize::from(influence.joints[0])]
+                        .transform_point3(Vec3::from(vertex.position))
+                })
+                .collect()
+        };
+        let rest: Vec<Vec3> = mesh
+            .vertices
+            .iter()
+            .map(|v| Vec3::from(v.position))
+            .collect();
+        for (at, expected) in posed(0.0).iter().zip(&rest) {
+            assert!(at.abs_diff_eq(*expected, 1e-5), "{at} against {expected}");
+        }
+        let turned = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+        let corners = [Vec3::ZERO, Vec3::X, Vec3::Y];
+        let leaf: Vec<Vec3> = corners
+            .iter()
+            .map(|&p| Vec3::new(2.0, 0.0, 0.0) + turned * (Vec3::new(0.0, 0.0, 1.0) + p))
+            .collect();
+        let floor: Vec<Vec3> = corners
+            .iter()
+            .map(|&p| p + Vec3::new(0.0, 5.0, 0.0))
+            .collect();
+        let swung = posed(1.0);
+        for expected in leaf.iter().chain(&floor) {
+            assert!(
+                swung.iter().any(|at| at.abs_diff_eq(*expected, 1e-5)),
+                "{expected} is not among {swung:?}"
+            );
+        }
+    }
+
     fn positions(mesh: &CpuMesh) -> Vec<[f32; 3]> {
         mesh.vertices.iter().map(|v| v.position).collect()
     }
@@ -626,6 +836,145 @@ pub(crate) mod tests {
         let [a, b, c] = [0, 2, 1].map(|i| p[i]);
         assert!((b - a).cross(c - a).z > 0.0);
         assert_eq!(mesh.vertices[0].normal, [0.0, 0.0, 1.0]);
+    }
+
+    /// Two joints listed child first, a strip bound to them, and a clip that
+    /// bends the tip and moves a node outside the skin. Imported at scale 2.
+    #[test]
+    fn a_skin_imports_parent_first_with_its_weights_binds_and_clip() {
+        let mut bin = Vec::new();
+        let floats = |bin: &mut Vec<u8>, values: &[f32]| {
+            for v in values {
+                bin.extend_from_slice(&v.to_le_bytes());
+            }
+        };
+        // Positions: two at the root, two at the tip.
+        floats(&mut bin, &[0., 0., 0., 1., 0., 0., 0., 1., 0., 1., 1., 0.]);
+        // JOINTS_0 in the file's numbering, where 0 is the tip and 1 the root.
+        for joints in [[1u16, 0, 0, 0], [1, 0, 0, 0], [1, 0, 0, 0], [0, 1, 0, 0]] {
+            for joint in joints {
+                bin.extend_from_slice(&joint.to_le_bytes());
+            }
+        }
+        // WEIGHTS_0, the last unnormalised: it sums to four.
+        floats(
+            &mut bin,
+            &[
+                1., 0., 0., 0., 1., 0., 0., 0., 1., 0., 0., 0., 2., 2., 0., 0.,
+            ],
+        );
+        for index in [0u16, 1, 3, 0, 3, 2] {
+            bin.extend_from_slice(&index.to_le_bytes());
+        }
+        // Inverse binds, in the file's joint order: the tip's, then the root's.
+        let tip = Mat4::from_translation(Vec3::new(0.0, -1.0, 0.0));
+        floats(&mut bin, &tip.to_cols_array());
+        floats(&mut bin, &Mat4::IDENTITY.to_cols_array());
+        // The clip: a second, the tip turning a quarter about Z, and the mesh's
+        // own node moving, which is outside the skin.
+        floats(&mut bin, &[0., 1.]);
+        let quarter = glam::Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
+        floats(&mut bin, &[0., 0., 0., 1.]);
+        floats(&mut bin, &quarter.to_array());
+        floats(&mut bin, &[0., 0., 0., 5., 0., 0.]);
+        assert_eq!(bin.len(), 348);
+
+        let gltf = r#"{
+  "asset": {"version": "2.0"},
+  "scene": 0,
+  "scenes": [{"nodes": [0, 1]}],
+  "nodes": [
+    {"name": "strip", "mesh": 0, "skin": 0, "translation": [9, 9, 9]},
+    {"name": "root", "children": [2]},
+    {"name": "tip", "translation": [0, 1, 0]}
+  ],
+  "skins": [{"joints": [2, 1], "inverseBindMatrices": 4}],
+  "meshes": [{"name": "strip", "primitives": [{
+    "attributes": {"POSITION": 0, "JOINTS_0": 1, "WEIGHTS_0": 2}, "indices": 3
+  }]}],
+  "animations": [{"name": "bend",
+    "samplers": [
+      {"input": 5, "output": 6, "interpolation": "LINEAR"},
+      {"input": 5, "output": 7, "interpolation": "LINEAR"}
+    ],
+    "channels": [
+      {"sampler": 0, "target": {"node": 2, "path": "rotation"}},
+      {"sampler": 1, "target": {"node": 0, "path": "translation"}}
+    ]
+  }],
+  "buffers": [{"uri": "strip.bin", "byteLength": 348}],
+  "bufferViews": [
+    {"buffer": 0, "byteOffset": 0, "byteLength": 48},
+    {"buffer": 0, "byteOffset": 48, "byteLength": 32},
+    {"buffer": 0, "byteOffset": 80, "byteLength": 64},
+    {"buffer": 0, "byteOffset": 144, "byteLength": 12},
+    {"buffer": 0, "byteOffset": 156, "byteLength": 128},
+    {"buffer": 0, "byteOffset": 284, "byteLength": 8},
+    {"buffer": 0, "byteOffset": 292, "byteLength": 32},
+    {"buffer": 0, "byteOffset": 324, "byteLength": 24}
+  ],
+  "accessors": [
+    {"bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3", "min": [0, 0, 0], "max": [1, 1, 0]},
+    {"bufferView": 1, "componentType": 5123, "count": 4, "type": "VEC4"},
+    {"bufferView": 2, "componentType": 5126, "count": 4, "type": "VEC4"},
+    {"bufferView": 3, "componentType": 5123, "count": 6, "type": "SCALAR"},
+    {"bufferView": 4, "componentType": 5126, "count": 2, "type": "MAT4"},
+    {"bufferView": 5, "componentType": 5126, "count": 2, "type": "SCALAR", "min": [0], "max": [1]},
+    {"bufferView": 6, "componentType": 5126, "count": 2, "type": "VEC4"},
+    {"bufferView": 7, "componentType": 5126, "count": 2, "type": "VEC3"}
+  ]
+}"#;
+        let dir = Dir::new("import-skin");
+        let source = dir.write("strip.gltf", gltf.as_bytes());
+        dir.write("strip.bin", &bin);
+        let inputs = read_inputs(AssetKind::Mesh, &source, "strip.gltf").unwrap();
+        let Artifact::Mesh(mesh) = import(
+            AssetKind::Mesh,
+            "strip.gltf",
+            &Settings::Mesh(MeshSettings { scale: 2.0 }),
+            Target::Rgba8,
+            &inputs,
+        )
+        .unwrap() else {
+            panic!("a mesh imports as a mesh");
+        };
+        // The artifact carries all of it, through the cache's encoding.
+        let Artifact::Mesh(mesh) = Artifact::decode(&Artifact::Mesh(mesh).encode()).unwrap() else {
+            panic!("a mesh decodes as a mesh");
+        };
+
+        // In bind pose and scaled, with the node's transform ignored.
+        assert_eq!(mesh.vertices[3].position, [2.0, 2.0, 0.0]);
+        let skin = mesh.skin().expect("the strip is skinned");
+        let joints = &skin.skeleton.joints;
+        let names: Vec<&str> = joints.iter().map(|j| j.name.as_str()).collect();
+        assert_eq!(names, ["root", "tip"]);
+        assert_eq!(joints[0].parent, None);
+        assert_eq!(joints[1].parent, Some(0));
+        assert_eq!(joints[1].rest.translation, Vec3::new(0.0, 2.0, 0.0));
+        assert_eq!(skin.skeleton.inverse_binds[0], Mat4::IDENTITY);
+        assert_eq!(
+            skin.skeleton.inverse_binds[1],
+            Mat4::from_translation(Vec3::new(0.0, -2.0, 0.0))
+        );
+        // Renumbered to the skeleton, and the last renormalised.
+        assert_eq!(skin.influences[0].joints[0], 0);
+        assert_eq!(skin.influences[0].weights, [1.0, 0.0, 0.0, 0.0]);
+        assert_eq!(skin.influences[3].joints[..2], [1, 0]);
+        assert_eq!(skin.influences[3].weights, [0.5, 0.5, 0.0, 0.0]);
+
+        let clips = &mesh.animation.as_ref().unwrap().clips;
+        assert_eq!(clips.len(), 1);
+        assert_eq!(clips[0].name, "bend");
+        assert_eq!(clips[0].duration, 1.0);
+        assert_eq!(
+            clips[0].tracks.len(),
+            1,
+            "the strip's own channel is dropped"
+        );
+        let sampled = glam::Quat::from_vec4(clips[0].tracks[0].sample(0.5, &mut 0));
+        let eighth = glam::Quat::from_rotation_z(std::f32::consts::FRAC_PI_4);
+        assert!(sampled.angle_between(eighth) < 1e-5, "{sampled}");
     }
 
     #[test]

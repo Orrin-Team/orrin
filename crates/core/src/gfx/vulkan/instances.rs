@@ -61,18 +61,21 @@ pub(super) struct GpuObject {
     /// passes that ignore this field would be two ways for one object row to be
     /// wrong.
     prev_model: [[f32; 4]; 3],
-    /// `[0]` is the light channels the object is in. A word of its own costs
+    /// `[0]` is the light channels the object is in and `[1]` where a skinned
+    /// mesh's last pose is (see `skin`). A word of its own costs
     /// the row sixteen bytes rather than four, because std430 rounds the
     /// struct up to the alignment of the vectors beside it.
     flags: [u32; 4],
 }
 
 impl GpuObject {
-    pub(super) fn new(model: &Mat4, prev_model: &Mat4, channels: u32) -> Self {
+    /// `skinned` is where a skinned mesh's last pose is, as `prepass.vert`
+    /// reads it, and zero for a rigid one.
+    pub(super) fn new(model: &Mat4, prev_model: &Mat4, channels: u32, skinned: u32) -> Self {
         Self {
             model: affine_rows(model),
             prev_model: affine_rows(prev_model),
-            flags: [channels, 0, 0, 0],
+            flags: [channels, skinned, 0, 0],
         }
     }
 }
@@ -107,6 +110,7 @@ struct Resident {
     model: Mat4,
     prev_model: Mat4,
     channels: u32,
+    skinned: u32,
 }
 
 /// One entry of a draw order: which object row to draw, and which material to
@@ -181,6 +185,7 @@ impl InstanceStore {
         device: &Device,
         encoder: &mut Encoder,
         items: &[RenderItem],
+        skinned: impl Fn(u32) -> u32,
     ) -> usize {
         // Growth first, because the dirty test below is against the mirror this
         // may have just cleared. `+ 1` since `instance` is an index.
@@ -211,6 +216,7 @@ impl InstanceStore {
                 model: item.model,
                 prev_model: item.prev_model,
                 channels: item.channels,
+                skinned: skinned(item.mesh.0),
             };
             if self.resident[slot] == Some(current) {
                 continue;
@@ -218,7 +224,12 @@ impl InstanceStore {
             self.resident[slot] = Some(current);
             dirty.push((
                 item.instance,
-                GpuObject::new(&item.model, &item.prev_model, item.channels),
+                GpuObject::new(
+                    &item.model,
+                    &item.prev_model,
+                    item.channels,
+                    current.skinned,
+                ),
             ));
         }
 
@@ -419,7 +430,7 @@ mod tests {
             [0.0, 0.0, 1.0, 0.0],
             [-4.0, 0.5, 9.0, 1.0],
         ]);
-        let row = GpuObject::new(&trs, &sheared, 0);
+        let row = GpuObject::new(&trs, &sheared, 0, 0);
         assert_eq!(shader_affine(&row.model), trs);
         assert_eq!(shader_affine(&row.prev_model), sheared);
     }

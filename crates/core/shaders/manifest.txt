@@ -66,6 +66,7 @@ shadow_rect_vert_restore vertex shadow_rect.vert ORRIN_RESTORE=1
 shadow_restore_frag fragment shadow_restore.frag
 shadow_vert vertex shadow.vert
 shadow_vert_masked vertex shadow.vert ORRIN_MASKED=1
+skin_comp compute skin.comp
 skybox_frag fragment skybox.frag
 skybox_vert vertex skybox.vert
 ssao_frag fragment ssao.frag

@@ -22,6 +22,7 @@ public enum ComponentKind : uint
     Rigidbody = 14,
     AudioSource = 15,
     MeshRenderer = 16,
+    Animator = 17,
 }
 
 internal static class ComponentKinds
@@ -47,6 +48,7 @@ internal static class ComponentKinds
         if (typeof(T) == typeof(Rigidbody)) return (uint)ComponentKind.Rigidbody;
         if (typeof(T) == typeof(AudioSource)) return (uint)ComponentKind.AudioSource;
         if (typeof(T) == typeof(MeshRenderer)) return (uint)ComponentKind.MeshRenderer;
+        if (typeof(T) == typeof(Animator)) return (uint)ComponentKind.Animator;
         throw new ArgumentException($"{typeof(T).Name} is not a script-visible engine component");
     }
 

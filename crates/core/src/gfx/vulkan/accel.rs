@@ -46,10 +46,21 @@
 //! hit's instance index means nothing: the 24-bit id an instance carries is
 //! what a shader reads.
 //!
+//! # A deforming mesh's structure
+//!
+//! A skinned instance's span is rewritten by the skin pass every frame, so its
+//! structure is built the other way round: for build speed, with updates
+//! allowed, never compacted, and refitted in place after the skin pass each
+//! frame — the frame's `ray_meshes` node declares that it reads what `skin`
+//! wrote. A refit keeps the tree's shape, which is the right trade for a
+//! character, whose triangles stay near their neighbours however it moves;
+//! one built for trace speed would be rebuilt every frame for nothing. It
+//! enters the scene the frame its first build is recorded, as a static mesh's
+//! does.
+//!
 //! # Not here
 //!
-//! Deforming meshes, which need a refit per frame of their own structure, and
-//! any geometry but triangles.
+//! Any geometry but triangles.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -60,7 +71,7 @@ use vulkano::acceleration_structure::{
     AccelerationStructureGeometries, AccelerationStructureGeometryInstancesData,
     AccelerationStructureGeometryInstancesDataType, AccelerationStructureGeometryTrianglesData,
     AccelerationStructureInstance, AccelerationStructureType, BuildAccelerationStructureFlags,
-    GeometryFlags, GeometryInstanceFlags,
+    BuildAccelerationStructureMode, GeometryFlags, GeometryInstanceFlags,
 };
 use vulkano::buffer::allocator::SubbufferAllocatorCreateInfo;
 use vulkano::buffer::{Buffer, BufferCreateInfo, BufferUsage, IndexBuffer, Subbuffer};
@@ -101,6 +112,13 @@ struct Waiting {
     vertices: u32,
 }
 
+/// A skinned instance's structure, and the scratch its refits reuse.
+struct Deforming {
+    span: MeshSpan,
+    vertices: u32,
+    built: Option<(Arc<AccelerationStructure>, Subbuffer<[u8]>)>,
+}
+
 /// The structures one frame built, until they are compacted.
 struct Batch {
     entries: Vec<(SpanKey, Arc<AccelerationStructure>)>,
@@ -133,6 +151,7 @@ struct Work {
 
 pub(super) struct SceneAccel {
     meshes: HashMap<SpanKey, Arc<AccelerationStructure>>,
+    deforming: HashMap<SpanKey, Deforming>,
     waiting: VecDeque<Waiting>,
     batches: VecDeque<Batch>,
     work: Work,
@@ -159,6 +178,7 @@ impl SceneAccel {
             .map_or(256, DeviceSize::from);
         Self {
             meshes: HashMap::new(),
+            deforming: HashMap::new(),
             waiting: VecDeque::new(),
             batches: VecDeque::new(),
             work: Work::default(),
@@ -190,11 +210,28 @@ impl SceneAccel {
         }
     }
 
+    /// Take a skinned instance's span, whose structure is refitted every
+    /// frame rather than built once.
+    pub(super) fn add_deforming(&mut self, span: MeshSpan, vertices: u32) {
+        if span.index_count >= 3 && vertices > 0 {
+            self.deforming.insert(
+                key(span),
+                Deforming {
+                    span,
+                    vertices,
+                    built: None,
+                },
+            );
+        }
+    }
+
     /// Let go of a replaced mesh's structure as of `frame`.
     pub(super) fn retire(&mut self, span: MeshSpan, frame: u64) {
         let key = key(span);
         self.waiting
             .retain(|waiting| self::key(waiting.span) != key);
+        // A recorded refit holds its own scratch until its frame retires.
+        self.deforming.remove(&key);
         if let Some(structure) = self.meshes.remove(&key) {
             self.mesh_bytes -= structure.size();
             self.retired.push((frame, structure));
@@ -240,6 +277,7 @@ impl SceneAccel {
 
         self.compact(ctx, frame);
         self.build_meshes(ctx, arena, frame);
+        self.refit_deforming(ctx, arena);
         self.build_scene(ctx, instances)
     }
 
@@ -426,6 +464,70 @@ impl SceneAccel {
             built: frame,
             queried: None,
         });
+    }
+
+    /// Build each skinned instance's structure the first frame it has one,
+    /// and refit it in place every frame after.
+    fn refit_deforming(&mut self, ctx: &VkContext, arena: &MeshArena) {
+        let align = self.scratch_alignment;
+        for (key, deforming) in &mut self.deforming {
+            let (positions, indices) = arena.build_inputs(deforming.span, deforming.vertices);
+            let mut triangles =
+                AccelerationStructureGeometryTrianglesData::new(Format::R32G32B32_SFLOAT);
+            triangles.flags = GeometryFlags::OPAQUE;
+            triangles.vertex_data = Some(positions.into_bytes());
+            triangles.vertex_stride = std::mem::size_of::<PositionVertex>() as u32;
+            triangles.max_vertex = deforming.vertices - 1;
+            triangles.index_data = Some(IndexBuffer::U32(indices));
+            let mut info = AccelerationStructureBuildGeometryInfo::new(
+                AccelerationStructureGeometries::Triangles(vec![triangles]),
+            );
+            info.flags = BuildAccelerationStructureFlags::PREFER_FAST_BUILD
+                | BuildAccelerationStructureFlags::ALLOW_UPDATE;
+            let count = deforming.span.index_count / 3;
+            match &deforming.built {
+                Some((structure, scratch)) => {
+                    info.mode = BuildAccelerationStructureMode::Update(structure.clone());
+                    info.dst_acceleration_structure = Some(structure.clone());
+                    info.scratch_data = Some(scratch.clone());
+                }
+                None => {
+                    let sizes = ctx
+                        .device
+                        .acceleration_structure_build_sizes(
+                            AccelerationStructureBuildType::Device,
+                            &info,
+                            &[count],
+                        )
+                        .expect("failed to size a deforming mesh's acceleration structure");
+                    let structure = create_acceleration_structure(
+                        ctx,
+                        AccelerationStructureType::BottomLevel,
+                        storage(ctx, sizes.acceleration_structure_size),
+                    );
+                    let scratch = scratch(
+                        ctx,
+                        sizes
+                            .build_scratch_size
+                            .max(sizes.update_scratch_size)
+                            .max(1),
+                        align,
+                    );
+                    info.dst_acceleration_structure = Some(structure.clone());
+                    info.scratch_data = Some(scratch.clone());
+                    self.mesh_bytes += structure.size();
+                    self.meshes.insert(*key, structure.clone());
+                    deforming.built = Some((structure, scratch));
+                }
+            }
+            self.work.builds.push((
+                info,
+                AccelerationStructureBuildRangeInfo {
+                    primitive_count: count,
+                    ..Default::default()
+                },
+            ));
+        }
     }
 
     fn build_scene(&mut self, ctx: &VkContext, instances: &[RayInstance]) -> u32 {

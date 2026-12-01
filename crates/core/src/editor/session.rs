@@ -384,6 +384,40 @@ impl EditorSession {
             });
     }
 
+    /// Draw the skeleton of every selected animated entity, as it is posed this
+    /// frame: a line from each joint to its parent, through the line pass. A
+    /// debug line lasts one frame, so like the colliders this is every frame.
+    pub fn outline_skeletons(&self, world: &World) {
+        const BONE: [f32; 4] = [0.95, 0.85, 0.35, 1.0];
+        let selection = &self.state.selection;
+        if selection.is_empty() {
+            return;
+        }
+        let Some(animation) = world.get_resource::<crate::scene::animation::Animation>() else {
+            return;
+        };
+        let Some(mut lines) = world.get_resource_mut::<crate::scene::DebugLines>() else {
+            return;
+        };
+        let now = world
+            .get_resource::<crate::scene::Time>()
+            .map_or(0.0, |time| time.elapsed_time());
+        for &entity in selection.entities() {
+            let (Some((rig, joints)), Some(model)) = (
+                animation.joints(entity),
+                world.get::<crate::scene::WorldTransform>(entity),
+            ) else {
+                continue;
+            };
+            let at = |joint: usize| model.0.transform_point3(joints[joint].translation.into());
+            for joint in 0..rig.joint_count() {
+                if let Some(parent) = rig.parent(joint as u16) {
+                    lines.push(at(usize::from(parent)), at(joint), BONE, now, 0.0);
+                }
+            }
+        }
+    }
+
     /// How the user likes the fly camera, for the controller the host owns.
     pub fn fly_camera(&self) -> crate::camera_controller::FlyCamera {
         self.state.settings.viewport

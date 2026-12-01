@@ -254,6 +254,11 @@ pub struct FrameConfig {
     /// is the extent of their images. Needs `gi_probes`, and keeps the prepass
     /// alive on its own.
     pub gi_gather: u32,
+    /// Whether anything is skinned this frame. Live, it is one dispatch at the
+    /// head of the frame that writes the arena's vertex streams, and every
+    /// pass that reads the arena declares that it does; off, the frame is
+    /// exactly what it was before characters existed.
+    pub skinning: bool,
 }
 
 /// What a screenshot shows.
@@ -277,6 +282,9 @@ pub enum ShotView {
 /// is exhaustive by the compiler's own reckoning rather than by convention.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PassBody {
+    /// Poses every animated instance into its span of the arena, and writes
+    /// last frame's pose beside it.
+    Skin,
     /// Stamps every draw command with the geometry its batch draws and an
     /// instance count of zero, which is the value the cull increments from.
     CullReset,
@@ -512,6 +520,64 @@ pub struct FrameIds {
     pub gi: Option<GiIds>,
     /// The final gather's images, where it runs.
     pub gather: Option<GatherIds>,
+    /// The arena's vertex streams and last frame's pose, where the frame
+    /// skins.
+    pub skin: Option<SkinIds>,
+}
+
+/// What the skin pass writes: the arena's two vertex streams, each one
+/// resource for every span in it, and last frame's pose.
+#[derive(Clone, Copy, Debug)]
+pub struct SkinIds {
+    pub positions: ResourceId,
+    pub surfaces: ResourceId,
+    pub previous: ResourceId,
+}
+
+/// How a pass reads the geometry arena. Declared only in a frame that skins,
+/// since only then did anything in the frame write it: uploads are ordered
+/// ahead of the schedule by the barrier each one ends with.
+#[derive(Clone, Copy)]
+enum ArenaRead {
+    /// Vertex input, both streams: a pass that shades a surface.
+    Shade,
+    /// Vertex input, positions only: depth and masks.
+    Depth,
+    /// The prepass: shading's streams, and last frame's pose as storage.
+    Prepass,
+    /// Positions fetched as storage, as the wireframe does.
+    Fetch,
+    /// Both streams as storage, by a pass that shades a ray's hit.
+    Trace,
+    /// Positions as an acceleration structure's build input.
+    Build,
+}
+
+trait ReadsArena {
+    fn arena(self, skin: Option<SkinIds>, read: ArenaRead) -> Self;
+}
+
+impl ReadsArena for PassBuilder<'_> {
+    fn arena(self, skin: Option<SkinIds>, read: ArenaRead) -> Self {
+        let Some(skin) = skin else {
+            return self;
+        };
+        match read {
+            ArenaRead::Shade => self
+                .access(skin.positions, Access::VertexRead)
+                .access(skin.surfaces, Access::VertexRead),
+            ArenaRead::Depth => self.access(skin.positions, Access::VertexRead),
+            ArenaRead::Prepass => self
+                .access(skin.positions, Access::VertexRead)
+                .access(skin.surfaces, Access::VertexRead)
+                .access(skin.previous, Access::StorageRead),
+            ArenaRead::Fetch => self.access(skin.positions, Access::StorageRead),
+            ArenaRead::Trace => self
+                .access(skin.positions, Access::StorageRead)
+                .access(skin.surfaces, Access::StorageRead),
+            ArenaRead::Build => self.access(skin.positions, Access::BuildInput),
+        }
+    }
 }
 
 /// What hides the wireframe's covered edges over the shaded frame: the prepass
@@ -971,7 +1037,10 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
     // exclusive to whichever family first runs it, and the resolve sits in the
     // compute tail, which would move it between families as the frame's shape
     // changed.
-    if config.async_compute && !shades_hits && !config.vendor_resolve {
+    // Nor is a frame that skins: its trailing segment is submitted after the
+    // next frame's head, which opens by rewriting the arena that segment's
+    // wireframe and outline still read.
+    if config.async_compute && !shades_hits && !config.vendor_resolve && !config.skinning {
         builder.request_async_compute();
     }
     let mut bodies = Vec::new();
@@ -979,6 +1048,23 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
         debug_assert_eq!(id.index(), bodies.len());
         bodies.push(body);
     };
+
+    // First, because every pass that draws geometry reads what it writes.
+    let skin = config.skinning.then(|| {
+        let ids = SkinIds {
+            positions: builder.import_buffer("geometry_positions"),
+            surfaces: builder.import_buffer("geometry_surfaces"),
+            previous: builder.import_buffer("skin_previous"),
+        };
+        let id = builder
+            .pass("skin", PassKind::Compute)
+            .access(ids.positions, Access::StorageWrite)
+            .access(ids.surfaces, Access::StorageWrite)
+            .access(ids.previous, Access::StorageWrite)
+            .build();
+        record(id, PassBody::Skin, &mut bodies);
+        ids
+    });
 
     // Read by every geometry pass. The rows persist between frames and are
     // brought up to date by a copy recorded ahead of the schedule — the
@@ -1083,6 +1169,7 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
 
         let id = builder
             .pass("ray_meshes", PassKind::Compute)
+            .arena(skin, ArenaRead::Build)
             .access(meshes, Access::AccelerationStructureBuild)
             .build();
         record(id, PassBody::RayMeshes, &mut bodies);
@@ -1175,6 +1262,7 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
         let id = builder
             .pass("gi_trace", PassKind::Compute)
             .access(ray.scene, Access::AccelerationStructureRead)
+            .arena(skin, ArenaRead::Trace)
             .access(ids.probes, Access::StorageRead)
             .access(ids.rays, Access::StorageWrite)
             .access(ids.cells, Access::StorageWrite)
@@ -1196,6 +1284,7 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
         let mut shade = builder
             .pass("gi_cache_shade", PassKind::Compute)
             .access(ray.scene, Access::AccelerationStructureRead)
+            .arena(skin, ArenaRead::Trace)
             .access(ids.args, Access::IndirectRead)
             .access(ids.list, Access::StorageRead)
             .access(ids.cells, Access::StorageWrite)
@@ -1283,6 +1372,7 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
         let id = indirect(
             builder
                 .pass("shadow_static", PassKind::Inline)
+                .arena(skin, ArenaRead::Depth)
                 .access(object_transforms, Access::StorageRead)
                 .access(instance_index, Access::StorageRead),
             draw_commands,
@@ -1294,6 +1384,7 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
         let id = indirect(
             builder
                 .pass("shadows", PassKind::Inline)
+                .arena(skin, ArenaRead::Depth)
                 .access(object_transforms, Access::StorageRead)
                 .access(instance_index, Access::StorageRead),
             draw_commands,
@@ -1386,6 +1477,7 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
         let id = indirect(
             builder
                 .pass("geometry_prepass", PassKind::Inline)
+                .arena(skin, ArenaRead::Prepass)
                 .access(object_transforms, Access::StorageRead)
                 .access(instance_index, Access::StorageRead),
             draw_commands,
@@ -1503,6 +1595,7 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
         let pass = builder
             .pass("gi_gather", PassKind::Compute)
             .access(ray.scene, Access::AccelerationStructureRead)
+            .arena(skin, ArenaRead::Trace)
             .access(prepass.depth, Access::Sampled)
             .access(prepass.normal, Access::Sampled);
         let id = reads_gi(pass, Some(gi))
@@ -1667,6 +1760,7 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
             let pass = builder
                 .pass("fog_light", PassKind::Compute)
                 .access(ray.scene, Access::AccelerationStructureRead)
+                .arena(skin, ArenaRead::Trace)
                 .access(gi.cells, Access::StorageRead)
                 .access(gi.radiance, Access::StorageRead);
             let id = reads_gi(pass, Some(gi))
@@ -1724,6 +1818,7 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
     let mut forward = indirect(
         builder
             .pass("forward", PassKind::Inline)
+            .arena(skin, ArenaRead::Shade)
             .access(object_transforms, Access::StorageRead)
             .access(instance_index, Access::StorageRead),
         draw_commands,
@@ -1900,7 +1995,9 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
         if let Some(ray) = traced {
             // A hit's bounce light is the volumes'.
             trace = reads_gi(
-                trace.access(ray.scene, Access::AccelerationStructureRead),
+                trace
+                    .access(ray.scene, Access::AccelerationStructureRead)
+                    .arena(skin, ArenaRead::Trace),
                 gi,
             );
         }
@@ -1926,7 +2023,9 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
             .access(source_pyramid, Access::Sampled)
             .access(output, Access::StorageWrite);
         if let Some(ray) = traced {
-            resolve = resolve.access(ray.scene, Access::AccelerationStructureRead);
+            resolve = resolve
+                .access(ray.scene, Access::AccelerationStructureRead)
+                .arena(skin, ArenaRead::Trace);
         }
         // What the environment's reflection it takes back was scaled by.
         resolve = reads_gi(resolve, gi);
@@ -1979,6 +2078,7 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
         // the same set.
         let mut accumulate = builder
             .pass("oit_accumulate", PassKind::Inline)
+            .arena(skin, ArenaRead::Shade)
             .access(object_transforms, Access::StorageRead)
             .access(blended_index, Access::StorageRead);
         if let Some(ssao) = ssao {
@@ -2071,6 +2171,7 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
         // above, which is the one input no other geometry pass has.
         let mut draw = builder
             .pass("refraction_draw", PassKind::Inline)
+            .arena(skin, ArenaRead::Shade)
             .access(object_transforms, Access::StorageRead)
             .access(blended_index, Access::StorageRead)
             .access(scene, Access::Sampled)
@@ -2424,6 +2525,7 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
         let id = builder
             .pass("path_trace", PassKind::Compute)
             .access(ray.scene, Access::AccelerationStructureRead)
+            .arena(skin, ArenaRead::Trace)
             .access(scene_color, Access::Sampled)
             .access(sum, Access::StorageWrite)
             .access(mean, Access::StorageWrite)
@@ -2563,6 +2665,7 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
         let id = builder
             .pass("ray_debug", PassKind::Inline)
             .access(ray.scene, Access::AccelerationStructureRead)
+            .arena(skin, ArenaRead::Trace)
             .access(object_transforms, Access::StorageRead)
             .access(swapchain_color, Access::ColorAttachment)
             .build();
@@ -2591,6 +2694,7 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
             };
             let mut pass = builder
                 .pass("wireframe", PassKind::Inline)
+                .arena(skin, ArenaRead::Fetch)
                 .access(swapchain_color, Access::ColorAttachment);
             if let Some((depth, access)) = depth.map(EdgeDepth::access) {
                 pass = pass.access(depth, access);
@@ -2621,6 +2725,7 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
         );
         let id = builder
             .pass("outline_mask", PassKind::Inline)
+            .arena(skin, ArenaRead::Depth)
             .access(mask, Access::ColorAttachment)
             .build();
         record(id, PassBody::OutlineMask, &mut bodies);
@@ -2662,6 +2767,7 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
         );
         let id = builder
             .pass("material_preview", PassKind::Inline)
+            .arena(skin, ArenaRead::Shade)
             .access(hdr, Access::ColorAttachment)
             .access(depth, Access::DepthAttachment)
             .build();
@@ -2708,6 +2814,9 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
             let mut pass = builder
                 .pass(name, PassKind::Inline)
                 .access(image, Access::ColorAttachment);
+            if body == PassBody::ScreenshotWireframe {
+                pass = pass.arena(skin, ArenaRead::Fetch);
+            }
             if let Some((resource, access)) = extra {
                 pass = pass.access(resource, access);
             }
@@ -2772,6 +2881,7 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
             ray,
             gi,
             gather,
+            skin,
         },
         bodies,
     })

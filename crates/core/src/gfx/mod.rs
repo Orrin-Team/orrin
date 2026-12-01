@@ -860,6 +860,16 @@ pub trait RenderBackend {
     /// never issued. Mirrored into [`MeshBounds`](crate::scene::MeshBounds) at
     /// load, since culling runs before any backend type is in reach.
     fn mesh_bounds(&self, mesh: MeshHandle) -> Option<Aabb>;
+    /// A span of the geometry arena that a pose of `mesh` is skinned into
+    /// every frame, named by a mesh handle of its own and drawn like any mesh;
+    /// `None` for a mesh with no skin. Its uvs, colours and indices are copied
+    /// once, here.
+    fn create_skin_instance(&mut self, mesh: MeshHandle) -> Option<MeshHandle>;
+    /// Give an instance's span back to the arena, once the frames that may
+    /// still draw it have retired.
+    fn release_skin_instance(&mut self, instance: MeshHandle);
+    /// What the skin pass writes this frame, in place of last frame's.
+    fn skin(&mut self, frame: &crate::scene::animation::SkinFrame);
     fn load_material(&mut self, material: &Material) -> MaterialHandle;
     /// Replace an uploaded material's parameters in place, for an edit made in
     /// the editor. Every draw using `handle` sees the change from the next

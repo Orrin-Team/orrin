@@ -770,6 +770,9 @@ impl AssetDatabase {
                 for vertex in &mut mesh.vertices {
                     vertex.position = vertex.position.map(|v| v * scale);
                 }
+                mesh.animation = mesh
+                    .animation
+                    .map(|animation| std::sync::Arc::new(animation.scaled(scale)));
                 bounds = Aabb {
                     min: bounds.min * scale,
                     max: bounds.max * scale,
@@ -781,6 +784,7 @@ impl AssetDatabase {
                 table.insert(handle, bounds);
                 table.insert_geometry(handle, &mesh);
             }
+            super::register_animation(world, handle, id, &mesh);
             // No key: the artifact on disk is no longer what the slot holds,
             // so letting go installs it rather than taking it as drawn.
             let ready = handles::Resident {

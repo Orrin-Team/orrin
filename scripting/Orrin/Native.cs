@@ -162,6 +162,23 @@ public unsafe struct OrrinApi
     // many there were, a cast writes a RaycastHit of the size given.
     public delegate* unmanaged<byte*, uint, Entity*, uint, uint> PhysicsOverlap;
     public delegate* unmanaged<byte*, uint, byte*, uint, byte> PhysicsShapeCast;
+    // Animation, appended after the shape queries. A clip is its asset's 16
+    // bytes and a UTF-8 name and its length; see Rust OrrinApi.
+    public delegate* unmanaged<Entity, byte*, byte*, uint, byte, int> AnimatorPlay;
+    public delegate* unmanaged<Entity, byte*, byte*, uint, float, byte, int> AnimatorCrossFade;
+    public delegate* unmanaged<Entity, uint> AnimatorLayerCount;
+    public delegate* unmanaged<Entity, uint, AnimatorLayer*, uint, byte> AnimatorGetLayer;
+    public delegate* unmanaged<Entity, uint, AnimatorLayer*, uint, byte> AnimatorSetLayer;
+    public delegate* unmanaged<Entity, byte*, uint, Transform*, byte> AnimatorJoint;
+    // Animation graphs, appended after the animator; see Rust OrrinApi.
+    public delegate* unmanaged<Entity, byte*, uint, float, byte> AnimatorSetParameter;
+    public delegate* unmanaged<Entity, byte*, uint, float*, byte> AnimatorGetParameter;
+    public delegate* unmanaged<Entity, byte*, int, int> AnimatorState;
+    // Root motion and IK, appended after the graphs; see Rust OrrinApi.
+    public delegate* unmanaged<Entity, byte, byte> AnimatorSetRootMotion;
+    public delegate* unmanaged<Entity, float*, int> AnimatorRootMotion;
+    public delegate* unmanaged<Entity, byte*, uint, uint, float, float, float, float, byte> AnimatorSetIk;
+    public delegate* unmanaged<Entity, byte*, uint, byte> AnimatorClearIk;
 }
 
 internal static unsafe class Native
@@ -540,6 +557,108 @@ internal static unsafe class Native
         fixed (RaycastHit* p = &hit)
             return _api.PhysicsShapeCast(
                 (byte*)q, (uint)sizeof(ShapeQuery), (byte*)p, (uint)sizeof(RaycastHit)) != 0;
+    }
+
+    internal static int AnimatorPlay(Entity entity, Guid asset, string clip, bool loop)
+    {
+        var id = AssetBytes.Of(asset);
+        var name = Encoding.UTF8.GetBytes(clip);
+        fixed (byte* p = name)
+            return _api.AnimatorPlay(entity, (byte*)&id, p, (uint)name.Length, loop ? (byte)1 : (byte)0);
+    }
+
+    internal static int AnimatorCrossFade(Entity entity, Guid asset, string clip, float seconds, bool loop)
+    {
+        var id = AssetBytes.Of(asset);
+        var name = Encoding.UTF8.GetBytes(clip);
+        fixed (byte* p = name)
+            return _api.AnimatorCrossFade(
+                entity, (byte*)&id, p, (uint)name.Length, seconds, loop ? (byte)1 : (byte)0);
+    }
+
+    internal static int AnimatorLayerCount(Entity entity) => (int)_api.AnimatorLayerCount(entity);
+
+    internal static bool AnimatorGetLayer(Entity entity, int index, out AnimatorLayer layer)
+    {
+        layer = default;
+        if (index < 0)
+            return false;
+        fixed (AnimatorLayer* p = &layer)
+            return _api.AnimatorGetLayer(entity, (uint)index, p, (uint)sizeof(AnimatorLayer)) != 0;
+    }
+
+    internal static bool AnimatorSetLayer(Entity entity, int index, AnimatorLayer layer) =>
+        index >= 0 && _api.AnimatorSetLayer(entity, (uint)index, &layer, (uint)sizeof(AnimatorLayer)) != 0;
+
+    internal static bool AnimatorJoint(Entity entity, string joint, out Transform transform)
+    {
+        transform = default;
+        var name = Encoding.UTF8.GetBytes(joint);
+        fixed (byte* p = name)
+        fixed (Transform* t = &transform)
+            return _api.AnimatorJoint(entity, p, (uint)name.Length, t) != 0;
+    }
+
+    internal static bool AnimatorSetParameter(Entity entity, string name, float value)
+    {
+        var bytes = Encoding.UTF8.GetBytes(name);
+        fixed (byte* p = bytes)
+            return _api.AnimatorSetParameter(entity, p, (uint)bytes.Length, value) != 0;
+    }
+
+    internal static bool AnimatorGetParameter(Entity entity, string name, out float value)
+    {
+        var bytes = Encoding.UTF8.GetBytes(name);
+        float read = 0f;
+        bool found;
+        fixed (byte* p = bytes)
+            found = _api.AnimatorGetParameter(entity, p, (uint)bytes.Length, &read) != 0;
+        value = read;
+        return found;
+    }
+
+    internal static string? AnimatorState(Entity entity)
+    {
+        Span<byte> buffer = stackalloc byte[64];
+        int length;
+        fixed (byte* p = buffer)
+            length = _api.AnimatorState(entity, p, buffer.Length);
+        if (length < 0)
+            return null;
+        if (length <= buffer.Length)
+            return Encoding.UTF8.GetString(buffer[..length]);
+        var bytes = new byte[length];
+        fixed (byte* p = bytes)
+            _api.AnimatorState(entity, p, bytes.Length);
+        return Encoding.UTF8.GetString(bytes);
+    }
+
+    internal static bool AnimatorSetRootMotion(Entity entity, bool on) =>
+        _api.AnimatorSetRootMotion(entity, on ? (byte)1 : (byte)0) != 0;
+
+    /// -1 without an Animator, 0 off, 1 on with the last motion written.
+    internal static int AnimatorRootMotion(Entity entity, out Vector3 delta, out float yaw)
+    {
+        float* motion = stackalloc float[4];
+        var state = _api.AnimatorRootMotion(entity, motion);
+        delta = state == 1 ? new Vector3(motion[0], motion[1], motion[2]) : Vector3.zero;
+        yaw = state == 1 ? motion[3] : 0f;
+        return state;
+    }
+
+    internal static bool AnimatorSetIk(Entity entity, string joint, uint kind, Vector3 position, float weight)
+    {
+        var bytes = Encoding.UTF8.GetBytes(joint);
+        fixed (byte* p = bytes)
+            return _api.AnimatorSetIk(
+                entity, p, (uint)bytes.Length, kind, position.x, position.y, position.z, weight) != 0;
+    }
+
+    internal static bool AnimatorClearIk(Entity entity, string joint)
+    {
+        var bytes = Encoding.UTF8.GetBytes(joint);
+        fixed (byte* p = bytes)
+            return _api.AnimatorClearIk(entity, p, (uint)bytes.Length) != 0;
     }
 
     internal static bool TweenPlaying(ulong id) => _api.TweenPlaying(id) != 0;

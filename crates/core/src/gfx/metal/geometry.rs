@@ -157,6 +157,21 @@ impl MtlDriver {
         geometry.0.upload(&self.device, vertices, indices)
     }
 
+    /// Metal traces nothing, so a deforming mesh is placed like any other.
+    pub fn upload_deforming_mesh(&self, vertices: &[Vertex], indices: &[u32]) -> (MeshSpan, Aabb) {
+        self.upload_mesh(vertices, indices)
+    }
+
+    pub fn retire_mesh(&self, span: MeshSpan, vertices: u32) {
+        let frame = self.frame.load(Ordering::Relaxed);
+        self.geometry
+            .lock()
+            .expect("a pass panicked while using the device")
+            .0
+            .placement
+            .retire(span, vertices, frame);
+    }
+
     /// Return to the arena every retired span whose frames are done.
     pub(super) fn collect_geometry(&self, frame: u64) {
         self.geometry

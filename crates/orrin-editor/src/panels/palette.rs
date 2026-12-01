@@ -87,6 +87,7 @@ fn command_list() -> Vec<(&'static str, MakeAction)> {
         ("Reset layout", || Box::new(commands::ResetLayout)),
         ("Show console", || Box::new(commands::ShowConsole)),
         ("Show profiler", || Box::new(commands::ShowProfiler)),
+        ("Show animation graph", || Box::new(commands::ShowAnimation)),
         ("Show render settings", || Box::new(commands::ShowRender)),
     ]
 }
@@ -201,6 +202,10 @@ fn run(workspace: &mut Workspace, hit: Hit, window: &mut Window, cx: &mut Contex
                 let name = name_of(&path).to_owned();
                 workspace.open_shader(id, name.into(), window, cx);
             }
+            AssetKind::AnimGraph => {
+                let name = name_of(&path).to_owned();
+                workspace.open_graph(id, name.into(), window, cx);
+            }
             _ => {
                 workspace.inspecting_asset = Some(id);
                 workspace
@@ -225,6 +230,7 @@ fn asset_icon(kind: AssetKind) -> (IconName, Hsla) {
         AssetKind::Scene => (IconName::Clapperboard, theme::text()),
         AssetKind::Shader => (IconName::FileCode, gpui_kit::rgb(0xb193f0).into()),
         AssetKind::Audio => (IconName::AudioLines, gpui_kit::rgb(0xf09a5e).into()),
+        AssetKind::AnimGraph => (IconName::Workflow, gpui_kit::rgb(0x6fd0a8).into()),
         _ => (IconName::File, theme::muted()),
     }
 }

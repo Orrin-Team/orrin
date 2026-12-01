@@ -13,7 +13,7 @@
 //! **Written when created, then only when asked.** A sidecar is created with a
 //! fresh id and the kind's default settings the first time a source is seen,
 //! and after that rewritten only on the user's say: a folder's tint, or import
-//! settings applied from the Import tab, each keeping the id. It is committed,
+//! settings or clip events applied from the asset page, each keeping the id. It is committed,
 //! so a rewrite nobody asked for would be a diff nobody made; and one that
 //! cannot be read is refused rather than replaced, because replacing it would
 //! give the asset a new identity and orphan every scene that names the old
@@ -36,10 +36,18 @@
 //! - mesh (a `.gltf`, `.glb` or `.blend`): `scale`, multiplying every
 //!   position, for a file not authored in metres.
 //! - folder: `tint`, the colour its icon is drawn in, as `"#rrggbb"`.
+//!
+//! A mesh's sidecar also holds the events marked on its clips, as
+//! `[[events]]` tables of `clip`, `time` and `name` (see
+//! `scene::animation::events`). They are beside `[import]` rather than in it
+//! because they change nothing an import makes: they are not in the cache key,
+//! and editing one imports nothing.
 
 use std::path::{Path, PathBuf};
 
 use orrin_registry::AssetId;
+
+use crate::scene::animation::ClipEvent;
 
 /// What a source file is, decided by its extension.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -56,6 +64,8 @@ pub enum AssetKind {
     Folder,
     /// A `.oshader` surface shader, compiled on import.
     Shader,
+    /// A `.oanim` animation graph, read as it is.
+    AnimGraph,
 }
 
 impl AssetKind {
@@ -77,6 +87,7 @@ impl AssetKind {
             "ttf" | "otf" => Some(Self::Font),
             "wav" | "ogg" | "mp3" => Some(Self::Audio),
             super::shader::EXTENSION => Some(Self::Shader),
+            super::anim_graph::EXTENSION => Some(Self::AnimGraph),
             _ => None,
         }
     }
@@ -93,6 +104,7 @@ impl AssetKind {
             Self::Audio => "sound",
             Self::Folder => "folder",
             Self::Shader => "surface shader",
+            Self::AnimGraph => "animation graph",
         }
     }
 }
@@ -176,7 +188,8 @@ impl Settings {
             | AssetKind::Font
             | AssetKind::Audio
             | AssetKind::Folder
-            | AssetKind::Shader => Self::None,
+            | AssetKind::Shader
+            | AssetKind::AnimGraph => Self::None,
         }
     }
 
@@ -305,6 +318,8 @@ pub struct Sidecar {
     pub id: AssetId,
     pub settings: Settings,
     pub tint: Option<Tint>,
+    /// A mesh's clip events, in the order the file lists them.
+    pub events: Vec<ClipEvent>,
 }
 
 /// Where `source`'s sidecar lives: beside it, with `.meta` appended to the
@@ -324,7 +339,7 @@ pub fn read_or_create(source: &Path, rel: &str, kind: AssetKind) -> Result<Sidec
     }
     let settings = Settings::defaults_for(kind, rel);
     let id = AssetId::new();
-    let text = text(id, &settings);
+    let text = text(id, &settings, &[]);
     // `create_new`, so a sidecar another process wrote since the read above —
     // a second editor on the same project — is read rather than replaced.
     let created = std::fs::OpenOptions::new()
@@ -337,6 +352,7 @@ pub fn read_or_create(source: &Path, rel: &str, kind: AssetKind) -> Result<Sidec
             id,
             settings,
             tint: None,
+            events: Vec::new(),
         }),
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
             let text = read(&path, rel)?.unwrap_or_default();
@@ -348,9 +364,19 @@ pub fn read_or_create(source: &Path, rel: &str, kind: AssetKind) -> Result<Sidec
     }
 }
 
-/// An asset's whole sidecar: its id, and its settings in `[import]`.
-pub fn text(id: AssetId, settings: &Settings) -> String {
-    format!("id = \"{id}\"\n{}", settings.import_table())
+/// An asset's whole sidecar: its id, its settings in `[import]`, and its clip
+/// events.
+pub fn text(id: AssetId, settings: &Settings, events: &[ClipEvent]) -> String {
+    let mut text = format!("id = \"{id}\"\n{}", settings.import_table());
+    for event in events {
+        let mut table = toml::Table::new();
+        table.insert("clip".into(), event.clip.clone().into());
+        table.insert("time".into(), f64::from(event.time).into());
+        table.insert("name".into(), event.name.clone().into());
+        text.push_str("\n[[events]]\n");
+        text.push_str(&toml::to_string(&table).unwrap_or_default());
+    }
+    text
 }
 
 /// The sidecar of the source at `source`, which must exist: an exported game's
@@ -413,6 +439,7 @@ fn parse(text: &str, rel: &str, kind: AssetKind) -> Result<Sidecar, String> {
         id,
         settings: Settings::defaults_for(kind, rel),
         tint: None,
+        events: Vec::new(),
     };
     for (key, value) in &table {
         match (key.as_str(), kind) {
@@ -422,6 +449,14 @@ fn parse(text: &str, rel: &str, kind: AssetKind) -> Result<Sidecar, String> {
                     format!("{rel}.meta: `tint` must be a colour written \"#rrggbb\", not {value}")
                 })?;
                 sidecar.tint = Some(tint);
+            }
+            ("events", AssetKind::Mesh) => {
+                let events = value
+                    .as_array()
+                    .ok_or_else(|| format!("{rel}.meta: `events` must be a list of tables"))?;
+                for event in events {
+                    sidecar.events.push(clip_event(rel, event)?);
+                }
             }
             ("import", kind) if kind != AssetKind::Folder => {
                 let import = value
@@ -446,6 +481,42 @@ fn parse(text: &str, rel: &str, kind: AssetKind) -> Result<Sidecar, String> {
         }
     }
     Ok(sidecar)
+}
+
+/// One `[[events]]` table, every field required.
+fn clip_event(rel: &str, value: &toml::Value) -> Result<ClipEvent, String> {
+    let wrong = |what: &str| format!("{rel}.meta: an event's {what}");
+    let table = value
+        .as_table()
+        .ok_or_else(|| wrong("entry must be a table"))?;
+    if let Some(key) = table
+        .keys()
+        .find(|key| !["clip", "time", "name"].contains(&key.as_str()))
+    {
+        return Err(wrong(&format!(
+            "`{key}` is not something it holds; it has clip, time and name"
+        )));
+    }
+    let text = |key: &str| {
+        table
+            .get(key)
+            .and_then(toml::Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| wrong(&format!("`{key}` must be a string")))
+    };
+    let time = match table.get("time") {
+        Some(toml::Value::Float(time)) => *time as f32,
+        Some(toml::Value::Integer(time)) => *time as f32,
+        _ => return Err(wrong("`time` must be a number of seconds")),
+    };
+    if !(time.is_finite() && time >= 0.0) {
+        return Err(wrong("`time` must be zero or more seconds"));
+    }
+    Ok(ClipEvent {
+        clip: text("clip")?,
+        time,
+        name: text("name")?,
+    })
 }
 
 fn unknown_setting(rel: &str, kind: AssetKind, key: &str, keys: &[&str]) -> String {

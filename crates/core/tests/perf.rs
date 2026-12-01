@@ -80,6 +80,10 @@
 //!   `ORRIN_PERF_GI`, at that share of the frame each way: the rows
 //!   `gi_gather`, `gi_gather_temporal`, the four `gi_gather_blur_*` and
 //!   `gi_gather_upscale`, and the cells it adds to `gi_cache_shade`.
+//! - `ORRIN_PERF_SKINNED=N` stands N of the engine's skinned figures in a
+//!   grid in front of the camera, each blending its two clips, and plays them:
+//!   the `animation` scope is their evaluation and the `skin` row their pass.
+//!   A figure is 204 vertices and six joints, so N is what sets the load.
 //! - `ORRIN_PERF_MSAA=1` rasterises the forward pass at four samples. The other
 //!   half of the comparison `TaaSettings::msaa` exists for: multisampled, the
 //!   pass writes and resolves its own targets and cannot depth-test `EQUAL`
@@ -273,6 +277,42 @@ fn frame_cost() {
     if env_usize("ORRIN_PERF_SURFACE", 0) != 0 {
         read_every_material_through_a_surface_shader(&mut renderer);
     }
+    let skinned = env_usize("ORRIN_PERF_SKINNED", 0);
+    if skinned > 0 {
+        let figure = orrin_core::scene::animation::install_figure(&mut world, &mut renderer);
+        let material = world
+            .resource::<orrin_core::scene::Assets>()
+            .materials()
+            .map(|(_, handle)| handle)
+            .min_by_key(|handle| handle.0)
+            .expect("the scene loaded a material");
+        let camera = *world.resource::<Camera>();
+        let across = (skinned as f32).sqrt().ceil() as usize;
+        let forward = (camera.target - camera.position)
+            .with_y(0.0)
+            .normalize_or_zero();
+        let side = forward.cross(glam::Vec3::Y);
+        for index in 0..skinned {
+            let (row, column) = (index / across, index % across);
+            let at = camera.target
+                + side * (column as f32 - across as f32 * 0.5) * 0.8
+                + forward * row as f32 * 0.8;
+            let entity = orrin_core::scene::entities::spawn_mesh(
+                &mut world,
+                format!("Figure {index}"),
+                orrin_core::scene::Transform::from_translation(at.with_y(0.0)),
+                figure,
+                material,
+            );
+            world.insert(
+                entity,
+                orrin_core::scene::animation::figure_animator(
+                    (index % 5) as f32 / 4.0,
+                    index as f32 * 0.1,
+                ),
+            );
+        }
+    }
 
     world.insert_resource(SsaoSettings {
         half_resolution: env_usize("ORRIN_PERF_SSAO_HALF", 1) != 0,
@@ -411,6 +451,11 @@ fn frame_cost() {
         }
         {
             let _phase = profile::scope("extract");
+            if skinned > 0 {
+                let _s = profile::scope("animation");
+                orrin_core::scene::animation::animate(&world, 1.0 / 60.0, true);
+                orrin_core::scene::animation::sync_skinning(&world, &mut renderer);
+            }
             {
                 let _s = profile::scope("propagate");
                 orrin_core::scene::propagate_transforms(&mut world);

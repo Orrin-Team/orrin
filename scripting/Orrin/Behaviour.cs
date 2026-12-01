@@ -107,6 +107,15 @@ public abstract class Behaviour
     public virtual void OnTriggerExit(Collision other) { }
 
     /// <summary>
+    /// Called when this entity's <see cref="Animator"/> raises an event: a name
+    /// marked on a clip is reached, its animation graph enters or leaves a
+    /// state, or a clip or state that does not loop finishes. What a frame's
+    /// pose raised arrives at the next tick, before OnUpdate. Called only on a
+    /// type that overrides it, and only in play.
+    /// </summary>
+    public virtual void OnAnimationEvent(AnimationEvent animationEvent) { }
+
+    /// <summary>
     /// This entity's transform relative to its parent. For an entity with no
     /// parent it is also its world transform.
     /// </summary>

@@ -60,6 +60,9 @@ icon_assets!(
         FolderOpen,
         Pencil,
         Minus,
+        Workflow,
+        PersonStanding,
+        Bone,
     ]
 );
 

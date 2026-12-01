@@ -71,7 +71,9 @@ enum EditOp {
         parent: Option<String>,
         /// Its components as text; none is an entity with nothing but a name.
         text: Option<String>,
-        /// A prefab or mesh asset, by id or path, to place instead.
+        /// A prefab or mesh asset, by id or path, to place instead. It takes
+        /// `id` — an instance's members derive theirs from its root's — but
+        /// not `text`, since its components are its file's.
         prefab: Option<String>,
     },
     Despawn {
@@ -262,14 +264,16 @@ fn apply(
             };
             let root = match prefab {
                 Some(prefab) => {
-                    if id.is_some() || text.is_some() {
+                    if text.is_some() {
                         return Err(
-                            "a placed prefab has the ids and components its file gives it, so \
-                             `id` and `text` go with a plain spawn only"
+                            "a placed prefab has the components its file gives it, so `text` \
+                             goes with a plain spawn only; change it with a later op naming its \
+                             `id`"
                                 .to_owned(),
                         );
                     }
-                    place(editor, folders, prefab, name.as_deref(), parent)?
+                    let id = id.as_deref().map(|id| fresh(editor, id)).transpose()?;
+                    place(editor, folders, prefab, id, name.as_deref(), parent)?
                 }
                 None => spawn(
                     editor,
@@ -403,6 +407,17 @@ fn merged(component: &ComponentId, current: Value, given: Value) -> Result<Value
     }
 }
 
+/// The id a caller chose for an entity it spawns, which nothing may have.
+fn fresh(editor: &SceneEditor, id: &str) -> Result<EntityId, String> {
+    let id: EntityId = id
+        .parse()
+        .map_err(|_| format!("`{id}` is not an entity id (a UUID)"))?;
+    if answer::find(editor.world(), &id.to_string(), "edit").is_ok() {
+        return Err(format!("an entity with id {id} is already in the scene"));
+    }
+    Ok(id)
+}
+
 /// A new entity holding exactly what it was given, recorded as spawned.
 fn spawn(
     editor: &mut SceneEditor,
@@ -413,15 +428,7 @@ fn spawn(
     text: &Option<String>,
 ) -> Result<Entity, String> {
     let id = match id {
-        Some(id) => {
-            let id: EntityId = id
-                .parse()
-                .map_err(|_| format!("`{id}` is not an entity id (a UUID)"))?;
-            if answer::find(editor.world(), &id.to_string(), "edit").is_ok() {
-                return Err(format!("an entity with id {id} is already in the scene"));
-            }
-            id
-        }
+        Some(id) => fresh(editor, id)?,
         None => EntityId::new(),
     };
     let components = match text {
@@ -476,15 +483,16 @@ fn spawn(
 }
 
 /// A prefab, or a mesh, by asset id or path, placed as the editor's own
-/// Place does.
+/// Place does, its root taking `id` when the caller chose one.
 fn place(
     editor: &mut SceneEditor,
     folders: &Folders,
     asset: &str,
+    id: Option<EntityId>,
     name: Option<&str>,
     parent: Option<Entity>,
 ) -> Result<Entity, String> {
-    let (id, path) = {
+    let (asset_id, path) = {
         let db = editor
             .world()
             .get_resource::<AssetDatabase>()
@@ -507,7 +515,7 @@ fn place(
         orrin_remote::permissions::Access::Read,
     )?;
     editor.replace(format!("Place {asset}"), &[], |world, registry| {
-        match crate::editor::state::place(world, registry, id, parent, None) {
+        match crate::editor::state::place(world, registry, asset_id, parent, None, id) {
             Ok(root) => {
                 if let Some(name) = name {
                     world.insert(root, Name::new(name));
@@ -639,6 +647,72 @@ entity 14758fa1-eba1-429c-965b-c7b647529bcd \"Crate\"
         );
         assert_eq!(session.saved(), SCENE);
         assert_eq!(session.state.history.undo_label(), None, "no step");
+    }
+
+    /// A placed prefab takes an id of the caller's choosing, which a later op
+    /// in the same batch names, and its members' ids derive from that id as
+    /// every instance's do — the prefab's own XOR the root's — so a reload or
+    /// an undo then a redo finds the same entities.
+    #[test]
+    fn a_placed_prefab_takes_the_id_it_is_given_and_a_later_op_names_it() {
+        const DOOR: &str = "5a1d9a43-0000-4000-8000-00000000d000";
+        const HANDLE: &str = "00000000-0000-4000-8000-000000000002";
+        let dir = crate::asset_db::tests::Dir::new("remote-place-id");
+        dir.write(
+            "assets/door.oprefab",
+            b"orrin-scene 1\n\nentity 00000000-0000-4000-8000-000000000001 \"Door\"\n  \
+              orrin.transform\n    rotation = (0.0, 0.0, 0.0, 1.0)\n    \
+              scale = (1.0, 1.0, 1.0)\n    translation = (0.0, 0.0, 0.0)\n\n\
+              entity 00000000-0000-4000-8000-000000000002 \"Handle\"\n  \
+              orrin.parent = entity(00000000-0000-4000-8000-000000000001)\n",
+        );
+        dir.write(
+            "assets/door.oprefab.meta",
+            b"id = \"1d000000-0000-4000-8000-00000000d00f\"\n",
+        );
+        let mut session = Session::new();
+        let assets = dir.path().join("assets");
+        session
+            .world
+            .insert_resource(crate::scene::prefab::Prefabs::scan(&assets).0);
+        let (db, _) = AssetDatabase::open(&assets, dir.path().join(".cache"));
+        session.world.insert_resource(db);
+
+        let done = session
+            .edit(json!({"label": "Hang a door", "ops": [
+                {"op": "spawn", "id": DOOR, "prefab": "door.oprefab", "name": "Front door"},
+                {"op": "set", "entity": DOOR,
+                 "text": "orrin.transform\n  translation = (0.0, 0.0, 5.0)"},
+            ]}))
+            .unwrap();
+        assert_eq!(done["spawned"], json!([DOOR]));
+        let saved = session.saved();
+        assert!(
+            saved.contains(&format!("entity {DOOR}\n  orrin.prefab"))
+                && saved.contains("value = \"Front door\"")
+                && saved.contains("value = (0.0, 0.0, 5.0)"),
+            "an instance under the id given, with the later op's edit: {saved}"
+        );
+        let xor = |a: &str, b: &str| {
+            let (a, b) = (
+                a.parse::<EntityId>().unwrap().to_bytes(),
+                b.parse::<EntityId>().unwrap().to_bytes(),
+            );
+            EntityId::from_bytes(std::array::from_fn(|i| a[i] ^ b[i])).to_string()
+        };
+        let handle = answer::find(&session.world, &xor(HANDLE, DOOR), "edit").unwrap();
+        assert_eq!(session.world.get::<Name>(handle).unwrap().0, "Handle");
+
+        let taken = session
+            .edit(json!({"label": "Again", "ops": [
+                {"op": "spawn", "id": DOOR, "prefab": "door.oprefab"},
+            ]}))
+            .unwrap_err();
+        assert!(taken.contains("already in the scene"), "{taken}");
+
+        session.state.request_undo();
+        session.state.apply(&mut session.world, &session.registry);
+        assert_eq!(session.saved(), SCENE);
     }
 
     #[test]

@@ -5,11 +5,16 @@ use glam::Vec3;
 use crate::geom::Aabb;
 use crate::gfx::Vertex;
 use crate::scene::MeshHandle;
+use crate::scene::animation::{MeshAnimation, Skin};
 
 #[derive(Clone, Default)]
 pub struct CpuMesh {
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
+    /// The skin and the clips the file carried, shared rather than copied
+    /// because a mesh is cloned on its way to the backend and the clips can
+    /// be most of an asset's bytes.
+    pub animation: Option<Arc<MeshAnimation>>,
 }
 
 /// Object-space bounds of every uploaded mesh, indexed by [`MeshHandle`], and
@@ -86,7 +91,20 @@ impl MeshBounds {
 
 impl CpuMesh {
     pub fn new(vertices: Vec<Vertex>, indices: Vec<u32>) -> Self {
-        Self { vertices, indices }
+        Self {
+            vertices,
+            indices,
+            animation: None,
+        }
+    }
+
+    /// The skin, where the mesh has one with an influence for every vertex.
+    pub fn skin(&self) -> Option<&Skin> {
+        self.animation
+            .as_deref()?
+            .skin
+            .as_ref()
+            .filter(|skin| skin.influences.len() == self.vertices.len())
     }
 
     /// Object-space bounds over every vertex, whether or not an index references
@@ -154,7 +172,7 @@ impl CpuMesh {
             indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
         }
 
-        Self { vertices, indices }
+        Self::new(vertices, indices)
     }
 
     /// A unit quad in the XZ plane facing up (`+Y`), centered on the origin and
@@ -182,7 +200,7 @@ impl CpuMesh {
         }
         let indices = vec![0, 1, 2, 0, 2, 3];
 
-        Self { vertices, indices }
+        Self::new(vertices, indices)
     }
 
     /// A UV sphere of radius `0.5` (unit diameter, like [`cube`](Self::cube)),
@@ -238,6 +256,6 @@ impl CpuMesh {
             }
         }
 
-        Self { vertices, indices }
+        Self::new(vertices, indices)
     }
 }

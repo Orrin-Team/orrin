@@ -1,0 +1,149 @@
+#version 460
+
+// Linear blend skinning, once a frame, for every animated instance at once.
+//
+// Each instance owns a span of the shared geometry arena and this writes its
+// posed positions, normals and tangents there, so every pass after it draws a
+// character as an ordinary mesh. Its uvs and colours were copied once, when
+// the span was made, and are left alone: a position is the first three words
+// of a 20-byte vertex and a surface the first three of a 16-byte one.
+//
+// One invocation a vertex. A workgroup belongs to one instance, named by the
+// group table, so instances of any size share the dispatch without a search.
+// See `vulkan::skin`.
+
+layout(local_size_x = 64) in;
+
+#include "octahedral.glsl"
+
+struct Job {
+    uint source;      // first vertex in `sources`
+    uint dest;        // first vertex in the arena
+    uint palette;     // first matrix of this frame's palette; last frame's follows it
+    uint previous;    // first vertex in `previous`
+    uint count;       // vertices
+    uint first_group; // the first workgroup this job owns
+    uint joints;      // matrices in one palette
+    uint pad;
+};
+
+// Ten words a vertex: position, an octahedral normal, a tangent, four joints
+// and four weights. Mirrors `SourceVertex` in `vulkan/skin.rs`.
+layout(set = 0, binding = 0, std430) readonly buffer Sources {
+    uint sources[];
+};
+
+// Three rows of an affine matrix each.
+layout(set = 0, binding = 1, std430) readonly buffer Palettes {
+    vec4 palettes[];
+};
+
+layout(set = 0, binding = 2, std430) readonly buffer Jobs {
+    Job jobs[];
+};
+
+layout(set = 0, binding = 3, std430) readonly buffer Groups {
+    uint groups[];
+};
+
+layout(set = 0, binding = 4, std430) buffer Positions {
+    float positions[];
+};
+
+layout(set = 0, binding = 5, std430) buffer Surfaces {
+    uint surfaces[];
+};
+
+// Last frame's pose, for the prepass's motion vectors. See `prepass.vert`.
+layout(set = 0, binding = 6, std430) writeonly buffer Previous {
+    float previous[];
+};
+
+// How many workgroups the group table names. A frame of more than 65535 is
+// dispatched as rows of them, the most a dispatch's x may be everywhere.
+layout(push_constant) uniform Push {
+    uint group_count;
+} push;
+
+const uint SOURCE_WORDS = 10u;
+const uint POSITION_WORDS = 5u;
+const uint SURFACE_WORDS = 4u;
+
+// The inverse of `oct_decode`, and of `oct_encode` in `gfx/mod.rs` to the bit:
+// the sign of zero is positive there, as `f32::signum` has it.
+vec2 oct_encode(vec3 n) {
+    float l1 = abs(n.x) + abs(n.y) + abs(n.z);
+    if (l1 == 0.0) {
+        return vec2(0.0);
+    }
+    n /= l1;
+    if (n.z >= 0.0) {
+        return n.xy;
+    }
+    vec2 s = vec2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
+    return (1.0 - abs(n.yx)) * s;
+}
+
+void blend(uint first, uvec4 joints, vec4 weights, out vec4 r0, out vec4 r1, out vec4 r2) {
+    r0 = vec4(0.0);
+    r1 = vec4(0.0);
+    r2 = vec4(0.0);
+    for (int i = 0; i < 4; i++) {
+        uint m = (first + joints[i]) * 3u;
+        r0 += palettes[m] * weights[i];
+        r1 += palettes[m + 1u] * weights[i];
+        r2 += palettes[m + 2u] * weights[i];
+    }
+}
+
+void main() {
+    uint group = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+    if (group >= push.group_count) {
+        return;
+    }
+    Job job = jobs[groups[group]];
+    uint local = (group - job.first_group) * gl_WorkGroupSize.x + gl_LocalInvocationID.x;
+    if (local >= job.count) {
+        return;
+    }
+
+    uint s = (job.source + local) * SOURCE_WORDS;
+    vec4 position = vec4(uintBitsToFloat(uvec3(sources[s], sources[s + 1u], sources[s + 2u])), 1.0);
+    vec3 normal = oct_decode(unpackSnorm2x16(sources[s + 3u]));
+    vec4 tangent = vec4(unpackSnorm2x16(sources[s + 4u]), unpackSnorm2x16(sources[s + 5u]));
+    uint j01 = sources[s + 6u];
+    uint j23 = sources[s + 7u];
+    uvec4 joints = uvec4(j01 & 0xffffu, j01 >> 16, j23 & 0xffffu, j23 >> 16);
+    vec4 weights = vec4(unpackUnorm2x16(sources[s + 8u]), unpackUnorm2x16(sources[s + 9u]));
+    weights /= max(weights.x + weights.y + weights.z + weights.w, 1e-6);
+
+    vec4 r0, r1, r2;
+    blend(job.palette, joints, weights, r0, r1, r2);
+    vec3 posed = vec3(dot(r0, position), dot(r1, position), dot(r2, position));
+
+    // The normal by the blended matrix's cofactor, which is its inverse
+    // transpose up to a scale the normalisation removes, so a joint scaled
+    // unevenly still leaves normals perpendicular to the surface. Its sign
+    // follows the determinant, as does the tangent's handedness.
+    vec3 a = r0.xyz, b = r1.xyz, c = r2.xyz;
+    vec3 bc = cross(b, c);
+    float flip = dot(a, bc) < 0.0 ? -1.0 : 1.0;
+    vec3 n = vec3(dot(bc, normal), dot(cross(c, a), normal), dot(cross(a, b), normal)) * flip;
+    n = normalize(n);
+    vec3 t = normalize(vec3(dot(a, tangent.xyz), dot(b, tangent.xyz), dot(c, tangent.xyz)));
+
+    uint p = (job.dest + local) * POSITION_WORDS;
+    positions[p] = posed.x;
+    positions[p + 1u] = posed.y;
+    positions[p + 2u] = posed.z;
+    uint q = (job.dest + local) * SURFACE_WORDS;
+    surfaces[q] = packSnorm2x16(oct_encode(n));
+    surfaces[q + 1u] = packSnorm2x16(t.xy);
+    surfaces[q + 2u] = packSnorm2x16(vec2(t.z, tangent.w * flip));
+
+    blend(job.palette + job.joints, joints, weights, r0, r1, r2);
+    uint o = (job.previous + local) * 3u;
+    previous[o] = dot(r0, position);
+    previous[o + 1u] = dot(r1, position);
+    previous[o + 2u] = dot(r2, position);
+}

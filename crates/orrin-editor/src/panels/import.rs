@@ -267,7 +267,11 @@ pub fn render(
                     field
                 }
             };
-            body = body.child(row("Scale", Input::new(&field).xsmall().into_any_element()));
+            body = body
+                .child(row("Scale", Input::new(&field).xsmall().into_any_element()))
+                .children(crate::panels::clip_events::render(
+                    workspace, id, window, cx,
+                ));
         }
         Settings::None => {
             body = body.child(
@@ -326,6 +330,7 @@ fn icon_of(kind: AssetKind) -> gpui_kit::assets::IconName {
         AssetKind::Font => IconName::Type,
         AssetKind::Audio => IconName::AudioLines,
         AssetKind::Shader => IconName::FileCode,
+        AssetKind::AnimGraph => IconName::Workflow,
         _ => IconName::File,
     }
 }

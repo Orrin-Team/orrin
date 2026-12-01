@@ -20,6 +20,7 @@ use crate::gfx::{
     DecalInstance, DrawList, Material, RenderBackend, SceneLighting, TexelFormat, TextureHandle,
     TextureLevels,
 };
+use crate::scene::animation::SkinFrame;
 use crate::scene::{
     BloomSettings, Camera, ContactShadowSettings, CpuMesh, DofSettings, EnvironmentSettings,
     FogSettings, HdrSettings, MaterialHandle, MeshHandle, MotionBlurSettings, RefractionSettings,
@@ -29,6 +30,10 @@ use crate::scene::{
 /// Counts uploads and derives mesh bounds; does no GPU work of any kind.
 pub struct HeadlessBackend {
     mesh_bounds: Vec<Aabb>,
+    /// Whether each mesh slot carries a skin it can be posed by.
+    skinned: Vec<bool>,
+    /// The jobs the last frame handed the skin pass.
+    skin_jobs: usize,
     /// Each material as last loaded or updated, by handle.
     materials: Vec<Material>,
     material_updates: u32,
@@ -50,6 +55,8 @@ impl Default for HeadlessBackend {
     fn default() -> Self {
         Self {
             mesh_bounds: Vec::new(),
+            skinned: Vec::new(),
+            skin_jobs: 0,
             materials: Vec::new(),
             material_updates: 0,
             textures: Vec::new(),
@@ -101,6 +108,11 @@ impl HeadlessBackend {
         self.material_updates
     }
 
+    /// How many instances the last frame skinned.
+    pub fn skin_jobs(&self) -> usize {
+        self.skin_jobs
+    }
+
     /// How many meshes were swapped in place, as a reimport does.
     pub fn mesh_replacements(&self) -> u32 {
         self.mesh_replacements
@@ -135,13 +147,37 @@ impl RenderBackend for HeadlessBackend {
         // Derived here for the same reason the real backend derives it at
         // upload: culling reads it out of the world, never out of a backend.
         self.mesh_bounds.push(mesh.bounds());
+        self.skinned.push(mesh.skin().is_some());
         handle
     }
 
     fn replace_mesh(&mut self, handle: MeshHandle, mesh: &CpuMesh) {
         if let Some(bounds) = self.mesh_bounds.get_mut(handle.0 as usize) {
             *bounds = mesh.bounds();
+            self.skinned[handle.0 as usize] = mesh.skin().is_some();
             self.mesh_replacements += 1;
+        }
+    }
+
+    fn create_skin_instance(&mut self, mesh: MeshHandle) -> Option<MeshHandle> {
+        let index = mesh.0 as usize;
+        if !self.skinned.get(index).copied().unwrap_or(false) {
+            return None;
+        }
+        let handle = MeshHandle(self.mesh_bounds.len() as u32);
+        self.mesh_bounds.push(self.mesh_bounds[index]);
+        self.skinned.push(false);
+        Some(handle)
+    }
+
+    fn release_skin_instance(&mut self, _instance: MeshHandle) {}
+
+    fn skin(&mut self, frame: &SkinFrame) {
+        self.skin_jobs = frame.jobs.len();
+        for job in &frame.jobs {
+            if let Some(bounds) = self.mesh_bounds.get_mut(job.instance.0 as usize) {
+                *bounds = job.bounds;
+            }
         }
     }
 

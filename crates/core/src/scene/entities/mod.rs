@@ -1,3 +1,4 @@
+mod animation;
 mod library;
 mod physics;
 mod rooms;
@@ -47,6 +48,7 @@ pub fn install_library(world: &mut World, backend: &mut impl RenderBackend) {
     world.insert_resource(material_blends);
     world.insert_resource(asset_previews);
 }
+pub use animation::build_animation_scene;
 pub use physics::{build_physics_scene, spawn_from_clicks};
 pub use rooms::build_rooms_scene;
 pub use showcase::build_showcase_scene;
@@ -90,6 +92,9 @@ pub enum SceneChoice {
     /// [`build_rooms_scene`]: closed rooms for the global illumination, one
     /// behind a thin wall and one lit by a glowing panel alone.
     Rooms,
+    /// [`build_animation_scene`]: a row of skinned figures, blending two clips
+    /// by different amounts.
+    Animation,
 }
 
 impl SceneChoice {
@@ -108,10 +113,11 @@ impl SceneChoice {
                 "sponza" | "crytek" => Self::Sponza,
                 "physics" | "jolt" => Self::Physics,
                 "rooms" | "gi" => Self::Rooms,
+                "animation" | "skinned" => Self::Animation,
                 other => {
                     tracing::warn!(
                         "ORRIN_SCENE: unknown scene `{other}` (expected demo, showcase, \
-                         sponza, physics or rooms); opening the demo scene"
+                         sponza, physics, rooms or animation); opening the demo scene"
                     );
                     Self::Demo
                 }
@@ -128,6 +134,7 @@ impl SceneChoice {
             Self::Sponza => build_sponza_scene(world, backend),
             Self::Physics => build_physics_scene(world, backend),
             Self::Rooms => build_rooms_scene(world, backend),
+            Self::Animation => build_animation_scene(world, backend),
         }
     }
 
@@ -153,6 +160,7 @@ impl SceneChoice {
             Self::Sponza => "sponza",
             Self::Physics => "physics",
             Self::Rooms => "rooms",
+            Self::Animation => "animation",
         }
     }
 }
