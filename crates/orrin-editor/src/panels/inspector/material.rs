@@ -1079,7 +1079,13 @@ fn shader_rows(
             .find(|(name, _)| *name == param)
             .map(|(_, value)| *value);
         rows.extend(param_row(
-            workspace, material, param, kind, set, on, window, cx,
+            workspace,
+            (material, on),
+            param,
+            kind,
+            set,
+            window,
+            cx,
         ));
     }
     rows
@@ -1100,11 +1106,10 @@ fn set_param(file: &mut MaterialFile, name: &str, value: Option<ShaderValue>) {
 /// back to the default when set.
 fn param_row(
     workspace: &mut Workspace,
-    material: AssetId,
+    (material, on): (AssetId, Sphere),
     name: String,
     kind: ParamKind,
     set: Option<ShaderValue>,
-    on: Sphere,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> Vec<AnyElement> {
