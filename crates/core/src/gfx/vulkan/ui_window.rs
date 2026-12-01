@@ -133,6 +133,7 @@ impl VulkanRenderer {
                     ring: Default::default(),
                 }))
             }
+            #[cfg(target_os = "macos")]
             _ => return Err("the window's surface is for the other graphics backend".into()),
         };
         let format = self.backend.format();
@@ -153,6 +154,7 @@ impl VulkanRenderer {
                 target.in_flight.drain();
                 // A present is fenced by nothing, and the swapchain cannot be
                 // destroyed under one still pending.
+                #[cfg_attr(not(target_os = "macos"), allow(irrefutable_let_patterns))]
                 if let Backend::Vulkan(vk) = &self.backend {
                     vk.ctx
                         .queue
@@ -191,6 +193,7 @@ impl VulkanRenderer {
     /// Wait for the UI window's work in the slot the next frame reuses. Called
     /// beside the main frame's own wait, before `begin_frame`.
     pub(super) fn ui_window_wait_for_room(&mut self) {
+        #[cfg(target_os = "macos")]
         let frame_index = self.frame_index;
         match self.ui_window.as_mut().map(|window| &mut window.target) {
             Some(Target::Vulkan(target)) => target.in_flight.wait_for_room(),
@@ -231,6 +234,7 @@ impl VulkanRenderer {
     }
 
     fn render_vk_window(&mut self, pass: &mut UiPass, target: &mut VkTarget, frame: UiFrame<'_>) {
+        #[cfg_attr(not(target_os = "macos"), allow(irrefutable_let_patterns))]
         let Backend::Vulkan(vk) = &self.backend else {
             return;
         };

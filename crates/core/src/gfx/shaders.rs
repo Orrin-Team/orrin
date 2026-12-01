@@ -99,8 +99,10 @@ pub struct CompiledBindings {
     pub workgroup_size: Option<[u32; 3]>,
 }
 
-/// What a driver reads of a shader, borrowed from either kind.
+/// What a driver reads of a shader, borrowed from either kind. Only the Metal
+/// driver reads the MSL and the reflected bindings.
 #[derive(Clone, Copy, Debug)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) struct ShaderView<'a> {
     pub name: &'a str,
     pub spirv: &'a [u8],

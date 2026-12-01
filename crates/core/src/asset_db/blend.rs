@@ -306,6 +306,7 @@ impl Scratch {
         // would be read as this export's. Created rather than created-if-absent
         // after that, so nothing made in between is adopted either.
         let _ = std::fs::remove_dir_all(&dir);
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
@@ -326,13 +327,18 @@ impl Drop for Scratch {
 mod tests {
     use std::time::Instant;
 
+    #[cfg(unix)]
     use orrin_registry::AssetId;
 
     use super::*;
+    #[cfg(unix)]
+    use crate::asset_db::AssetKind;
+    #[cfg(unix)]
     use crate::asset_db::import::tests::triangle_glb;
     use crate::asset_db::tests::{Dir, WAIT, drawing, handle, update};
-    use crate::asset_db::{AssetDatabase, AssetKind, LoadState, Status, Target};
+    use crate::asset_db::{AssetDatabase, LoadState, Status, Target};
     use crate::gfx::{HeadlessBackend, RenderBackend};
+    #[cfg(unix)]
     use crate::scene::CpuMesh;
 
     /// `dir` indexed with `blender` in place before anything is queued, so no
