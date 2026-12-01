@@ -809,9 +809,6 @@ fn frame_stats(world: &World, params: &Value) -> Result<Value, String> {
         "memory_bytes": stats.memory_bytes(),
         "vram_used": stats.vram_used(),
         "vram_total": stats.vram_total(),
-        "overlay": world
-            .get_resource::<crate::scene::Diagnostics>()
-            .is_some_and(|diagnostics| diagnostics.overlay),
         "profiling": crate::profile::is_enabled(),
         "gpu_pass_timings": per_pass,
         "cpu": lane(crate::profile::Lane::Cpu),

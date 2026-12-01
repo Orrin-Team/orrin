@@ -1,15 +1,13 @@
-//! What each component is, as the editor groups and pictures it: the group the
-//! add menu files it under and the icon both that menu and its inspector
-//! section show, so a component looks the same wherever it is offered.
+//! What each component is, as the editor groups it: the group the add menu
+//! files it under, so a component is filed the same wherever it is offered.
+//! Its icon is the view's.
 //!
 //! Keyed by `ComponentId` rather than by the display name, which the registry
 //! lets change freely. A component missing from the table still works — it
-//! lands under General with the generic icon — and a test holds that no
-//! engine component does.
+//! lands under General — and a test holds that no engine component does.
 
 use orrin_registry::{ComponentId, ComponentVtable};
 
-use super::icons::{self, Icon};
 use crate::scene::registry as id;
 
 /// The add menu's headings, in the order it lists them.
@@ -36,59 +34,49 @@ impl Group {
     }
 }
 
-const TABLE: &[(ComponentId, Group, Icon)] = &[
-    (id::TRANSFORM, Group::General, icons::move_()),
-    (id::NAME, Group::General, icons::textbox()),
-    (id::TAG, Group::General, icons::tag()),
-    (id::LOCKED, Group::General, icons::lock()),
-    (id::FOLDER, Group::General, icons::folder()),
-    (id::SPIN, Group::General, icons::refresh()),
-    (id::MESH, Group::Rendering, icons::box_()),
-    (id::MATERIAL, Group::Rendering, icons::palette()),
-    (id::LIGHT, Group::Rendering, icons::lightbulb()),
-    (id::MESH_LIGHTING, Group::Rendering, icons::lightbulb()),
-    (id::CAMERA, Group::Rendering, icons::camera()),
-    (id::RENDER_SETTINGS, Group::Rendering, icons::sliders()),
-    (id::COLLIDER, Group::Physics, icons::cube_transparent()),
-    (id::RIGID_BODY, Group::Physics, icons::circle()),
-    (id::PHYSICS_SETTINGS, Group::Physics, icons::globe()),
-    (id::AUDIO_SOURCE, Group::Audio, icons::speaker_high()),
-    (id::AUDIO_LISTENER, Group::Audio, icons::ear()),
-    (id::CANVAS, Group::Ui, icons::app_window()),
-    (id::RECT_TRANSFORM, Group::Ui, icons::bounding_box()),
-    (id::IMAGE, Group::Ui, icons::image()),
-    (id::TEXT, Group::Ui, icons::text_t()),
-    (id::BUTTON, Group::Ui, icons::cursor_click()),
-    (id::GRADIENT, Group::Ui, icons::gradient()),
-    (id::CORNER, Group::Ui, icons::frame_corners()),
-    (id::STROKE, Group::Ui, icons::square()),
-    (id::SHADOW, Group::Ui, icons::selection_background()),
-    (id::SCROLL_FRAME, Group::Ui, icons::mouse_scroll()),
+const TABLE: &[(ComponentId, Group)] = &[
+    (id::TRANSFORM, Group::General),
+    (id::NAME, Group::General),
+    (id::TAG, Group::General),
+    (id::LOCKED, Group::General),
+    (id::FOLDER, Group::General),
+    (id::SPIN, Group::General),
+    (id::MESH, Group::Rendering),
+    (id::MATERIAL, Group::Rendering),
+    (id::LIGHT, Group::Rendering),
+    (id::MESH_LIGHTING, Group::Rendering),
+    (id::CAMERA, Group::Rendering),
+    (id::RENDER_SETTINGS, Group::Rendering),
+    (id::COLLIDER, Group::Physics),
+    (id::RIGID_BODY, Group::Physics),
+    (id::PHYSICS_SETTINGS, Group::Physics),
+    (id::AUDIO_SOURCE, Group::Audio),
+    (id::AUDIO_LISTENER, Group::Audio),
+    (id::CANVAS, Group::Ui),
+    (id::RECT_TRANSFORM, Group::Ui),
+    (id::IMAGE, Group::Ui),
+    (id::TEXT, Group::Ui),
+    (id::BUTTON, Group::Ui),
+    (id::GRADIENT, Group::Ui),
+    (id::CORNER, Group::Ui),
+    (id::STROKE, Group::Ui),
+    (id::SHADOW, Group::Ui),
+    (id::SCROLL_FRAME, Group::Ui),
 ];
 
-/// The group and icon of the component `vtable` describes.
-pub fn describe(vtable: &ComponentVtable) -> (Group, Icon) {
-    if vtable.script.is_some() {
-        return (Group::Scripts, icons::file_code());
-    }
-    lookup(&vtable.id).unwrap_or((Group::General, icons::layers()))
-}
-
-/// The group alone, for a view that draws its own icons.
+/// The group of the component `vtable` describes.
 pub fn group(vtable: &ComponentVtable) -> Group {
-    describe(vtable).0
+    if vtable.script.is_some() {
+        return Group::Scripts;
+    }
+    lookup(&vtable.id).unwrap_or(Group::General)
 }
 
-/// The icon of the engine component `id`, for a section drawn by hand.
-pub fn icon(id: &ComponentId) -> Icon {
-    lookup(id).map_or(icons::layers(), |(_, icon)| icon)
-}
-
-fn lookup(wanted: &ComponentId) -> Option<(Group, Icon)> {
+fn lookup(wanted: &ComponentId) -> Option<Group> {
     TABLE
         .iter()
-        .find(|(id, ..)| id == wanted)
-        .map(|&(_, group, icon)| (group, icon))
+        .find(|(id, _)| id == wanted)
+        .map(|&(_, group)| group)
 }
 
 #[cfg(test)]
@@ -104,7 +92,7 @@ mod tests {
     }
 
     /// A component added to the engine without a line here would be filed
-    /// under General with the generic icon; this is where that is caught.
+    /// under General; this is where that is caught.
     #[test]
     fn every_engine_component_has_a_group_and_an_icon() {
         for vtable in engine().components() {

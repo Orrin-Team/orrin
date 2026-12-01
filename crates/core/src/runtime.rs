@@ -1,11 +1,11 @@
 //! The engine with no window: the world, the script host, the watchers and
 //! the frame, driven by a host that owns everything with a window in it.
 //!
-//! Two hosts drive it. `App` is winit's: it runs an exported game and, until
-//! the GPUI editor replaces it, the egui one. The editor crate is the other.
-//! Each owns its window, its renderer's surface, its UI and the editor's fly
-//! camera; this owns what a frame does to the world, so both run the same frame
-//! rather than two copies of it that drift.
+//! Two hosts drive it. `App` is winit's player: an exported game, or a project
+//! played straight from the engine. The editor crate is the other, and owns
+//! the editor's UI and its fly camera. Each owns its window and its renderer's
+//! surface; this owns what a frame does to the world, so both run the same
+//! frame rather than two copies of it that drift.
 //!
 //! # A frame is six stages, in this order
 //!
@@ -23,8 +23,8 @@
 //!    host's editor and camera have written theirs.
 //! 4. [`prepare`](Runtime::prepare) — the camera followed, audio, render
 //!    settings, assets serviced, the game's UI laid out.
-//! 5. [`render`](Runtime::render) — extraction and submission, with whatever
-//!    overlay the host draws over the frame.
+//! 5. [`render`](Runtime::render) — extraction and submission, with the
+//!    editor's marks when the host is the editor.
 //! 6. [`end_frame`](Runtime::end_frame) — GPU timings filed, one-frame state
 //!    swept, the profiler's frame closed.
 //!
@@ -36,8 +36,8 @@
 //!
 //! `world` is declared before `scripting`, so scripts are destroyed while
 //! CoreCLR is still alive, and `stories`, whose worlds hold scripts too, after
-//! it as it always was. A host holds its editor and renderer in fields declared
-//! before its `Runtime`, so they go first.
+//! it as it always was. A host holds its renderer, and the editor its session,
+//! in fields declared before its `Runtime`, so they go first.
 
 use std::path::PathBuf;
 use std::time::Instant;
@@ -52,8 +52,8 @@ use crate::profile_scope;
 use crate::scene::entities::{SceneChoice, StressSpec, spawn_stress_scene};
 use crate::scene::{
     Actions, AmbientLight, BloomSettings, Camera, ContactShadowSettings, Culling, DebugLine,
-    DebugLines, DecalSettings, Diagnostics, DofSettings, EnvironmentSettings, FogSettings,
-    GameScreen, HdrSettings, InputState, LogBuffer, LogLevel, MotionBlurSettings, PresentSettings,
+    DebugLines, DecalSettings, DofSettings, EnvironmentSettings, FogSettings, GameScreen,
+    HdrSettings, InputState, LogBuffer, LogLevel, MotionBlurSettings, PresentSettings,
     RefractionSettings, ShadowSettings, SsaoSettings, SsrSettings, SubsurfaceSettings, TaaSettings,
     Time, TransparencySettings, UiCanvas,
 };
@@ -112,7 +112,8 @@ pub struct Runtime {
     project: Option<orrin_project::Project>,
     /// Which built-in scene this run opens, from `ORRIN_SCENE`.
     scene: SceneChoice,
-    /// An exported game rather than the editor.
+    /// An exported game, which plays from its pack and watches nothing, rather
+    /// than the editor or a project played from its sources.
     shipped: bool,
     /// Extra profiling load from `ORRIN_STRESS`; `None` for a normal run.
     stress: Option<StressSpec>,
@@ -250,7 +251,6 @@ impl Runtime {
             ..Default::default()
         });
         world.insert_resource(PresentSettings::default());
-        world.insert_resource(Diagnostics::default());
         world.insert_resource(crate::scene::Play::default());
         world.insert_resource(crate::scene::LoadedScenes::default());
         world.insert_resource(FrameStats::new());
@@ -386,23 +386,35 @@ impl Runtime {
         self.world.insert_resource(db);
     }
 
-    /// What a run opens with: an exported game's start scene, or the built-in
-    /// scene `ORRIN_SCENE` names, then the stress load if one was asked for.
+    /// What the editor opens with: the built-in scene `ORRIN_SCENE` names, then
+    /// the stress load if one was asked for.
     pub fn open_scene(&mut self, renderer: &mut VulkanRenderer) {
-        if self.shipped {
+        self.scene.begin(&mut self.world, renderer);
+        self.open_stress();
+    }
+
+    /// What the player opens with: a project's start scene and its persistent
+    /// scene beside it, exported or not, or with no project the built-in scene
+    /// `ORRIN_SCENE` names; then the stress load if one was asked for.
+    pub fn open_game(&mut self, renderer: &mut VulkanRenderer) {
+        if self.project.is_some() {
             crate::scene::entities::install_library(&mut self.world, renderer);
-            self.open_game();
+            self.open_start_scene();
         } else {
             self.scene.begin(&mut self.world, renderer);
         }
+        self.open_stress();
+    }
+
+    fn open_stress(&mut self) {
         if let Some(spec) = self.stress {
             spawn_stress_scene(&mut self.world, &spec);
         }
     }
 
-    /// An exported game's opening: its start scene, and its persistent scene
-    /// beside it, in place of the built-in demo.
-    fn open_game(&mut self) {
+    /// A project's start scene, and its persistent scene beside it, in place
+    /// of the built-in demo.
+    fn open_start_scene(&mut self) {
         let Some(project) = &self.project else {
             return;
         };
@@ -849,12 +861,12 @@ impl Runtime {
         }
     }
 
-    /// Stage 5: extract the world and submit the frame, with the host's overlay
-    /// drawn over it.
+    /// Stage 5: extract the world and submit the frame, with the editor's
+    /// marks over it when the host hands them.
     pub fn render(
         &mut self,
         renderer: &mut VulkanRenderer,
-        overlay: Option<crate::gfx::vulkan::Overlay<'_>>,
+        overlay: Option<&crate::gfx::vulkan::OverlayFrame>,
     ) {
         {
             profile_scope!("extract");
@@ -996,7 +1008,7 @@ impl Runtime {
 
         let banner = format!(
             "run config: {} build | {} | debug assertions {} | validation {} | threads {} | \
-             log {} | present {} | {}x{} | MSAA {} | overlay {} | GPU pass timings {} | scene {}",
+             log {} | present {} | {}x{} | MSAA {} | GPU pass timings {} | scene {}",
             if cfg!(debug_assertions) {
                 "unoptimised"
             } else {
@@ -1020,7 +1032,6 @@ impl Runtime {
             } else {
                 "off".to_string()
             },
-            on_off(world.resource::<Diagnostics>().overlay),
             on_off(crate::profile::is_enabled() && crate::profile::gpu_passes_enabled()),
             self.scene.label(),
         );

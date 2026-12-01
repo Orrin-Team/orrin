@@ -172,9 +172,9 @@ impl CameraController {
         self.looking
     }
 
-    /// `egui_wants` presses are ignored, but releases are always honored so keys
-    /// and look mode never get stuck.
-    pub fn process_window_event(&mut self, event: &WindowEvent, egui_wants: bool) {
+    /// Presses a UI over the window wants (`ui_wants`) are ignored, but
+    /// releases are always honored so keys and look mode never get stuck.
+    pub fn process_window_event(&mut self, event: &WindowEvent, ui_wants: bool) {
         match event {
             WindowEvent::MouseInput { button, state, .. } => {
                 let index = match button {
@@ -183,7 +183,7 @@ impl CameraController {
                     MouseButton::Middle => 2,
                     _ => return,
                 };
-                self.mouse_button(index, state.is_pressed(), egui_wants);
+                self.mouse_button(index, state.is_pressed(), ui_wants);
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor_moved(position.x as f32, position.y as f32);
@@ -199,7 +199,7 @@ impl CameraController {
                 ..
             } => {
                 if let Some(key) = crate::scene::input::keys::key_from_winit(*code) {
-                    self.key(key, state.is_pressed(), egui_wants);
+                    self.key(key, state.is_pressed(), ui_wants);
                 }
             }
             WindowEvent::ModifiersChanged(modifiers) => {
@@ -215,7 +215,7 @@ impl CameraController {
                     MouseScrollDelta::LineDelta(_, y) => *y,
                     MouseScrollDelta::PixelDelta(p) => p.y as f32 / 50.0,
                 };
-                self.wheel(notches, egui_wants);
+                self.wheel(notches, ui_wants);
             }
             _ => {}
         }

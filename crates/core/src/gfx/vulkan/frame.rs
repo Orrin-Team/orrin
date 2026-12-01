@@ -150,11 +150,12 @@ pub struct FrameConfig {
     /// `FogSettings::distance` metres are shadowed.
     pub volumetric_fog: bool,
     pub bloom_mips: u8,
-    /// Whether the editor's egui overlay draws over the frame. Off for headless
-    /// and export renders.
+    /// Whether the host handed the frame an editor's overlay — the gizmo, the
+    /// outline and the wireframe draw only with one. Off for a game, a headless
+    /// render and an export.
     pub overlay: bool,
-    /// Whether the selection outline draws: the overlay is on *and* something is
-    /// selected. Separate from `overlay` because the outline is two full-screen
+    /// Whether the selection outline draws: there is an overlay *and* something
+    /// is selected. Separate from `overlay` because the outline is two full-screen
     /// passes — a mask, then an edge search over it — and with nothing selected
     /// both would run every frame to produce nothing. Toggling it recompiles the
     /// graph, which `GraphImages`' allocation cache makes cheap.
@@ -162,8 +163,8 @@ pub struct FrameConfig {
     /// Whether the transform gizmo draws, for the reason `outline` is separate.
     pub gizmo: bool,
     /// Whether the game drew any in-game UI this frame. Independent of
-    /// `overlay`: a shipped game has no editor and still has its HUD, and a
-    /// frame whose game drew nothing registers no pass.
+    /// `overlay`: a game has no editor and still has its HUD, and a frame whose
+    /// game drew nothing registers no pass.
     pub ui: bool,
     /// Whether the frame's target goes to a presentation engine (a window) or is
     /// copied out (an offscreen capture). It decides the layout the target ends
@@ -263,8 +264,9 @@ pub enum ShotView {
     /// The scene with the game's own UI over it, and none of the editor's
     /// marks: what a player sees.
     Game,
-    /// The window as the developer sees it: the game's view with the
-    /// wireframe, the outline, the handles and the editor's own UI over it.
+    /// The viewport as the developer sees it: the game's view with the
+    /// wireframe, the outline and the handles over it. The editor's panels are
+    /// its view's, drawn by no pass here, so they are not in it.
     Editor,
 }
 
@@ -378,7 +380,8 @@ pub enum PassBody {
     Gizmo,
     /// The inspector's material on a sphere, into targets of its own.
     MaterialPreview,
-    /// That sphere supersampled down and tonemapped, for the overlay to sample.
+    /// That sphere supersampled down and tonemapped, for a reader after the
+    /// frame.
     MaterialPreviewResolve,
     /// The tonemap again, into the screenshot's own image: the scene with
     /// nothing drawn over it.
@@ -389,11 +392,6 @@ pub enum PassBody {
     ScreenshotWireframe,
     ScreenshotOutline,
     ScreenshotGizmo,
-    /// The editor's UI again, from the primitives the window's overlay draws
-    /// this frame: an inline pass, unlike its `Raw` twin, so the graph orders
-    /// it and derives its barriers.
-    ScreenshotOverlay,
-    Overlay,
     /// The acceleration structures of meshes uploaded since the last frame
     /// that built any, within the frame's budget, and their compaction.
     RayMeshes,
@@ -633,8 +631,8 @@ pub struct RayIds {
 }
 
 /// The inspector's material sphere: shaded into `hdr` against `depth`, then
-/// resolved into `output`, which the preview module owns and the overlay
-/// samples after the frame.
+/// resolved into `output`, which the preview module owns and which is read
+/// back after the frame.
 #[derive(Clone, Copy, Debug)]
 pub struct MaterialPreviewIds {
     pub hdr: ResourceId,
@@ -2636,8 +2634,8 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
     });
 
     // Its own node, after the tonemap: see `vulkan::gizmo` for why not lines in
-    // the forward pass. Ordered before the overlay by registration, the two
-    // being writers of the same image.
+    // the forward pass. Last of the swapchain's writers by registration, so the
+    // handles are on top of every other mark.
     if config.overlay && config.gizmo {
         let id = builder
             .pass("gizmo", PassKind::Inline)
@@ -2648,9 +2646,9 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
 
     // Apart from everything above: its own targets at its own size, sharing no
     // resource with the scene, so the scene's plan is the same with it or
-    // without it. The output is imported because the overlay samples it after
-    // the frame, and on later frames that leave it alone — so it leaves
-    // sampled, and is entered `Undefined` because the resolve covers it.
+    // without it. The output is imported because it is read back after the
+    // frame, and on later frames that leave it alone — so it leaves sampled,
+    // and is entered `Undefined` because the resolve covers it.
     let material_preview = config.material_preview.then(|| {
         use super::material_preview::{OUTPUT_FORMAT, SIZE, SUPERSAMPLE};
         let shaded = Extent::Fixed([SIZE * SUPERSAMPLE; 2]);
@@ -2735,29 +2733,8 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
         if editor && config.overlay && config.gizmo {
             over("screenshot_gizmo", PassBody::ScreenshotGizmo, None);
         }
-        // The window's overlay samples the material preview after the frame;
-        // this copy of it samples it inside, after the preview's resolve.
-        if editor && config.overlay && config.presents {
-            over(
-                "screenshot_overlay",
-                PassBody::ScreenshotOverlay,
-                material_preview
-                    .as_ref()
-                    .map(|preview| (preview.output, Access::Sampled)),
-            );
-        }
         image
     });
-
-    // Only into a window: offscreen there is no egui to draw and the executor
-    // skips the node, but its barriers would still name `PresentSrc`.
-    if config.overlay && config.presents {
-        let id = builder
-            .pass("overlay", PassKind::Raw)
-            .access(swapchain_color, Access::ColorAttachment)
-            .build();
-        record(id, PassBody::Overlay, &mut bodies);
-    }
 
     Ok(Frame {
         graph: compile(builder)?,

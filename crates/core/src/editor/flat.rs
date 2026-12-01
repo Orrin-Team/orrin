@@ -2,8 +2,8 @@
 //! points, as `glam::Vec2`, a rectangle of them, and a colour.
 //!
 //! The gizmo, picking and the rect tool are drawn by the engine's gizmo pass
-//! and hosted by both the egui and the GPUI editor, so they cannot speak either
-//! toolkit's types. Each host converts at its own boundary.
+//! and hosted by the editor's view, so they speak no toolkit's types. The view
+//! converts at its own boundary.
 
 use glam::Vec2;
 
@@ -70,3 +70,11 @@ impl Colour {
         Self([channel(0), channel(1), channel(2), channel(3)])
     }
 }
+
+/// X, Y and Z, wherever an axis is drawn: the gizmo's handles, and a view's
+/// vector fields beside them, so the two cannot drift.
+pub const AXIS: [Colour; 3] = [
+    Colour::from_rgb(0xE5, 0x53, 0x4B),
+    Colour::from_rgb(0x5F, 0xB5, 0x5A),
+    Colour::from_rgb(0x4C, 0x86, 0xF0),
+];

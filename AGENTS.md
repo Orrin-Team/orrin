@@ -12,15 +12,17 @@ day-to-day: layout, commands, and the standards a change is held to.
 ## 1. What Orrin is
 
 A Rust game engine: Vulkan renderer (vulkano 0.35), a small hand-written ECS,
-an egui editor, and C# game code hosted in-process through CoreCLR.
+a GPUI editor (macOS for now), and C# game code hosted in-process through
+CoreCLR.
 
 Rust edition 2024, resolver 3. Cargo workspace, `members = ["crates/*"]`.
 
 | Crate | What it owns |
 | --- | --- |
-| `crates/core` (`orrin-core`) | The engine and editor binary: renderer, render graph, scene, systems, editor panels, scripting FFI |
+| `crates/core` (`orrin-core`) | The engine and its player binary: renderer, render graph, scene, systems, the editor's toolkit-free model, scripting FFI |
+| `crates/orrin-editor` | The editor, in GPUI, over `orrin-core`'s runtime and `editor::session`. macOS only until its viewport can be embedded elsewhere; Linux and Windows have no editor meanwhile |
 | `crates/orrin-ecs` | Entities, sparse-set storage, queries. `#![forbid(unsafe_code)]`. No renderer/math/window deps — mechanism only |
-| `crates/orrin-registry` | Per-component reflection: read, write, remove, diff, apply, inspect, default, keyed by a stable string id. Scene save/load, the inspector, and later undo and sync are all written once against it. A C# Behaviour registers here too, through a property bag (`wire`) rather than a Rust type |
+| `crates/orrin-registry` | Per-component reflection: read, write, remove, diff, apply, default, keyed by a stable string id. Scene save/load, the inspector, and later undo and sync are all written once against it. A C# Behaviour registers here too, through a property bag (`wire`) rather than a Rust type |
 | `crates/orrin-macros` | `#[derive(Reflect)]` for the registry |
 | `crates/orrin-script` | Boots CoreCLR via netcorehost; the C ABI over the engine |
 | `crates/orrin-build` | `dotnet build` for a project's C# |
@@ -36,8 +38,8 @@ Inside `crates/core/src`:
 - `runtime.rs` — the engine with no window: the world, the script host, the
   watchers, and the frame as six ordered stages a host calls. Its module docs
   say what belongs to a host and what to the frame
-- `app.rs` — winit's host over the runtime: the window, the egui editor, the
-  fly camera and the cursor
+- `app.rs` — winit's player over the runtime: an exported game, or a project
+  played straight from its sources; the window and the cursor. No editor
 - `systems.rs` — world sweep producing `FrameGeometry` (culling, cascades, lights)
 - `physics/` — rigid bodies on Jolt: colliders and `RigidBody` in, poses and
   enter/exit events out, forces and raycasts for scripts. Read its module docs
@@ -57,7 +59,9 @@ Inside `crates/core/src`:
   module docs before changing what a surface function may see or do
 - `gfx/headless.rs` — `HeadlessBackend`, the CPU-only path CI tests through
 - `scene/` — components, resources, model import, persistence, entity builders
-- `editor/` — egui panels, dock, theme
+- `editor/` — the editor with no UI toolkit: the session, selection, undo and
+  the play fork, settings and prefs, the gizmo and picking, and the remote.
+  `crates/orrin-editor` draws it
 - `profile.rs` / `stats.rs` — frame profiler (CPU phases + GPU passes) and HUD
 - `logging.rs` — the one log stream: `tracing` events from the engine and
   `Debug.Log*` from scripts, out to stderr, the editor console and an export's
@@ -74,8 +78,10 @@ Inside `crates/core/src`:
 cargo build --workspace
 cargo test  --workspace
 
-# The engine on its built-in demo (build the C# once first)
+# The editor on its built-in demo (build the C# once first). macOS only.
 dotnet build scripting/Orrin && dotnet build scripting/DemoGame
+cargo run -p orrin-editor
+# The player: the same project or demo, playing from the first frame, no editor
 cargo run -p orrin-core
 
 # The no-.NET build shape. CI checks it; so should you if you touch a
@@ -153,8 +159,7 @@ against it makes the change expensive.
 
 **GPU-side rules.** Passes declare their resource access and let the graph
 derive barriers — never hand-write a barrier in a pass. New passes are graph
-nodes; `PassKind::Raw` is an escape hatch with exactly one legitimate user
-(egui). Keep vendor-specific work (`gfx/vulkan/vendor.rs`) behind a measured
+nodes, and there is no escape hatch out of the graph. Keep vendor-specific work (`gfx/vulkan/vendor.rs`) behind a measured
 justification.
 
 **Unsafe.** `orrin-ecs` forbids it. Elsewhere it is confined to the FFI surface

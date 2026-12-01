@@ -132,13 +132,12 @@ pub struct IconTints {
 
 impl Default for IconTints {
     fn default() -> Self {
-        let rgb = |colour: egui::Color32| [colour.r(), colour.g(), colour.b()];
         Self {
-            light: rgb(super::theme::KIND_LIGHT),
-            sound: rgb(super::theme::KIND_AUDIO),
-            listener: rgb(super::theme::KIND_LISTENER),
-            camera: rgb(super::theme::KIND_CAMERA),
-            empty: rgb(super::theme::KIND_EMPTY),
+            light: [0xE2, 0xB6, 0x55],
+            sound: [0xF0, 0x9A, 0x5E],
+            listener: [0xD8, 0x8C, 0xEC],
+            camera: [0x6C, 0xC4, 0xB8],
+            empty: [220, 222, 228],
         }
     }
 }
@@ -186,18 +185,14 @@ impl LevelFilter {
     }
 }
 
-/// Where a tool should go. Requested by a tool's own controls, which are drawn
-/// inside the dock and so cannot rearrange it while it is drawing them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DockRequest {
-    /// Bring it forward, reopening it if it was closed.
-    Show(super::dock::Tab),
-    /// Into a window of its own.
-    Float(super::dock::Tab),
-    /// Back where the default layout keeps it.
-    Dock(super::dock::Tab),
-    /// Forward wherever it is, or, closed, into a window of its designed size.
-    Open(super::dock::Tab),
+/// The console's two view choices, kept with the project's editor preferences.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct ConsoleOptions {
+    /// Draw a run of the same message as one row with a count.
+    pub collapse: bool,
+    /// Empty the log when Play starts, so what it shows is that run's.
+    pub clear_on_play: bool,
 }
 
 /// Which hierarchy rows the user closed, under each scene's file, by entity
@@ -292,8 +287,8 @@ pub struct EditorState {
     pub console_query: String,
     /// Where the console's script attributions lead.
     pub script_files: super::source::ScriptFiles,
-    /// The console's selection, toggles and unseen count.
-    pub console: super::panels::console::ConsoleView,
+    /// The console's toggles.
+    pub console: ConsoleOptions,
     /// The inspector's property filter. Kept across selections, the way a
     /// search in a property panel usually is: looking for one field on several
     /// entities is the case it exists for.
@@ -310,8 +305,6 @@ pub struct EditorState {
     /// The hierarchy rows closed, kept across sessions.
     closed_rows: ClosedRows,
     pub assets_view: AssetView,
-    /// The Shader tab's open shader and its unsaved text.
-    pub shader: super::panels::shader::ShaderEditor,
     /// The asset the browser marks, and the Import tab shows: the last one
     /// clicked there, or the prefab "Show in Assets" pointed at.
     pub revealed_asset: Option<AssetId>,
@@ -333,7 +326,8 @@ pub struct EditorState {
     /// Every collider's outline, rather than only the selection's.
     pub show_colliders: bool,
     /// How the user likes the editor, in every project. Edited here by any
-    /// panel; `Editor::run` applies and keeps a change. See `editor::settings`.
+    /// panel; `SettingsStore::settle_model` applies and keeps a change. See
+    /// `editor::settings`.
     pub settings: super::settings::Settings,
     /// What the environment overrides of `settings` for this run.
     pub environment: super::settings::Environment,
@@ -345,10 +339,6 @@ pub struct EditorState {
     pub started_with: super::settings::Startup,
     /// What this run draws through.
     pub backend: crate::gfx::BackendChoice,
-    /// The Settings tab's page, search and unsaved fields.
-    pub settings_panel: super::panels::settings::SettingsPanel,
-    /// The command palette: whether it is open, and what is typed in it.
-    pub palette: super::panels::palette::Palette,
     /// Why the live link is not listening, as `SettingsStore` last heard it.
     pub link_error: Option<String>,
     /// The remote as Settings ▸ Agents shows it: `None` while it is off, and
@@ -425,9 +415,9 @@ pub struct EditorState {
     /// open gesture stays open. Set by the panels once a frame's widgets
     /// have run.
     holding: bool,
-    /// Whether a field held the keyboard when the last frame ended. egui lets
-    /// go of it on Escape before the editor runs, so on that frame this is the
-    /// only record that the key was a field's.
+    /// Whether a field held the keyboard when the last frame ended. A toolkit
+    /// that lets go of it on Escape before the editor runs leaves this the
+    /// only record, on that frame, that the key was a field's.
     typing: bool,
     undo_request: bool,
     redo_request: bool,
@@ -448,9 +438,6 @@ pub struct EditorState {
     /// Write a new scene file under this name and open it. Serviced by
     /// `apply` with the other scene requests, for the reason they are.
     new_scene_request: Option<String>,
-    /// A change to where a tool sits: the dock's, drained before the next
-    /// frame lays it out.
-    dock_request: Option<DockRequest>,
     /// A scene asked to be opened over unsaved work, the open one when it is
     /// to be read again, waiting for the user to say what happens to that work.
     pending_open: Option<String>,
@@ -492,9 +479,9 @@ pub struct EditorState {
     /// A whole-instance action, on the instance this entity is part of.
     prefab_request: Option<(PrefabAction, Entity)>,
     /// Not serviced by `apply`: bringing the asset browser forward is the
-    /// dock's, which the editor drains after the UI pass.
+    /// view's, which drains it after its UI pass.
     reveal_request: bool,
-    /// Bring the Import tab forward: the dock's, like `reveal_request`.
+    /// Bring the Import tab forward: the view's, like `reveal_request`.
     import_request: bool,
     /// Serviced by `apply`, because a rescan replaces the index the asset
     /// browser is drawing from.
@@ -603,7 +590,6 @@ impl Default for EditorState {
             naming_scene: false,
             closed_rows: ClosedRows::default(),
             assets_view: AssetView::default(),
-            shader: Default::default(),
             revealed_asset: None,
             assets_hovered: false,
             pick_files: false,
@@ -619,8 +605,6 @@ impl Default for EditorState {
             settings_file: None,
             started_with: Default::default(),
             backend: crate::gfx::BackendChoice::DEFAULT,
-            settings_panel: Default::default(),
-            palette: Default::default(),
             link_error: None,
             remote: None,
             remote_peers: Vec::new(),
@@ -659,7 +643,6 @@ impl Default for EditorState {
             spawn_request: None,
             render_settings_request: false,
             new_scene_request: None,
-            dock_request: None,
             pending_open: None,
             open_after_save: None,
             pending_delete: Vec::new(),
@@ -787,14 +770,6 @@ impl EditorState {
         self.new_scene_request = Some(name.into());
     }
 
-    pub fn request_dock(&mut self, request: DockRequest) {
-        self.dock_request = Some(request);
-    }
-
-    pub fn take_dock_request(&mut self) -> Option<DockRequest> {
-        self.dock_request.take()
-    }
-
     /// Open `path`, or, over unsaved work, ask first: see
     /// [`pending_open`](Self::pending_open).
     pub fn request_open_scene_checked(&mut self, path: impl Into<String>) {
@@ -901,19 +876,6 @@ impl EditorState {
         self.reveal_request = true;
     }
 
-    /// Open shader `id` in the Shader tab, and bring the tab forward.
-    pub fn open_shader(&mut self, id: AssetId) {
-        self.shader.request(id);
-        self.request_dock(DockRequest::Show(super::dock::Tab::Shader));
-    }
-
-    /// Open the Settings tab on `page`, or on the Orrin page last viewed this
-    /// session for `None`, with its search field focused.
-    pub fn open_settings(&mut self, page: Option<super::panels::settings::Page>) {
-        self.settings_panel.show(page);
-        self.request_dock(DockRequest::Open(super::dock::Tab::Settings));
-    }
-
     pub fn take_reveal_request(&mut self) -> bool {
         std::mem::take(&mut self.reveal_request)
     }
@@ -1007,11 +969,9 @@ impl EditorState {
             .is_some_and(|copied| !copied.is_empty())
     }
 
-    /// Edit the primary selection's name in the hierarchy, bringing the
-    /// hierarchy forward to do it.
+    /// Edit the primary selection's name in the hierarchy.
     pub fn request_rename(&mut self) {
         self.rename_request = true;
-        self.request_dock(DockRequest::Show(super::dock::Tab::Hierarchy));
     }
 
     pub fn take_rename_request(&mut self) -> bool {
@@ -1837,11 +1797,10 @@ impl EditorState {
         match request {
             Transport::PlayStop if self.playing() => self.stop(world, registry),
             Transport::PlayStop => {
-                if self.console.options.clear_on_play
+                if self.console.clear_on_play
                     && let Some(mut log) = world.get_resource_mut::<LogBuffer>()
                 {
                     log.clear();
-                    self.console.forget(Some(&log));
                 }
                 // The gesture is the scene's, so it is closed into the scene's
                 // history rather than carried into the fork's.
@@ -1855,7 +1814,7 @@ impl EditorState {
                     history: std::mem::take(&mut self.history),
                     selection,
                 });
-                // The scene is the game's while it runs: see `panels::viewport`.
+                // The scene is the game's while it runs: see `editor::viewport`.
                 self.release_scene();
                 world.resource_mut::<Play>().set(PlayState::Playing);
                 self.load_persistent(world, registry);
@@ -2371,4 +2330,581 @@ fn default_material(world: &World) -> Option<MaterialHandle> {
     assets
         .material("clay")
         .or_else(|| assets.materials().next().map(|(_, h)| h))
+}
+
+/// What the editor does to the scene, driven through the requests a view
+/// raises and the `apply` it runs after its UI pass, with no view at all.
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::time::Instant;
+
+    use orrin_ecs::{Entity, World};
+    use orrin_registry::Registry;
+
+    use super::{EditorState, OpenChoice, SceneRequest};
+    use crate::editor::autosave::{Autosave, INTERVAL};
+    use crate::scene::{LocalTransform, LogBuffer, LogLevel, Name, Play, PlayState};
+
+    struct Editor {
+        world: World,
+        registry: Registry,
+        state: EditorState,
+    }
+
+    impl Editor {
+        fn new() -> Self {
+            let mut world = World::default();
+            crate::runtime::Runtime::install_default_resources(&mut world);
+            let mut registry = Registry::new();
+            crate::scene::register_components(&mut registry);
+            Self {
+                world,
+                registry,
+                state: EditorState::default(),
+            }
+        }
+
+        /// A scene entity as the editor expects one: named, with a transform.
+        fn spawn(&mut self, name: &str) -> Entity {
+            let entity = self.world.spawn();
+            self.world.insert(entity, Name(name.to_owned()));
+            self.world.insert(entity, LocalTransform::default());
+            entity
+        }
+
+        fn apply(&mut self) {
+            self.state.apply(&mut self.world, &self.registry);
+        }
+
+        fn named(&self, name: &str) -> Option<Entity> {
+            self.world
+                .entities()
+                .find(|&entity| self.world.get::<Name>(entity).is_some_and(|n| n.0 == name))
+        }
+
+        /// Spawn `name`, then delete it as the Delete key does: one undo step.
+        fn delete(&mut self, name: &str) {
+            let entity = self.spawn(name);
+            self.state.selection.set(entity);
+            self.state.request_despawn_selection();
+            self.apply();
+            assert!(self.named(name).is_none());
+        }
+
+        fn play_state(&self) -> PlayState {
+            self.world.resource::<Play>().state()
+        }
+
+        fn toggle_play(&mut self) {
+            self.state.request_play();
+            self.apply();
+        }
+
+        fn save(&mut self) -> String {
+            crate::scene::save(&mut self.world, &self.registry)
+        }
+
+        fn logged(&self) -> Vec<String> {
+            self.world
+                .resource::<LogBuffer>()
+                .iter()
+                .map(|entry| entry.message.clone())
+                .collect()
+        }
+
+        fn with_database(&mut self, dir: &crate::asset_db::tests::Dir) {
+            let (db, _) =
+                crate::asset_db::AssetDatabase::open(dir.path(), dir.path().join(".cache"));
+            self.world.insert_resource(db);
+        }
+
+        fn autosave_at(&mut self, at: Instant) {
+            self.state.autosave(&mut self.world, &self.registry, at);
+            self.state.autosave.wait();
+        }
+    }
+
+    /// A scene file under `dir` holding one entity called `entity`.
+    fn scene_file(dir: &crate::asset_db::tests::Dir, rel: &str, entity: &str) -> PathBuf {
+        let mut source = World::new();
+        let one = source.spawn();
+        source.insert(one, Name::new(entity));
+        let text = crate::scene::save(&mut source, &Editor::new().registry);
+        dir.write(rel, text.as_bytes())
+    }
+
+    #[test]
+    fn undo_and_redo_step_through_a_delete() {
+        let mut editor = Editor::new();
+        editor.delete("Ground plane");
+        let mut step = |undo: bool| {
+            if undo {
+                editor.state.request_undo();
+            } else {
+                editor.state.request_redo();
+            }
+            editor.apply();
+            editor.named("Ground plane").is_some()
+        };
+        assert!(step(true), "undone");
+        assert!(!step(false), "redone");
+        assert!(step(true), "undone again");
+    }
+
+    #[test]
+    fn adding_and_removing_a_component_can_be_undone() {
+        let mut editor = Editor::new();
+        let entity = editor.spawn("Cube");
+        editor
+            .state
+            .request_add_component(entity, crate::scene::registry::TAG);
+        editor.apply();
+        editor
+            .state
+            .request_remove_component(entity, crate::scene::registry::TRANSFORM);
+        editor.apply();
+        assert!(editor.world.has::<crate::scene::Tag>(entity));
+        assert!(!editor.world.has::<LocalTransform>(entity));
+
+        editor.state.request_undo();
+        editor.apply();
+        assert!(editor.world.has::<LocalTransform>(entity));
+        editor.state.request_undo();
+        editor.apply();
+        assert!(!editor.world.has::<crate::scene::Tag>(entity));
+    }
+
+    fn all_named(world: &World, name: &str) -> Vec<Entity> {
+        world
+            .entities()
+            .filter(|&entity| world.get::<Name>(entity).is_some_and(|n| n.0 == name))
+            .collect()
+    }
+
+    fn parent_of(world: &World, entity: Entity) -> Option<Entity> {
+        world
+            .get::<crate::scene::Parent>(entity)
+            .map(|parent| parent.get())
+    }
+
+    fn children_named(world: &World, parent: Entity, name: &str) -> Vec<Entity> {
+        all_named(world, name)
+            .into_iter()
+            .filter(|&child| parent_of(world, child) == Some(parent))
+            .collect()
+    }
+
+    fn under(editor: &mut Editor, child: Entity, parent: Entity) {
+        crate::scene::reparent(&mut editor.world, child, Some(parent), false).unwrap();
+    }
+
+    /// A duplicate is the whole subtree again, beside the original, selected,
+    /// and all of it one step to undo.
+    #[test]
+    fn a_duplicate_is_the_subtree_beside_the_original_in_one_step() {
+        let mut editor = Editor::new();
+        let room = editor.spawn("Room");
+        let lamp = editor.spawn("Lamp");
+        let bulb = editor.spawn("Bulb");
+        under(&mut editor, lamp, room);
+        under(&mut editor, bulb, lamp);
+        // A copy names the parent it goes beside by id, as every entity a
+        // scene file loaded has one.
+        crate::scene::edit::ensure_id(&mut editor.world, room);
+        editor.state.selection.set(lamp);
+
+        editor.state.request_duplicate();
+        editor.apply();
+
+        let lamps = children_named(&editor.world, room, "Lamp");
+        assert_eq!(lamps.len(), 2, "a second lamp under the room");
+        let copy = *lamps.iter().find(|&&l| l != lamp).unwrap();
+        assert_eq!(children_named(&editor.world, copy, "Bulb").len(), 1);
+        assert_eq!(editor.state.selection.entities(), [copy]);
+
+        editor.state.request_undo();
+        editor.apply();
+        assert_eq!(all_named(&editor.world, "Lamp"), [lamp]);
+        assert_eq!(all_named(&editor.world, "Bulb"), [bulb]);
+        assert_eq!(editor.state.history.undo_label(), None, "one step");
+    }
+
+    /// Paste goes beside the primary selection, under its parent, and at the
+    /// top level when nothing is selected; each paste is one step.
+    #[test]
+    fn paste_lands_under_the_primary_selections_parent() {
+        let mut editor = Editor::new();
+        let room = editor.spawn("Room");
+        let chair = editor.spawn("Chair");
+        under(&mut editor, chair, room);
+        let porch = editor.spawn("Porch");
+        editor.state.selection.set(chair);
+        editor.state.request_copy();
+        editor.apply();
+        assert_eq!(
+            all_named(&editor.world, "Chair").len(),
+            1,
+            "a copy is no edit"
+        );
+
+        let paste = |editor: &mut Editor| {
+            editor.state.request_paste();
+            editor.apply();
+        };
+        editor.state.selection.set(porch);
+        paste(&mut editor);
+        let top: Vec<_> = all_named(&editor.world, "Chair")
+            .into_iter()
+            .filter(|&c| parent_of(&editor.world, c).is_none())
+            .collect();
+        assert_eq!(top.len(), 1, "beside the porch, at the top level");
+        assert_eq!(editor.state.selection.entities(), top.as_slice());
+
+        editor.state.selection.set(chair);
+        paste(&mut editor);
+        assert_eq!(children_named(&editor.world, room, "Chair").len(), 2);
+
+        editor.state.selection.clear();
+        paste(&mut editor);
+        assert_eq!(all_named(&editor.world, "Chair").len(), 4);
+
+        for _ in 0..3 {
+            editor.state.request_undo();
+            editor.apply();
+        }
+        assert_eq!(all_named(&editor.world, "Chair"), [chair]);
+        assert_eq!(editor.state.history.undo_label(), None);
+    }
+
+    /// The clipboard is the session's, not the scene's.
+    #[test]
+    fn the_clipboard_outlives_opening_another_scene() {
+        let dir = crate::asset_db::tests::Dir::new("state-clipboard");
+        let other = scene_file(&dir, "other.orrin", "Gate");
+        let mut editor = Editor::new();
+        let chair = editor.spawn("Chair");
+        editor.state.selection.set(chair);
+        editor.state.request_copy();
+        editor.apply();
+
+        editor.state.request_open_scene(other.to_string_lossy());
+        editor.apply();
+        assert!(editor.named("Gate").is_some());
+        assert!(editor.named("Chair").is_none());
+
+        editor.state.request_paste();
+        editor.apply();
+        assert_eq!(all_named(&editor.world, "Chair").len(), 1);
+    }
+
+    /// Play forks the scene and Stop throws the fork away: whatever the game
+    /// did to the world — moved, despawned, spawned — the scene after Stop is
+    /// the one a save before Play would have written.
+    #[test]
+    fn stop_puts_the_scene_back_as_it_was_before_play() {
+        let mut editor = Editor::new();
+        let crate_ = editor.spawn("Crate");
+        let lamp = editor.spawn("Lamp");
+        let before = editor.save();
+
+        editor.toggle_play();
+        assert_eq!(editor.play_state(), PlayState::Playing);
+        // What a script does: straight at the world, around the pipeline.
+        editor
+            .world
+            .get_mut::<LocalTransform>(crate_)
+            .unwrap()
+            .0
+            .translation
+            .x = 9.0;
+        editor.world.despawn(lamp);
+        editor.spawn("Bullet");
+
+        editor.toggle_play();
+        assert_eq!(editor.play_state(), PlayState::Editing);
+        assert_eq!(editor.save(), before);
+        assert!(editor.named("Bullet").is_none());
+    }
+
+    /// The history is the scene's, and the fork is not the scene: an edit made
+    /// while playing is gone with the fork, and undo after Stop undoes what it
+    /// undid before Play.
+    #[test]
+    fn edits_while_playing_leave_the_history_alone() {
+        let mut editor = Editor::new();
+        editor.spawn("Keep");
+        editor.delete("Old crate");
+        let label = editor.state.history.undo_label().map(str::to_owned);
+        assert!(label.is_some());
+
+        editor.toggle_play();
+        let keep = editor.named("Keep").unwrap();
+        editor.state.selection.set(keep);
+        editor.state.request_despawn_selection();
+        editor.apply();
+        assert!(editor.named("Keep").is_none());
+        editor.toggle_play();
+
+        assert!(editor.named("Keep").is_some());
+        assert_eq!(editor.state.history.undo_label().map(str::to_owned), label);
+        assert!(
+            editor.state.history.is_dirty(),
+            "the delete is still unsaved"
+        );
+    }
+
+    /// Play is the game starting, so the project's persistent scene loads
+    /// beside the scene being played, and goes with the fork on Stop.
+    #[test]
+    fn play_loads_the_persistent_scene_beside_the_scene() {
+        use crate::scene::{InScene, LoadedScenes};
+
+        let dir = crate::asset_db::tests::Dir::new("state-play-persistent");
+        let mut editor = Editor::new();
+        editor.spawn("Hub");
+        editor.state.persistent_scene = Some(scene_file(&dir, "persistent.orrin", "Music"));
+
+        editor.toggle_play();
+        let music = editor.named("Music").expect("the persistent scene loaded");
+        assert!(editor.world.get::<InScene>(music).is_some());
+        assert!(editor.named("Hub").is_some());
+        let persistent: Vec<String> = editor
+            .world
+            .resource::<LoadedScenes>()
+            .iter()
+            .filter(|scene| scene.persistent)
+            .map(|scene| scene.name.clone())
+            .collect();
+        assert_eq!(persistent, ["persistent"]);
+
+        editor.toggle_play();
+        assert!(editor.named("Music").is_none());
+        assert_eq!(editor.world.resource::<LoadedScenes>().iter().count(), 1);
+    }
+
+    /// Playing the persistent scene itself must not load a second copy of it
+    /// beside the first.
+    #[test]
+    fn playing_the_persistent_scene_loads_it_once() {
+        let dir = crate::asset_db::tests::Dir::new("state-play-persistent-itself");
+        let mut editor = Editor::new();
+        let path = scene_file(&dir, "persistent.orrin", "Music");
+        editor.state.request_open_scene(path.to_string_lossy());
+        editor.apply();
+        editor.state.persistent_scene = Some(path);
+
+        editor.toggle_play();
+        let copies = editor
+            .world
+            .entities()
+            .filter(|&e| editor.world.get::<Name>(e).is_some_and(|n| n.0 == "Music"))
+            .count();
+        assert_eq!(copies, 1);
+    }
+
+    /// Saving the fork would write the game's state over the scene. A save
+    /// while playing says why it did nothing instead.
+    #[test]
+    fn saving_while_playing_writes_nothing_and_says_so() {
+        let dir = crate::asset_db::tests::Dir::new("state-play-save");
+        let path = dir.path().join("level.orrin");
+        let mut editor = Editor::new();
+        editor.spawn("Crate");
+        editor.state.scene_path = path.to_string_lossy().into_owned();
+
+        editor.toggle_play();
+        editor.state.request_scene(SceneRequest::Save);
+        editor.apply();
+
+        assert!(!path.exists());
+        let warned = editor
+            .world
+            .resource::<LogBuffer>()
+            .iter()
+            .any(|entry| entry.level == LogLevel::Warning && entry.message.contains("Stop"));
+        assert!(warned, "{:?}", editor.logged());
+    }
+
+    /// Pause holds the fork where it is; Step lets one frame through and stays
+    /// paused.
+    #[test]
+    fn pause_and_step_hold_the_game() {
+        let mut editor = Editor::new();
+        editor.toggle_play();
+        editor.state.request_pause();
+        editor.apply();
+        assert_eq!(editor.play_state(), PlayState::Paused);
+
+        editor.state.request_step();
+        editor.apply();
+        let mut play = editor.world.resource_mut::<Play>();
+        assert!(play.advance());
+        assert!(!play.advance());
+        assert_eq!(play.state(), PlayState::Paused);
+    }
+
+    #[test]
+    fn clear_on_play_empties_the_log_before_the_game_starts() {
+        let had = |editor: &Editor| editor.logged().iter().any(|m| m == "from edit mode");
+        for clear in [false, true] {
+            let mut editor = Editor::new();
+            editor.state.console.clear_on_play = clear;
+            editor.world.resource_mut::<LogBuffer>().push(
+                LogLevel::Info,
+                "from edit mode".to_owned(),
+                0,
+            );
+            editor.toggle_play();
+            assert!(editor.state.playing());
+            assert_eq!(had(&editor), !clear, "clear on play {clear}");
+        }
+    }
+
+    /// Opening another scene over unsaved work waits for an answer, and the
+    /// save-first one saves the work before the switch.
+    #[test]
+    fn opening_a_scene_over_unsaved_changes_asks_first() {
+        let dir = crate::asset_db::tests::Dir::new("state-open-guard");
+        let castle = scene_file(&dir, "levels/castle.orrin", "Gate");
+        let mut editor = Editor::new();
+        editor.with_database(&dir);
+        editor.state.scene_path = dir.path().join("hub.orrin").to_string_lossy().into_owned();
+        editor.delete("Old crate");
+        editor.spawn("Keep");
+        assert!(editor.state.scene_dirty());
+
+        editor
+            .state
+            .request_open_scene_checked(castle.to_string_lossy());
+        editor.apply();
+        assert!(editor.named("Keep").is_some(), "nothing was opened yet");
+        assert!(editor.state.pending_open().is_some());
+
+        editor.state.resolve_open(OpenChoice::SaveFirst);
+        editor.apply();
+        assert!(editor.named("Gate").is_some(), "{:?}", editor.logged());
+        let saved = std::fs::read_to_string(dir.path().join("hub.orrin")).unwrap();
+        assert!(
+            saved.contains("Keep"),
+            "the work was saved before the switch"
+        );
+        assert!(!editor.state.scene_dirty());
+    }
+
+    /// Closing asks only over unsaved work, a second close is not an answer,
+    /// and saving first is what lets the session end.
+    #[test]
+    fn closing_over_unsaved_work_asks_and_a_second_close_does_not_answer() {
+        let dir = crate::asset_db::tests::Dir::new("state-close");
+        let hub = scene_file(&dir, "hub.orrin", "Gate");
+        let mut editor = Editor::new();
+        editor.state.request_open_scene(hub.to_string_lossy());
+        editor.apply();
+        assert!(editor.state.request_close(), "a saved scene closes at once");
+
+        editor.delete("Old crate");
+        editor.spawn("Keep");
+        assert!(!editor.state.request_close(), "unsaved work is asked about");
+        assert!(
+            !editor.state.request_close(),
+            "a second close is not an answer"
+        );
+        editor.apply();
+        assert!(!editor.state.take_quit_request());
+
+        editor.state.resolve_close(OpenChoice::SaveFirst);
+        editor.apply();
+        assert!(editor.state.take_quit_request(), "{:?}", editor.logged());
+        let saved = std::fs::read_to_string(&hub).unwrap();
+        assert!(saved.contains("Keep"), "the work was saved before quitting");
+    }
+
+    /// A new scene is a file at once, holding the settings a scene needs to
+    /// be drawn and a sun to see it by, and it is what the editor has open.
+    #[test]
+    fn a_new_scene_is_written_with_render_settings_and_opened() {
+        let dir = crate::asset_db::tests::Dir::new("state-new-scene");
+        let mut editor = Editor::new();
+        editor.with_database(&dir);
+        editor.spawn("Old crate");
+
+        editor.state.request_new_scene("Level 2");
+        editor.apply();
+
+        let file = dir.path().join("scenes").join("Level 2.orrin");
+        assert!(file.is_file(), "{:?}", editor.logged());
+        assert!(editor.named("Old crate").is_none());
+        let settings = editor.named("Render Settings").expect("settings entity");
+        assert!(
+            editor
+                .world
+                .get::<crate::scene::RenderSettings>(settings)
+                .is_some()
+        );
+        assert!(editor.named("Sun").is_some());
+        assert!(std::path::Path::new(&editor.state.scene_path).ends_with("scenes/Level 2.orrin"));
+        assert!(!editor.state.scene_dirty());
+    }
+
+    /// The copy is the scene file a save would have written, byte for byte, so
+    /// recovering it loses nothing a save would have kept.
+    #[test]
+    fn an_autosave_is_what_a_save_would_write() {
+        let dir = crate::asset_db::tests::Dir::new("state-autosave");
+        let start = Instant::now();
+        let mut editor = Editor::new();
+        editor.state.autosave = Autosave::new(dir.path().to_owned(), start);
+        editor.spawn("Keep");
+        editor.delete("Crate");
+
+        editor.autosave_at(start + INTERVAL);
+
+        let path = editor.state.autosave.path(&editor.state.scene_path);
+        let copy = std::fs::read_to_string(&path).expect("an autosave");
+        assert_eq!(copy, editor.save());
+    }
+
+    /// The fork is not the scene, and nothing in edit mode changes while it
+    /// runs, so play mode is never copied.
+    #[test]
+    fn nothing_is_autosaved_while_playing() {
+        let dir = crate::asset_db::tests::Dir::new("state-autosave-playing");
+        let start = Instant::now();
+        let mut editor = Editor::new();
+        editor.state.autosave = Autosave::new(dir.path().to_owned(), start);
+        editor.delete("Crate");
+        editor.toggle_play();
+
+        editor.autosave_at(start + INTERVAL);
+
+        assert!(
+            !editor
+                .state
+                .autosave
+                .path(&editor.state.scene_path)
+                .exists()
+        );
+    }
+
+    /// A recovered copy is unsaved work, not the scene file: it opens dirty,
+    /// for Save to put back where it belongs.
+    #[test]
+    fn recovering_an_autosave_opens_it_unsaved() {
+        let dir = crate::asset_db::tests::Dir::new("state-autosave-recover");
+        let start = Instant::now();
+        let mut editor = Editor::new();
+        editor.state.autosave = Autosave::new(dir.path().to_owned(), start);
+        editor.spawn("Keep");
+        editor.delete("Crate");
+        editor.autosave_at(start + INTERVAL);
+        editor.spawn("Later");
+
+        editor.state.request_scene(SceneRequest::Recover);
+        editor.apply();
+
+        assert!(editor.named("Keep").is_some());
+        assert!(editor.named("Later").is_none());
+        assert!(editor.state.history.is_dirty());
+    }
 }

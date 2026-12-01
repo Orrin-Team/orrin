@@ -394,7 +394,7 @@ impl Server {
             Ok(prepared) => prepared,
             Err(why) => return Ok(built_answer(Err(why), captured, "")),
         };
-        let engine = engine::find(project.root(), true)?;
+        let engine = engine::find(project.root(), true, engine::Program::Engine)?;
         let output = test::command(
             &project,
             bindings.as_deref(),
@@ -470,7 +470,7 @@ impl Server {
                 return Ok(answer);
             }
         };
-        let engine = engine::find(project.root(), true)?;
+        let engine = engine::find(project.root(), true, engine::Program::Editor)?;
         let editor_dir = project.editor_dir();
         std::fs::create_dir_all(&editor_dir)
             .map_err(|err| format!("could not create {}: {err}", editor_dir.display()))?;
@@ -873,10 +873,10 @@ fn tools() -> Vec<Value> {
         tool(
             "screenshot",
             "A PNG no larger than max_size on its longest side: by default the game as a \
-             player sees it, its UI included; or the scene alone; or the editor's window as \
-             the developer sees it, panels and marks included.",
+             player sees it, its UI included; or the scene alone; or the editor's viewport as \
+             the developer sees it, with its marks: the wireframe, the outline and the handles.",
             json!({
-                "view": {"type": "string", "enum": ["game", "scene", "editor"], "description": "game: the scene and the game's UI (default); scene: the scene alone; editor: the window, panels and all"},
+                "view": {"type": "string", "enum": ["game", "scene", "editor"], "description": "game: the scene and the game's UI (default); scene: the scene alone; editor: the viewport with the editor's marks, no panels"},
                 "max_size": {"type": "integer", "minimum": 16, "maximum": 4096, "description": "Longest side in pixels (default 1024)"},
             }),
             Hint::Reads,

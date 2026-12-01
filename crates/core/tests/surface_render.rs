@@ -817,7 +817,7 @@ fn the_preview_shows_the_function(make: fn([u32; 2]) -> VulkanRenderer, backend:
         ..Material::default()
     });
     let preview = |renderer: &mut VulkanRenderer| {
-        let mut overlay = orrin_core::gfx::vulkan::OverlayFrame {
+        let overlay = orrin_core::gfx::vulkan::OverlayFrame {
             material_previews: [
                 Some(Subject {
                     material: clay,
@@ -854,7 +854,7 @@ fn the_preview_shows_the_function(make: fn([u32; 2]) -> VulkanRenderer, backend:
             0,
             None,
             None,
-            Some(&mut overlay),
+            Some(&overlay),
         );
         renderer.read_material_preview(Viewer::Inspector).unwrap()
     };

@@ -141,19 +141,6 @@ pub enum Blend {
     /// Premultiplied `over`: the fragment already composited its background, so
     /// what accumulates is radiance that replaced what was behind it.
     Premultiplied,
-    /// Premultiplied colour over a target whose alpha is coverage accumulated
-    /// front to back: what egui's meshes are drawn with.
-    PremultipliedCoverage,
-}
-
-/// How a texture's channels are read by a shader, for a format whose layout is
-/// not the one the shader wants.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum TextureSwizzle {
-    Identity,
-    /// Two channels read as premultiplied white: red into all of colour, green
-    /// into alpha. egui's glyph coverage at half the size of four channels.
-    CoverageToWhite,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -366,9 +353,6 @@ pub struct RenderTargets {
 /// commits to a path that needs it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Feature {
-    /// A two-channel texture read as premultiplied white and alpha, which is
-    /// what `TextureSwizzle::CoverageToWhite` needs.
-    CoverageTexture,
     /// Sampling block-compressed (BC5, BC7) textures.
     BlockCompression,
     /// Tracing rays against the scene from a shader: acceleration structures

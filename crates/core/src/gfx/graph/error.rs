@@ -33,12 +33,6 @@ pub enum GraphError {
     Cycle {
         passes: Vec<&'static str>,
     },
-    /// An inline pass was scheduled after a [`PassKind::Raw`](super::PassKind)
-    /// one. See the variant's message for why v1 cannot run that.
-    RawPassNotLast {
-        raw: &'static str,
-        followed_by: &'static str,
-    },
     /// A [`PassKind::Compute`](super::PassKind) pass declared an attachment.
     /// Attachments only exist inside a render pass, and a dispatch cannot be.
     AttachmentInComputePass {
@@ -101,14 +95,6 @@ impl fmt::Display for GraphError {
                 "render graph: passes {passes:?} form a dependency cycle — one of \
                  them reads what a later one writes. Break the cycle by \
                  splitting the shared resource into a written one and a read one."
-            ),
-            GraphError::RawPassNotLast { raw, followed_by } => write!(
-                f,
-                "render graph: raw pass `{raw}` is scheduled before `{followed_by}`, \
-                 but v1 submits the frame as one command buffer and runs raw \
-                 passes on the future after it. Give `{followed_by}` a dependency \
-                 that places it before `{raw}`, or fold its work into an inline \
-                 pass."
             ),
             GraphError::AttachmentInComputePass {
                 pass,

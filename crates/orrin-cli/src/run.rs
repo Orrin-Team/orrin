@@ -4,7 +4,7 @@ use std::process::Command;
 use orrin_project::Project;
 
 use crate::build::Log;
-use crate::engine::{self, BINDINGS_ENV, Engine};
+use crate::engine::{self, BINDINGS_ENV, Engine, Program};
 use crate::{Fallible, ProjectArgs, build, display_path};
 
 /// The project and its bindings, built first unless `no_build`: what `run`,
@@ -26,7 +26,7 @@ pub fn prepare(
 
 pub fn run(args: &ProjectArgs, no_build: bool, dev: bool, engine_args: &[String]) -> Fallible {
     let (project, bindings) = prepare(args, no_build, &mut Log::Terminal)?;
-    let engine = engine::find(project.root(), !dev)?;
+    let engine = engine::find(project.root(), !dev, Program::Editor)?;
     let mut command = command(&project, bindings.as_deref(), &engine, engine_args);
 
     println!("orrin: running `{}` with {}", project.name(), engine.origin);

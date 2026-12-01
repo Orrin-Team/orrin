@@ -1,12 +1,13 @@
 //! The editor with no UI toolkit: what is selected, the undo history and the
 //! play fork (`EditorState`), the user's settings and prefs, the remote, and
-//! every request a control can raise. Two views draw it — the egui overlay in
-//! this module's parent and the GPUI editor — so both edit the scene through
-//! one model and cannot drift on what Play, Undo or a remote request does.
+//! every request a control can raise. The GPUI editor (`crates/orrin-editor`)
+//! draws it, and the rules of what Play, Undo or a remote request does live
+//! here rather than in that view, so a second view would edit the scene
+//! through the same model.
 //!
-//! What a view owns is what is drawn: its toolkit's context, its layout and
-//! dock, its fonts and icons and its previews' textures. A request whose answer
-//! is a place on screen — reveal an asset, show the import panel — is left on
+//! What a view owns is what is drawn: its toolkit's context, its layout, its
+//! fonts and icons and its previews' textures. A request whose answer is a
+//! place on screen — reveal an asset, show the import panel — is left on
 //! `state` for the view to take; everything else is served here.
 //!
 //! A view calls [`update`](EditorSession::update) after its UI pass has written
@@ -34,16 +35,15 @@ pub struct EditorSession {
     /// The project's editor directory, where the remote's file goes, and the
     /// name it greets a client with. `None` with no project open.
     remote_home: Option<(std::path::PathBuf, String)>,
-    /// Whether `app.rs` has offered this editor a remote at all, which it
-    /// does only for the windowed editor and never for an exported game.
+    /// Whether the view has offered this editor a remote at all, which a test
+    /// or a harness driving a session never does.
     remote_offered: bool,
     /// Whether the remote should be listening, as last decided.
     remote_wanted: bool,
 }
 
 /// The last chance to keep what a session changed: a drag in the final two
-/// seconds would otherwise be thrown away on exit. A view keeps its layout in
-/// its own `Drop`, which runs before this one.
+/// seconds would otherwise be thrown away on exit.
 impl Drop for EditorSession {
     fn drop(&mut self) {
         self.settings.flush();
@@ -105,7 +105,7 @@ impl EditorSession {
             state.assets_view = view;
         }
         if let Some(options) = prefs.console {
-            state.console.options = options;
+            state.console = options;
         }
         state.seed_closed_rows(&prefs.collapsed);
 
@@ -308,8 +308,8 @@ impl EditorSession {
             prefs.assets = Some(view);
             prefs_file.save(prefs);
         }
-        if prefs.console.unwrap_or_default() != state.console.options {
-            prefs.console = Some(state.console.options);
+        if prefs.console.unwrap_or_default() != state.console {
+            prefs.console = Some(state.console);
             prefs_file.save(prefs);
         }
         // Kept once a typed size has stopped being dragged.
@@ -333,8 +333,8 @@ impl EditorSession {
 
     /// Outline colliders into this frame's debug lines: the selection's
     /// always, as Unity does, and every one while the viewport toggle is on.
-    /// Every frame rather than with the UI, whose rebuilds are spaced out —
-    /// see `cadence` — because a debug line lasts one frame.
+    /// Every frame rather than when the UI redraws, which it does only when
+    /// something changed, because a debug line lasts one frame.
     pub fn outline_colliders(&mut self, world: &World) {
         const SOLID: [f32; 4] = [0.45, 0.95, 0.55, 1.0];
         const TRIGGER: [f32; 4] = [0.95, 0.75, 0.3, 1.0];

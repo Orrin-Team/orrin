@@ -1,5 +1,5 @@
 //! What sort of thing an entity is, for the one icon the hierarchy row and the
-//! inspector header show for it.
+//! inspector header show for it. Which icon, and in what colour, is the view's.
 //!
 //! Decided from the components present, in a fixed order of precedence: a
 //! light is a light even if it also has a mesh (a lamp model with its bulb on
@@ -8,13 +8,11 @@
 //! A UI element takes the icon of its most telling component, the one that
 //! component's inspector section wears.
 
-use egui::Color32;
 use orrin_ecs::{Entity, World};
 
-use super::{catalog, icons, theme};
+use super::flat::Colour;
 #[cfg(feature = "scripting")]
 use crate::scene::Scripts;
-use crate::scene::registry as ids;
 use crate::scene::{CameraComponent, Folder, Light, MeshHandle};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,42 +88,6 @@ impl Kind {
         }
     }
 
-    pub fn icon(self) -> icons::Icon {
-        match self {
-            Self::Folder => icons::folder(),
-            Self::Group => icons::circle(),
-            Self::Mesh => icons::box_(),
-            Self::Light => icons::lightbulb(),
-            Self::Sun => icons::sun(),
-            Self::Camera => icons::camera(),
-            Self::Script => icons::file_code(),
-            Self::Canvas => catalog::icon(&ids::CANVAS),
-            Self::UiElement => catalog::icon(&ids::RECT_TRANSFORM),
-            Self::Image => catalog::icon(&ids::IMAGE),
-            Self::Text => catalog::icon(&ids::TEXT),
-            Self::Button => catalog::icon(&ids::BUTTON),
-            Self::ScrollFrame => catalog::icon(&ids::SCROLL_FRAME),
-        }
-    }
-
-    /// The tint the icon wears. A group is the weak text colour, which only
-    /// the `Ui` knows, so it is passed in.
-    pub fn tint(self, weak: Color32) -> Color32 {
-        match self {
-            Self::Folder | Self::Group => weak,
-            Self::Mesh => theme::KIND_MESH,
-            Self::Light | Self::Sun => theme::KIND_LIGHT,
-            Self::Camera => theme::KIND_CAMERA,
-            Self::Script => theme::KIND_SCRIPT,
-            Self::Canvas
-            | Self::UiElement
-            | Self::Image
-            | Self::Text
-            | Self::Button
-            | Self::ScrollFrame => theme::KIND_UI,
-        }
-    }
-
     pub fn label(self) -> &'static str {
         match self {
             Self::Folder => "Folder",
@@ -146,13 +108,13 @@ impl Kind {
 }
 
 /// The colour `entity`'s folder icon is drawn in, if it is a tinted folder.
-pub fn folder_tint(world: &World, entity: Entity) -> Option<Color32> {
+pub fn folder_tint(world: &World, entity: Entity) -> Option<Colour> {
     let tint = world.get::<Folder>(entity)?.tint?;
     let [r, g, b] = srgb_bytes(tint);
-    Some(Color32::from_rgb(r, g, b))
+    Some(Colour::from_rgb(r, g, b))
 }
 
-/// A folder tint as the bytes egui's sRGB colour picker edits.
+/// A folder tint as the bytes an sRGB colour picker edits.
 pub fn srgb_bytes(tint: glam::Vec3) -> [u8; 3] {
     tint.to_array()
         .map(|channel| (channel.clamp(0.0, 1.0) * 255.0).round() as u8)

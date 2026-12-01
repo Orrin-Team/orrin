@@ -131,7 +131,7 @@ pub struct FieldInfo {
 /// rather than `(vtable.read)(vtable, world, entity)` — which is the only place
 /// that threading is spelled out.
 ///
-/// The v1 set is closed — presence, read, write, remove, diff, apply, inspect,
+/// The v1 set is closed — presence, read, write, remove, diff, apply,
 /// default. No method invocation and no open-ended metadata queries; additions
 /// need a consumer that demonstrably needs them.
 pub struct ComponentVtable {
@@ -171,18 +171,6 @@ pub struct ComponentVtable {
     /// Replay changes onto the live component, leaving it untouched if any of
     /// them does not fit.
     pub apply: fn(&Self, &mut World, Entity, &[FieldChange]) -> Result<(), ApplyError>,
-    /// Draw the component's widgets, reporting whether the user moved any.
-    ///
-    /// Takes a detached [`Value`] rather than the world, so the caller diffs the
-    /// result and routes the change through [`apply`](Self::apply) like every
-    /// other edit — an inspector that wrote straight into storage would be the
-    /// one mutation in the engine that undo and sync never saw.
-    ///
-    /// Defaults to [`inspect::value`](crate::inspect::value) and is replaced per
-    /// type by [`Registry::set_inspector`]. Alone among these it needs nothing
-    /// from the entry, so it takes no `&self`.
-    #[cfg(feature = "egui")]
-    pub inspect: crate::inspect::InspectFn,
     pub default: fn(&Self) -> Value,
 }
 
@@ -309,8 +297,6 @@ impl Registry {
                 let _ = world.insert(entity, component);
                 Ok(())
             },
-            #[cfg(feature = "egui")]
-            inspect: crate::inspect::value,
             default: |_| T::default().to_value(),
         });
         self.by_type.insert(type_id, index);
@@ -361,8 +347,6 @@ impl Registry {
                 crate::diff::apply(&mut value, changes).map_err(ApplyError::Value)?;
                 v.write(world, entity, &value).map_err(ApplyError::Value)
             },
-            #[cfg(feature = "egui")]
-            inspect: crate::inspect::value,
             default: |_| T::default_value(),
         });
         self.by_type.insert(type_id, index);
@@ -433,8 +417,6 @@ impl Registry {
                 crate::diff::apply(&mut value, changes).map_err(ApplyError::Value)?;
                 v.write(world, entity, &value).map_err(ApplyError::Value)
             },
-            #[cfg(feature = "egui")]
-            inspect: crate::inspect::value,
             default: |v| {
                 let b = v.binding();
                 b.bridge.default(&b.type_name)
@@ -453,25 +435,6 @@ impl Registry {
         let index = self.entries.len();
         self.by_id.insert(id.clone(), index);
         index
-    }
-
-    /// Replace one component's inspector with widgets that know what its numbers
-    /// mean — a logarithmic slider in lux, an angle in degrees, a colour picker.
-    ///
-    /// Separate from [`register`](Self::register) so that a component type stays
-    /// registerable from a crate with no UI in scope: the engine's components are
-    /// declared in `scene`, and their tuned widgets belong to the editor.
-    ///
-    /// # Panics
-    /// If `id` is not registered — the call is startup code, and a typo would
-    /// otherwise leave a component silently drawing generic drag fields.
-    #[cfg(feature = "egui")]
-    pub fn set_inspector(&mut self, id: &ComponentId, inspect: crate::inspect::InspectFn) {
-        let index = *self
-            .by_id
-            .get(id)
-            .unwrap_or_else(|| panic!("no component is registered as `{id}`"));
-        self.entries[index].inspect = inspect;
     }
 
     /// Mark the end of the engine's own registrations. Everything registered
@@ -632,43 +595,6 @@ mod tests {
             err.to_string(),
             "field `caption`: expected a value, found nothing"
         );
-    }
-
-    /// The point of hanging the inspector off the vtable rather than off one
-    /// global function: a component whose numbers mean something replaces its
-    /// widgets without every *other* component's changing.
-    #[cfg(feature = "egui")]
-    #[test]
-    fn a_registered_inspector_replaces_only_its_own_components() {
-        use std::cell::RefCell;
-
-        fn tuned(_ui: &mut egui::Ui, value: &mut Value) -> bool {
-            *value = Value::String("tuned".to_owned());
-            true
-        }
-
-        let mut registry = registry();
-        registry.set_inspector(&ComponentId::new("test.label"), tuned);
-
-        let label = registry.get(&ComponentId::new("test.label")).unwrap();
-        let drawn = RefCell::new(Value::F32(0.0));
-        egui::__run_test_ui(|ui| assert!((label.inspect)(ui, &mut drawn.borrow_mut())));
-        assert_eq!(drawn.into_inner(), Value::String("tuned".to_owned()));
-
-        let speed = registry.get(&ComponentId::new("test.speed")).unwrap();
-        let untouched = RefCell::new(Value::F32(1.0));
-        egui::__run_test_ui(|ui| assert!(!(speed.inspect)(ui, &mut untouched.borrow_mut())));
-        assert_eq!(untouched.into_inner(), Value::F32(1.0));
-    }
-
-    #[cfg(feature = "egui")]
-    #[test]
-    #[should_panic(expected = "no component is registered as `test.nothing`")]
-    fn an_inspector_for_an_unregistered_id_panics() {
-        fn nothing(_ui: &mut egui::Ui, _value: &mut Value) -> bool {
-            false
-        }
-        registry().set_inspector(&ComponentId::new("test.nothing"), nothing);
     }
 
     /// Stands in for `Orrin.PropertyBag` across the FFI. It stores bags by

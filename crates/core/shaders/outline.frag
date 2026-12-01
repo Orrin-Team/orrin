@@ -14,8 +14,8 @@ layout(push_constant) uniform Push {
     int output_in_linear_colorspace;
 } push;
 
-// The overlay's curve, quirk included (see `overlay.frag`), so the outline is
-// the colour the editor's own widgets would show it as.
+// The gizmo's curve, quirk included (see `gizmo.vert`), so the outline's colours
+// stay as they were tuned.
 vec3 linear_from_srgb(vec3 srgb) {
     bvec3 cutoff = lessThan(srgb, vec3(0.04045));
     vec3 lower = srgb / vec3(12.92);

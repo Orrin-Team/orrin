@@ -83,10 +83,10 @@ impl InputState {
         }
     }
 
-    /// `egui_wants` is the editor's claim on the event: presses it wants are
-    /// ignored (typing in a panel isn't game input), but releases are always
-    /// honored so keys never stick.
-    pub fn on_window_event(&mut self, event: &WindowEvent, egui_wants: bool) {
+    /// `ui_wants` is a UI's claim on the event: presses it wants are ignored
+    /// (typing in a panel isn't game input), but releases are always honored
+    /// so keys never stick.
+    pub fn on_window_event(&mut self, event: &WindowEvent, ui_wants: bool) {
         match event {
             WindowEvent::KeyboardInput {
                 event:
@@ -102,7 +102,7 @@ impl InputState {
                 };
                 match state {
                     ElementState::Pressed => {
-                        if !egui_wants {
+                        if !ui_wants {
                             self.press(key);
                         }
                     }
@@ -114,7 +114,7 @@ impl InputState {
                     return;
                 };
                 if state.is_pressed() {
-                    if !egui_wants {
+                    if !ui_wants {
                         self.press_mouse_button(index);
                     }
                 } else {
@@ -122,7 +122,7 @@ impl InputState {
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                if !egui_wants {
+                if !ui_wants {
                     self.scroll_wheel(match delta {
                         MouseScrollDelta::LineDelta(x, y) => (*x, *y),
                         // A trackpad reports pixels; the editor camera reads

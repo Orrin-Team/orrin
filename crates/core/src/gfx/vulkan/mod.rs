@@ -28,7 +28,6 @@ mod motion_blur;
 mod occlusion;
 mod oit;
 mod outline;
-mod overlay;
 mod parallel;
 mod pipeline_cache;
 mod prepass;
@@ -184,7 +183,6 @@ pub use context::upscaler_instance_extensions;
 pub use cull::MAX_SURFACE_SHADERS;
 pub use gizmo::GizmoVertex;
 pub use outline::OutlineItem;
-pub use overlay::OverlayFrame;
 pub use ui_window::UiSurface;
 
 /// Tightly packed sRGB RGBA8 rows, and the width and height they are rows of.
@@ -202,14 +200,24 @@ enum Screenshot {
     },
 }
 
-/// What draws over the final swapchain image between the tonemap pass and
-/// present: the editor UI, already laid out and tessellated. See
-/// [`overlay`](self::overlay).
-///
-/// Mutable because drawing it consumes its texture changes. A frame that is
-/// not drawn — the first of a split pair, one skipped for a resize — leaves
-/// them for the next, and the egui textures stay whole.
-pub type Overlay<'a> = &'a mut OverlayFrame;
+/// What an editor hands a frame besides the scene: the marks it draws over the
+/// tonemapped image and the material previews it wants redrawn. The editor's
+/// panels are its own and drawn by its toolkit, never by the renderer.
+#[derive(Default)]
+pub struct OverlayFrame {
+    /// The window's pixels per point, as the view laid its marks out at.
+    pub pixels_per_point: f32,
+    /// The transform gizmo's triangles, drawn by their own pass — see
+    /// `vulkan::gizmo`.
+    pub gizmo: Vec<GizmoVertex>,
+    /// The meshes the selection outline is drawn round — see `vulkan::outline`.
+    pub outline: Vec<OutlineItem>,
+    /// The viewport's draw mode, when it is not plain shaded.
+    pub wireframe: Option<wireframe::Wireframe>,
+    /// What each view showing a material preview asks for this frame; it reads
+    /// the picture back with [`VulkanRenderer::read_material_preview`].
+    pub material_previews: material_preview::Subjects,
+}
 
 /// Everything the shadow pass and its readers need for one frame.
 ///
@@ -231,8 +239,7 @@ pub(super) struct ShadowFrame<'a> {
 ///
 /// Narrower than the `&VulkanRenderer` the passes used to take, because a pass
 /// may record on a worker and the renderer as a whole cannot cross a thread —
-/// it owns the frames in flight and the overlay's futures, and neither of those
-/// is `Send`.
+/// it owns the frames in flight, which are not `Send`.
 pub(super) struct PassCtx<'a> {
     pub(crate) meshes: &'a [GpuMesh],
 }
@@ -323,8 +330,8 @@ pub struct VulkanRenderer {
     /// Which punctual lights can reach each cluster of this frame's view, binned
     /// before the forward pass uploads them. See `gfx::clusters`.
     light_clusters: crate::gfx::clusters::LightClusters,
-    /// Debug-line overlay, recorded into the forward pass. Editor-only in
-    /// practice: fed lines only through `render_with_overlay`.
+    /// Debug lines, recorded into the forward pass. Fed only through
+    /// `render_with_overlay`.
     line: LinePass,
     /// The transform gizmo, over the tonemapped frame. Fed only through an
     /// overlay, so a frame without the editor declares no such pass.
@@ -373,10 +380,6 @@ pub struct VulkanRenderer {
     frame: Frame,
     /// The same images by id, which is how every pass reads them.
     table: ImageTable,
-    /// The overlay's pipelines on a Metal frame, built on the first one that has
-    /// an overlay. The Vulkan backend keeps its own beside its submission state.
-    #[cfg(target_os = "macos")]
-    metal_overlay: Option<overlay::OverlayPass>,
     /// Everything that is Vulkan's: the context, the swapchain, the images and
     /// the submission state that run ahead of the GPU.
     backend: Backend,
@@ -450,8 +453,8 @@ enum Backend {
 }
 
 impl Backend {
-    /// The Vulkan half, for the code that is only ever Vulkan's: the swapchain,
-    /// submission, the overlay. Reaching it on Metal is a bug in the caller.
+    /// The Vulkan half, for the code that is only ever Vulkan's: the swapchain
+    /// and submission. Reaching it on Metal is a bug in the caller.
     fn vk(&self) -> &VkBackend {
         match self {
             Backend::Vulkan(vk) => vk,
@@ -553,13 +556,6 @@ pub(crate) struct VkBackend {
     /// execute submissions in the order they were made, which Vulkan does not
     /// promise.
     head_gate: Option<Arc<Semaphore>>,
-    /// The overlay's submissions, when one ran. Nothing waits on them; they are
-    /// bounded like the frames are, and kept apart from them so an overlay does
-    /// not halve how far a frame may run ahead.
-    overlay_present: RunAhead<InFlight>,
-    /// Built on the first frame that has an overlay to draw, so a renderer that
-    /// never draws one — an export, a capture — never compiles its pipelines.
-    overlay: Option<overlay::OverlayPass>,
     /// The semaphore each swapchain image was last presented behind, by image
     /// index. A present's wait is fenced by nothing, so the semaphore is only
     /// provably free once that image has been acquired again and presented
@@ -823,8 +819,6 @@ impl VulkanRenderer {
                         frame_chain: None,
                         pending: None,
                         head_gate: None,
-                        overlay_present: RunAhead::new(FRAMES_IN_FLIGHT),
-                        overlay: None,
                         present_waits: Vec::new(),
                         recreate_swapchain: false,
                         pending_extent: extent,
@@ -973,8 +967,6 @@ impl VulkanRenderer {
             config,
             frame,
             table,
-            #[cfg(target_os = "macos")]
-            metal_overlay: None,
             ui_window: None,
             surfaces: surface::SurfaceShaders::new(0, 1),
             blends: vec![crate::gfx::BlendMode::default()],
@@ -1142,23 +1134,13 @@ impl VulkanRenderer {
     /// Waits for the frame first. That is the whole synchronisation story —
     /// `render_frame` already signalled a fence, and the copy is submitted after
     /// it has been reached, so nothing here can read a half-written image.
-    /// The material preview the last frame that redrew `viewer`'s left for
-    /// the overlay, as tightly packed sRGB RGBA8 rows of
-    /// [`material_preview::SIZE`]. `None` before any frame has drawn one.
+    /// The material preview the last frame that redrew `viewer`'s left, as
+    /// tightly packed sRGB RGBA8 rows of [`material_preview::SIZE`]. `None`
+    /// before any frame has drawn one.
     pub fn read_material_preview(&mut self, viewer: material_preview::Viewer) -> Option<Vec<u8>> {
         let view = self.material_preview.as_ref()?.shown(viewer)?;
         let side = material_preview::SIZE;
         Some(self.read_sampled(view, [side, side]))
-    }
-
-    /// The editor UI's pass, once a frame has drawn the editor: the backend's
-    /// own, since each backend records the overlay its own way.
-    fn overlay_pass(&self) -> Option<&overlay::OverlayPass> {
-        match &self.backend {
-            Backend::Vulkan(vk) => vk.overlay.as_ref(),
-            #[cfg(target_os = "macos")]
-            Backend::Metal(_) => self.metal_overlay.as_ref(),
-        }
     }
 
     /// Ask the next frame to draw `view` into an image of its own as well,
@@ -1208,7 +1190,6 @@ impl VulkanRenderer {
         }
         self.flush_pending_tail();
         self.backend.vk_mut().in_flight.drain();
-        self.backend.vk_mut().overlay_present.drain();
 
         let image = self.vk_view(view).image().clone();
         let buffer = Buffer::new_slice::<u8>(
@@ -1273,9 +1254,6 @@ impl VulkanRenderer {
         // just rendered. See [`PendingTail`].
         self.flush_pending_tail();
         self.backend.vk_mut().in_flight.drain();
-        // The overlay is the last thing to write the target when there is one,
-        // so a readback that skipped it would copy the frame underneath it.
-        self.backend.vk_mut().overlay_present.drain();
 
         let extent = self.backend.vk().swapchain.extent;
         let buffer = Buffer::new_slice::<u8>(
@@ -1301,77 +1279,12 @@ impl VulkanRenderer {
         Some((pixels, extent))
     }
 
-    /// Draw the overlay over a finished frame and present it.
+    /// Present a finished frame.
     ///
     /// Shared by both submission paths, which differ only in *when* they reach
     /// it: unsplit, the frame just submitted; split, the frame before it, whose
     /// trailing segment this call has finally sent.
-    /// `preview` is the material preview the frame under the overlay wrote,
-    /// which on the split path is not the one this call's frame did.
-    #[allow(clippy::too_many_arguments)]
-    fn finish_frame(
-        &mut self,
-        overlay_ready: Option<Arc<Semaphore>>,
-        render_finished: Option<Arc<Semaphore>>,
-        image_index: u32,
-        raw_passes: &[PassBody],
-        overlay: Option<Overlay<'_>>,
-        preview: material_preview::Lent,
-    ) {
-        let render_finished = match overlay_ready {
-            Some(ready) => {
-                let mut overlay = overlay;
-                let mut recorder = Recorder::new(&self.backend.vk().ctx);
-                for body in raw_passes {
-                    match body {
-                        PassBody::Overlay => {
-                            profile_scope!("overlay");
-                            let frame = overlay.take().expect(
-                                "the graph scheduled an overlay pass but none was supplied",
-                            );
-                            let vk = self.backend.vk_mut();
-                            let format = engine_format(vk.swapchain.format);
-                            let target_view =
-                                vk.swapchain.image_views[image_index as usize].clone();
-                            let pass = vk.overlay.get_or_insert_with(|| {
-                                overlay::OverlayPass::new(&self.device, format)
-                            });
-                            let driver = self.device.vulkan();
-                            let target = driver.import_view(target_view);
-                            let mut encoder =
-                                Encoder::Vulkan(VkEncoder::new(&mut recorder, driver));
-                            let user: Vec<_> = preview.iter().flatten().copied().collect();
-                            pass.record(&self.device, &mut encoder, target, frame, &user);
-                        }
-                        other => unreachable!("{other:?} is not a raw pass"),
-                    }
-                }
-                // The overlay is the last writer, so the present waits on it
-                // instead of on the frame.
-                let (command_buffer, keep) = recorder.end();
-                let finished = self.backend.vk().swapchain.swapchain.is_some().then(|| {
-                    Arc::new(
-                        Semaphore::from_pool(self.backend.vk().ctx.device.clone())
-                            .expect("failed to create the overlay semaphore"),
-                    )
-                });
-                let in_flight = record::submit_frame(
-                    &self.backend.vk().ctx,
-                    &self.backend.vk().ctx.queue.clone(),
-                    command_buffer,
-                    keep,
-                    &[(ready, ash::vk::PipelineStageFlags::ALL_COMMANDS)],
-                    finished.as_slice(),
-                );
-                self.backend.vk_mut().overlay_present.push(in_flight);
-                finished
-            }
-            None => {
-                debug_assert!(raw_passes.is_empty());
-                render_finished
-            }
-        };
-
+    fn finish_frame(&mut self, render_finished: Option<Arc<Semaphore>>, image_index: u32) {
         let Some(swapchain) = self.backend.vk().swapchain.swapchain.clone() else {
             return;
         };
@@ -1397,9 +1310,8 @@ impl VulkanRenderer {
         };
         let result = self.backend.vk().ctx.queue.clone().with(|mut queue| {
             // SAFETY: the image was acquired from this swapchain and has not
-            // been presented since; the wait semaphore is the one the image's
-            // last writer signals — the overlay's submission when there is one,
-            // the frame's otherwise.
+            // been presented since; the wait semaphore is the one the frame's
+            // last submission signals.
             unsafe { queue.present(&present_info) }
                 .map(|results| results.into_iter().collect::<Vec<_>>())
         });
@@ -1967,7 +1879,7 @@ impl RenderBackend for VulkanRenderer {
         fog: &FogSettings,
         dt: f32,
     ) {
-        // No overlay path (e.g. export/headless) draws no debug lines and no
+        // This path (an export, a headless render) draws no debug lines and no
         // cascades. Contact shadows are not cascades: they need no caster list
         // and no matrices, only the depth buffer, so they run here too.
         self.render_frame(
@@ -2139,16 +2051,14 @@ impl VulkanRenderer {
         )
     }
 
-    /// Like [`render`](RenderBackend::render) but with the editor's inputs:
-    /// shadow cascades, debug lines, GPU timing, and `overlay` — the editor UI,
-    /// composited onto the final image before present.
+    /// Like [`render`](RenderBackend::render) but with a live run's inputs:
+    /// shadow cascades, debug lines, GPU timing, the game's UI and `overlay` —
+    /// the editor's marks over the tonemapped image and its material previews.
     ///
-    /// `overlay` is an `Option` rather than a second entry point because turning
-    /// the editor off must not also turn off everything else this path supplies.
-    /// `None` is a frame with cascades, lines and timing intact and no UI at all:
-    /// the graph drops its `overlay` node, so the cost measured is the scene's
-    /// alone. That is what [`Diagnostics::overlay`](crate::scene::Diagnostics)
-    /// switches, and the reason it can be switched.
+    /// `overlay` is an `Option` rather than a second entry point because a game
+    /// has no editor and still wants everything else this path supplies. `None`
+    /// is a frame with cascades, lines and timing intact and none of the
+    /// editor's passes.
     #[allow(clippy::too_many_arguments)]
     pub fn render_with_overlay(
         &mut self,
@@ -2176,7 +2086,7 @@ impl VulkanRenderer {
         profiler_frame: u64,
         shadows: Option<&ShadowSettings>,
         ui: Option<UiFrame<'_>>,
-        overlay: Option<Overlay<'_>>,
+        overlay: Option<&OverlayFrame>,
     ) {
         self.render_frame(
             draws,
@@ -2236,7 +2146,7 @@ impl VulkanRenderer {
         profiler_frame: Option<u64>,
         shadows: Option<&ShadowSettings>,
         ui: Option<UiFrame<'_>>,
-        #[cfg_attr(not(target_os = "macos"), allow(unused_mut))] mut overlay: Option<Overlay<'_>>,
+        overlay: Option<&OverlayFrame>,
     ) {
         if let Backend::Vulkan(vk) = &self.backend
             && (vk.pending_extent[0] == 0 || vk.pending_extent[1] == 0)
@@ -2259,7 +2169,6 @@ impl VulkanRenderer {
             // unpresented — which is what a resize does to a frame anyway.
             self.flush_pending_tail();
             self.backend.vk_mut().in_flight.drain();
-            self.backend.vk_mut().overlay_present.drain();
             // And the presents, which no fence covers: the old swapchain cannot
             // be destroyed under a present still pending on it, and the
             // semaphores those presents wait on go back to the pool the moment
@@ -2281,7 +2190,7 @@ impl VulkanRenderer {
 
         // Decided before the graph is, because whether the sphere is redrawn is
         // part of the frame's structure.
-        let preview = self.preview_request(overlay.as_deref(), lighting, environment);
+        let preview = self.preview_request(overlay, lighting, environment);
         let preview_due = preview.is_some();
 
         // Laid out before the graph is declared, because whether anything casts
@@ -2355,12 +2264,8 @@ impl VulkanRenderer {
                 0
             },
             overlay: overlay.is_some(),
-            outline: overlay
-                .as_ref()
-                .is_some_and(|frame| !frame.outline.is_empty()),
-            gizmo: overlay
-                .as_ref()
-                .is_some_and(|frame| !frame.gizmo.is_empty()),
+            outline: overlay.is_some_and(|frame| !frame.outline.is_empty()),
+            gizmo: overlay.is_some_and(|frame| !frame.gizmo.is_empty()),
             ui: ui.is_some_and(|frame| !frame.is_empty()),
             presents: self.backend.presents(),
             // Sourced from the fitted views rather than from the setting: a
@@ -2373,19 +2278,9 @@ impl VulkanRenderer {
             // had, on a device with two queues as much as on one.
             async_compute: self.backend.async_compute(),
             occlusion_culling: self.occlusion_culling,
-            wireframe: overlay.as_ref().and_then(|frame| frame.wireframe),
+            wireframe: overlay.and_then(|frame| frame.wireframe),
             material_preview: preview_due,
-            // The editor's view waits for a frame whose UI has no textures
-            // still to upload: those are recorded after the frame, and a copy
-            // drawn inside it would sample what is not there yet.
             screenshot: match self.screenshot {
-                Some(Screenshot::Asked(frame::ShotView::Editor))
-                    if overlay.as_deref().is_some_and(|frame| {
-                        !frame.textures.set.is_empty() || self.overlay_pass().is_none()
-                    }) =>
-                {
-                    None
-                }
                 Some(Screenshot::Asked(view)) => Some(view),
                 _ => None,
             },
@@ -2433,7 +2328,6 @@ impl VulkanRenderer {
         let (image_index, suboptimal, acquire_semaphore) =
             if matches!(self.backend, Backend::Vulkan(_)) {
                 self.backend.vk_mut().in_flight.wait_for_room();
-                self.backend.vk_mut().overlay_present.wait_for_room();
                 self.ui_window_wait_for_room();
 
                 // Split out because under Fifo this blocks until the presentation engine
@@ -3242,18 +3136,6 @@ impl VulkanRenderer {
             #[cfg(target_os = "macos")]
             Backend::Metal(mtl) => (None, mtl.target),
         };
-        // Passes that own their submission, gathered before anything records:
-        // they run on the future after this command buffer rather than inside
-        // it, and the walk below skips them.
-        let raw_passes: Vec<PassBody> = self
-            .frame
-            .graph
-            .order()
-            .iter()
-            .filter(|pass| self.frame.graph.pass_kind(**pass) == PassKind::Raw)
-            .map(|pass| self.frame.bodies[pass.index()])
-            .collect();
-
         // One query pair per timed pass, reserved here rather than as each pass
         // records: taking a pair mutates the frame's slot, and a pass may be
         // recording on a worker.
@@ -3263,10 +3145,7 @@ impl VulkanRenderer {
                 .graph
                 .order()
                 .iter()
-                .map(|pass| match self.frame.graph.pass_kind(*pass) {
-                    PassKind::Raw => None,
-                    _ => timestamps.reserve(self.frame.graph.pass_name(*pass)),
-                })
+                .map(|pass| timestamps.reserve(self.frame.graph.pass_name(*pass)))
                 .collect(),
             None => vec![None; self.frame.graph.order().len()],
         };
@@ -3278,37 +3157,6 @@ impl VulkanRenderer {
             object_rows,
             objects.indices,
         ));
-
-        // The editor's UI for a screenshot of it, readied while the overlay
-        // pass may still be borrowed mutably; drawn by its node in the walk.
-        let shot_copy = match overlay.as_deref() {
-            Some(frame)
-                if self.frame.ids.screenshot.is_some()
-                    && self.frame.bodies.contains(&PassBody::ScreenshotOverlay) =>
-            {
-                let shot_lent: Vec<_> = self
-                    .material_preview
-                    .as_ref()
-                    .map_or_else(
-                        Default::default,
-                        material_preview::MaterialPreviewPass::lent,
-                    )
-                    .iter()
-                    .flatten()
-                    .copied()
-                    .collect();
-                let pass = match &mut self.backend {
-                    Backend::Vulkan(vk) => vk.overlay.as_mut(),
-                    #[cfg(target_os = "macos")]
-                    Backend::Metal(_) => self.metal_overlay.as_mut(),
-                };
-                pass.and_then(|pass| pass.prepare_copy(&self.device, frame, &shot_lent))
-            }
-            _ => None,
-        };
-        let shot_overlay = shot_copy
-            .as_ref()
-            .and_then(|copy| Some((self.overlay_pass()?, overlay.as_deref()?, copy)));
 
         let record = FrameRecord {
             vk: match &self.backend {
@@ -3398,26 +3246,15 @@ impl VulkanRenderer {
             metered_color,
             shadow_atlas_view: atlas_view,
             debug_lines,
-            gizmo_strokes: overlay
-                .as_deref()
-                .map_or(&[], |frame| frame.gizmo.as_slice()),
-            outline_items: overlay
-                .as_deref()
-                .map_or(&[], |frame| frame.outline.as_slice()),
+            gizmo_strokes: overlay.map_or(&[], |frame| frame.gizmo.as_slice()),
+            outline_items: overlay.map_or(&[], |frame| frame.outline.as_slice()),
             material_preview: self.material_preview.as_ref(),
             preview_frame,
-            shot_overlay,
             surfaces: surface::Surfaces {
                 shaders: &self.surfaces,
                 frame: surface_frame,
             },
         };
-
-        // What the overlay drawn over this frame samples for each preview.
-        let preview_view = self.material_preview.as_ref().map_or_else(
-            Default::default,
-            material_preview::MaterialPreviewPass::lent,
-        );
 
         #[cfg_attr(
             not(target_os = "macos"),
@@ -3438,19 +3275,6 @@ impl VulkanRenderer {
                         window.map(|window| window.frame(self.device.metal(), swapchain_id));
                     let target = || frame.as_ref().map_or(swapchain_id, |frame| frame.target());
                     record.walk(&mut encoder, &target);
-                    if raw_passes.contains(&PassBody::Overlay) {
-                        profile_scope!("overlay");
-                        encoder.set_pass_name("overlay");
-                        let overlay = overlay
-                            .take()
-                            .expect("the graph scheduled an overlay pass but none was supplied");
-                        let format = self.backend.format();
-                        let pass = self
-                            .metal_overlay
-                            .get_or_insert_with(|| overlay::OverlayPass::new(&self.device, format));
-                        let user: Vec<_> = preview_view.iter().flatten().copied().collect();
-                        pass.record(&self.device, &mut encoder, target(), overlay, &user);
-                    }
                     drawable = frame.and_then(|frame| frame.into_drawable());
                 }
                 drop(recording);
@@ -3494,7 +3318,6 @@ impl VulkanRenderer {
             .iter()
             .map(|segment| (segment.queue, segment.passes.clone()))
             .collect();
-        let overlay_pass = raw_passes.contains(&PassBody::Overlay);
 
         let mut recorded: Vec<(GraphQueue, CommandBuffer, record::KeepAlive)> =
             Vec::with_capacity(ranges.len());
@@ -3518,11 +3341,6 @@ impl VulkanRenderer {
         // Leave every import in the layout its owner expects — for the
         // swapchain image, the `PresentSrc` the presentation engine requires.
         // In the last segment, because that is where the frame ends.
-        //
-        // Emitted even when an overlay follows in its own command buffer, which
-        // takes the image from `PresentSrc` and leaves it there: one layout at
-        // the seam whether or not an overlay runs. Transitioning here presents
-        // nothing — with an overlay, the present waits on that buffer instead.
         builder.barriers(self.frame.graph.final_barriers(), |id| {
             self.barrier_target(id, &swapchain_view)
         });
@@ -3547,9 +3365,6 @@ impl VulkanRenderer {
 
         let submitting = crate::profile::scope("submit");
 
-        // The one thing a frame's command buffers do not contain is the
-        // overlay: `finish_frame` records and submits it behind a semaphore on
-        // the frame's completion, so the dependency stays on the GPU.
         // Cloned out of `self` because the submission below takes `&mut self`
         // to present, and a closure holding a field borrow across that would
         // not compile.
@@ -3569,11 +3384,13 @@ impl VulkanRenderer {
 
             // One signal per waiter: a binary semaphore's signal may be waited
             // exactly once, so the present and the next frame cannot share one.
-            // With an overlay, the present is the overlay's to make, so the
-            // frame signals a semaphore for *it* to wait on instead.
-            let render_finished =
-                (self.backend.vk().swapchain.swapchain.is_some() && !overlay_pass).then(&semaphore);
-            let overlay_ready = overlay_pass.then(&semaphore);
+            let render_finished = self
+                .backend
+                .vk()
+                .swapchain
+                .swapchain
+                .is_some()
+                .then(&semaphore);
             let chain = semaphore();
 
             let mut waits = upload_waits;
@@ -3600,7 +3417,6 @@ impl VulkanRenderer {
             let signals: Vec<_> = render_finished
                 .clone()
                 .into_iter()
-                .chain(overlay_ready.clone())
                 .chain(Some(chain.clone()))
                 .collect();
 
@@ -3614,14 +3430,7 @@ impl VulkanRenderer {
             );
             self.backend.vk_mut().frame_chain = Some(chain);
             self.backend.vk_mut().in_flight.push(in_flight);
-            self.finish_frame(
-                overlay_ready,
-                render_finished,
-                image_index,
-                &raw_passes,
-                overlay,
-                preview_view,
-            );
+            self.finish_frame(render_finished, image_index);
             drop(submitting);
             return;
         }
@@ -3660,10 +3469,13 @@ impl VulkanRenderer {
         //    Its compute tail has had a whole frame to run.
         let (previous_tail_done, next_head_gate) = match self.backend.vk_mut().pending.take() {
             Some(pending) => {
-                let render_finished = (self.backend.vk().swapchain.swapchain.is_some()
-                    && !pending.overlay)
+                let render_finished = self
+                    .backend
+                    .vk()
+                    .swapchain
+                    .swapchain
+                    .is_some()
                     .then(&semaphore);
-                let overlay_ready = pending.overlay.then(&semaphore);
                 // Two, not one: a binary semaphore's signal may be waited
                 // exactly once, and this segment has two waiters — this frame's
                 // compute tail, and the head of the frame after it.
@@ -3682,7 +3494,6 @@ impl VulkanRenderer {
                 let signals: Vec<_> = render_finished
                     .clone()
                     .into_iter()
-                    .chain(overlay_ready.clone())
                     .chain([done.clone(), gate.clone()])
                     .collect();
                 in_flight = in_flight.and(record::submit_frame(
@@ -3693,18 +3504,7 @@ impl VulkanRenderer {
                     &waits,
                     &signals,
                 ));
-                // The overlay drawn over it is the one *this* call supplied, so
-                // the editor's UI leads the scene under it by a frame. The cost
-                // of holding the segment back, and the reason `PendingTail` says
-                // so.
-                self.finish_frame(
-                    overlay_ready,
-                    render_finished,
-                    pending.image_index,
-                    &raw_passes,
-                    overlay,
-                    pending.preview,
-                );
+                self.finish_frame(render_finished, pending.image_index);
                 (Some(done), Some(gate))
             }
             None => (None, None),
@@ -3744,8 +3544,6 @@ impl VulkanRenderer {
             compute_done,
             acquire: acquire_semaphore,
             image_index,
-            overlay: overlay_pass,
-            preview: preview_view,
         });
 
         drop(submitting);
@@ -3812,8 +3610,8 @@ impl TwinPasses<'_> {
 /// worker while the main thread records another.
 ///
 /// Not a `&VulkanRenderer` for the reason [`PassCtx`] is not: the renderer owns
-/// the frames in flight and the overlay's futures, neither of which may cross a
-/// thread. What is here is the subset that may.
+/// the frames in flight, which may not cross a thread. What is here is the
+/// subset that may.
 /// What only the Vulkan executor reads: the context its command buffers come
 /// from, the images' views for barriers, and the timestamp queries.
 struct VkFrame<'a> {
@@ -3914,18 +3712,12 @@ struct FrameRecord<'a> {
     outline_items: &'a [OutlineItem],
     material_preview: Option<&'a material_preview::MaterialPreviewPass>,
     preview_frame: Option<material_preview::PreviewFrame>,
-    /// The editor's UI, readied for the screenshot's copy of it.
-    shot_overlay: Option<(
-        &'a overlay::OverlayPass,
-        &'a OverlayFrame,
-        &'a overlay::OverlayCopy,
-    )>,
     /// The twins and parameters of every loaded surface shader, for the passes
     /// that draw a material through one.
     surfaces: surface::Surfaces<'a>,
 }
 
-/// The material the overlay wants shown, resolved against this frame's light.
+/// The material a view wants shown, resolved against this frame's light.
 struct PreviewRequest {
     subject: material_preview::Subject,
     lighting: forward::PreviewLighting,
@@ -3952,9 +3744,7 @@ impl PreviewRequest {
 /// here instead and submitted at the start of the next frame, behind that head,
 /// which is the one order in which both can be true.
 ///
-/// What it costs is a frame of latency, and one consequence worth knowing: the
-/// overlay drawn over this image is the one the *next* `render` call supplied,
-/// so the editor's UI leads the scene under it by a frame.
+/// What it costs is a frame of latency.
 struct PendingTail {
     command_buffer: vulkano::command_buffer::CommandBuffer,
     keep: record::KeepAlive,
@@ -3964,10 +3754,6 @@ struct PendingTail {
     /// output for the reason the unsplit path waits it there.
     acquire: Option<Arc<Semaphore>>,
     image_index: u32,
-    /// Whether a raw pass draws over the result before it is presented.
-    overlay: bool,
-    /// The material previews this frame left for the overlay drawn over it.
-    preview: material_preview::Lent,
 }
 
 /// Refuse a device that cannot draw what the cull dispatch writes.
@@ -4269,15 +4055,6 @@ impl FrameRecord<'_> {
         });
 
         let kind = self.frame.graph.pass_kind(pass_id);
-        if kind == PassKind::Raw {
-            // Escape-hatch passes own their submission, so they run on the
-            // future after this command buffer rather than inside it —
-            // `raw_passes` collected them before any of this recorded.
-            // `compile` has already established that none of them precedes
-            // an inline pass.
-            return;
-        }
-
         let timed = self.vk().tokens[slot];
         if let Some(timestamps) = self.vk().timestamps {
             timestamps.open(builder, timed);
@@ -4343,9 +4120,6 @@ impl FrameRecord<'_> {
             let body = self.frame.bodies[pass.index()];
             encoder.set_pass_name(self.frame.graph.pass_name(pass));
             match self.frame.graph.pass_kind(pass) {
-                // Escape-hatch passes own their submission; there is no overlay
-                // to draw over an offscreen capture.
-                PassKind::Raw => {}
                 PassKind::Compute => self.record_compute(encoder, body),
                 _ if self.skipped(body) => {}
                 _ => {
@@ -5111,11 +4885,6 @@ impl FrameRecord<'_> {
                     bloom,
                 );
             }
-            PassBody::ScreenshotOverlay => {
-                if let Some((pass, frame, copy)) = self.shot_overlay {
-                    pass.draw_copy(encoder, frame, copy, self.output_extent);
-                }
-            }
             PassBody::Ui | PassBody::ScreenshotUi => {
                 if let Some(frame) = self.ui_frame {
                     self.ui
@@ -5196,8 +4965,7 @@ impl FrameRecord<'_> {
                     frame.exposure,
                 );
             }
-            PassBody::Overlay
-            | PassBody::SsrHiz
+            PassBody::SsrHiz
             | PassBody::SsrSource
             | PassBody::SsrTrace
             | PassBody::SsrResolve

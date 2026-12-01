@@ -413,13 +413,6 @@ fn blend_factors(blend: Blend) -> Option<Factors> {
             dst_alpha: F::OneMinusSourceAlpha,
             op: Op::Add,
         }),
-        Blend::PremultipliedCoverage => Some(Factors {
-            src_color: F::One,
-            dst_color: F::OneMinusSourceAlpha,
-            src_alpha: F::OneMinusDestinationAlpha,
-            dst_alpha: F::One,
-            op: Op::Add,
-        }),
     }
 }
 

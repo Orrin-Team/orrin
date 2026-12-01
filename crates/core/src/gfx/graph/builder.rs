@@ -33,17 +33,6 @@ pub enum PassKind {
     /// attachment from a compute pass" a compile error instead of a validation
     /// message.
     Compute,
-    /// The escape hatch: a pass that builds and submits its own command buffer
-    /// (egui, whose renderer owns its submission). The executor closes the
-    /// command buffer recorded so far, submits it, hands the pass the resulting
-    /// future, and continues from what it returns.
-    ///
-    /// The cost of the escape hatch is exactly one thing: the graph cannot place
-    /// this pass's barriers, so a raw pass is responsible for entering and
-    /// leaving its declared resources in the layouts the plan states. Its
-    /// declarations still order it and still feed resource creation, so it is
-    /// visible to the schedule rather than invisible to it.
-    Raw,
 }
 
 #[derive(Clone, Debug)]

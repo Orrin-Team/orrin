@@ -16,8 +16,6 @@
 mod asset_id;
 mod diff;
 mod entity_id;
-#[cfg(feature = "egui")]
-pub mod inspect;
 mod migrate;
 mod reflect;
 mod registry;

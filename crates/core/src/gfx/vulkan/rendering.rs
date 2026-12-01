@@ -368,12 +368,11 @@ pub(super) fn rendering_info(
             images.texture(ids.screenshot.expect("a screenshot pass without its image")),
         )),
         // Over that, as each twin draws over the window's.
-        PassBody::ScreenshotUi
-        | PassBody::ScreenshotOutline
-        | PassBody::ScreenshotGizmo
-        | PassBody::ScreenshotOverlay => color_only(drawn_over(
-            images.texture(ids.screenshot.expect("a screenshot pass without its image")),
-        )),
+        PassBody::ScreenshotUi | PassBody::ScreenshotOutline | PassBody::ScreenshotGizmo => {
+            color_only(drawn_over(images.texture(
+                ids.screenshot.expect("a screenshot pass without its image"),
+            )))
+        }
         // Every pixel written by the full-screen resolve.
         PassBody::MaterialPreviewResolve => color_only(overwritten(
             images.texture(
@@ -382,9 +381,8 @@ pub(super) fn rendering_info(
                     .output,
             ),
         )),
-        // Dispatches, and the overlay, which records its own command buffer.
-        PassBody::Overlay
-        | PassBody::OcclusionHiz
+        // Dispatches.
+        PassBody::OcclusionHiz
         | PassBody::SsrHiz
         | PassBody::SsrSource
         | PassBody::SsrTrace

@@ -30,8 +30,8 @@ pub use desc::{
     Binding, BindingResource, Blend, BlockKind, BufferCopy, BufferDesc, ColorAttachment,
     ComputePipelineDesc, CullMode, DepthAttachment, DepthCompare, DepthTest, Feature,
     GeometryStream, GraphicsPipelineDesc, LoadOp, MemoryLocation, RayInstance, RenderTargets,
-    SamplerDesc, ShaderRef, StoreOp, TextureDesc, TextureDimension, TextureSwizzle, Topology,
-    VertexAttribute, VertexFormat, VertexStream, Viewport,
+    SamplerDesc, ShaderRef, StoreOp, TextureDesc, TextureDimension, Topology, VertexAttribute,
+    VertexFormat, VertexStream, Viewport,
 };
 
 use super::format::Format;
@@ -341,15 +341,6 @@ impl Device {
 
     pub fn supports(&self, feature: Feature) -> bool {
         device_dispatch!(self, driver => driver.supports(feature))
-    }
-
-    /// A texture whose channels a shader reads through `swizzle`.
-    pub fn create_texture_swizzled(
-        &self,
-        desc: &TextureDesc,
-        swizzle: TextureSwizzle,
-    ) -> TextureViewId {
-        device_dispatch!(self, driver => driver.create_texture_swizzled(desc, swizzle))
     }
 
     /// Retire a texture or a view of one once the frames that may still read it

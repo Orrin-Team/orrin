@@ -29,7 +29,7 @@ use orrin_core::gfx::RenderBackend;
 use orrin_core::gfx::vulkan::OverlayFrame;
 use orrin_core::gfx::vulkan::VulkanRenderer;
 use orrin_core::runtime::Runtime;
-use orrin_core::scene::{Camera, Diagnostics, InputState, Play, PlayState, PresentSettings};
+use orrin_core::scene::{Camera, InputState, Play, PlayState, PresentSettings};
 use orrin_core::stats::FrameStats;
 
 use crate::host::{EngineView, RawMotion};
@@ -177,8 +177,6 @@ impl Workspace {
         settings.drive_blender(&runtime.world);
         runtime.open_scene(&mut renderer);
         let scripts_dir = runtime.boot_scripting();
-        // The engine's own overlay is egui's; this editor draws none.
-        runtime.world.resource_mut::<Diagnostics>().overlay = false;
         runtime.print_run_banner(&renderer, false);
 
         let mut session = EditorSession::new(
@@ -244,8 +242,8 @@ impl Workspace {
         }
     }
 
-    /// One frame, in the order `App` runs the egui editor's: see `Runtime`'s
-    /// header for what each stage has to come after.
+    /// One frame: see `Runtime`'s header for what each stage has to come
+    /// after.
     fn frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.tick(window, cx);
         schedule(window, cx);
@@ -302,8 +300,7 @@ impl Workspace {
         let selection_before = session.state.selection.entities().to_vec();
         let history_before = session.state.history.version();
         let asking_before = session.state.pending_close() || session.state.pending_open().is_some();
-        // Where the egui editor runs it: inside the UI pass, before the edits
-        // that pass raised are applied.
+        // Before the session applies the edits the panels raised.
         let size = window.viewport_size();
         let to_flat = |at: Point<Pixels>| glam::Vec2::new(f32::from(at.x), f32::from(at.y));
         let seen = viewport::frame(

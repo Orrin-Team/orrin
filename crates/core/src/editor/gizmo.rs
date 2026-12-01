@@ -961,7 +961,7 @@ fn others(normal: usize) -> [usize; 2] {
 /// What a handle is drawn in when it is not hot.
 fn colour_of(handle: Handle) -> Colour {
     match handle {
-        Handle::Axis(index) | Handle::Plane(index) => orrin_registry::inspect::AXIS[index].into(),
+        Handle::Axis(index) | Handle::Plane(index) => super::flat::AXIS[index],
         Handle::Centre => CENTRE,
     }
 }
