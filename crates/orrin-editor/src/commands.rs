@@ -67,6 +67,10 @@ actions!(
         CreateSpotLight,
         CreateDirectionalLight,
         CreateCamera,
+        SelectTool,
+        MoveTool,
+        RotateTool,
+        ScaleTool,
     ]
 );
 
@@ -93,6 +97,12 @@ pub fn install(cx: &mut App) {
         KeyBinding::new("cmd-c", Copy, Some(SCENE)),
         KeyBinding::new("cmd-v", Paste, Some(SCENE)),
         KeyBinding::new("f", Frame, Some(SCENE)),
+        // The number row, as the egui editor bound the tools
+        // (`editor::commands`), beside the viewport's own Q W E R.
+        KeyBinding::new("1", SelectTool, Some(SCENE)),
+        KeyBinding::new("2", MoveTool, Some(SCENE)),
+        KeyBinding::new("3", RotateTool, Some(SCENE)),
+        KeyBinding::new("4", ScaleTool, Some(SCENE)),
         KeyBinding::new("cmd-a", SelectAll, Some(SCENE)),
         KeyBinding::new("escape", SelectNone, Some(SCENE)),
         KeyBinding::new("cmd-p", Play, Some(CONTEXT)),

@@ -64,20 +64,25 @@ pub fn render(workspace: &Workspace, cx: &mut Context<Workspace>) -> AnyElement 
         .child(tool(
             "select",
             IconName::MousePointer2,
-            "Select (Q)",
+            "Select (Q or 1)",
             GizmoMode::Select,
         ))
-        .child(tool("move", IconName::Move3d, "Move (W)", GizmoMode::Move))
+        .child(tool(
+            "move",
+            IconName::Move3d,
+            "Move (W or 2)",
+            GizmoMode::Move,
+        ))
         .child(tool(
             "rotate",
             IconName::Rotate3d,
-            "Rotate (E)",
+            "Rotate (E or 3)",
             GizmoMode::Rotate,
         ))
         .child(tool(
             "scale",
             IconName::Scale3d,
-            "Scale (R)",
+            "Scale (R or 4)",
             GizmoMode::Scale,
         ))
         .child(div().w(px(1.)).h(px(16.)).mx(px(3.)).bg(theme::hairline()))

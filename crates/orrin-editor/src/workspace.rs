@@ -914,6 +914,17 @@ impl Workspace {
         }
     }
 
+    /// A tool from its key. A running game owns the number row, so there the
+    /// key reaches it instead.
+    fn pick_tool(&mut self, mode: GizmoMode, cx: &mut Context<Self>) {
+        if self.play_state() == PlayState::Editing {
+            self.session.state.gizmo_mode = mode;
+            cx.notify();
+        } else {
+            cx.propagate();
+        }
+    }
+
     fn key_up(&mut self, event: &KeyUpEvent, _: &mut Window, _: &mut Context<Self>) {
         if let Some(code) = keys::engine_code(&event.keystroke.key) {
             self.input().release(code);
@@ -1199,6 +1210,18 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &commands::Frame, _, _| {
                 this.session.state.request_frame();
+            }))
+            .on_action(cx.listener(|this, _: &commands::SelectTool, _, cx| {
+                this.pick_tool(GizmoMode::Select, cx)
+            }))
+            .on_action(cx.listener(|this, _: &commands::MoveTool, _, cx| {
+                this.pick_tool(GizmoMode::Move, cx)
+            }))
+            .on_action(cx.listener(|this, _: &commands::RotateTool, _, cx| {
+                this.pick_tool(GizmoMode::Rotate, cx)
+            }))
+            .on_action(cx.listener(|this, _: &commands::ScaleTool, _, cx| {
+                this.pick_tool(GizmoMode::Scale, cx)
             }))
             .on_action(cx.listener(|this, _: &commands::SelectAll, _, cx| {
                 let order = this.hierarchy.order();
