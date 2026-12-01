@@ -418,6 +418,73 @@ impl Workspace {
             .into_any_element()
     }
 
+    /// Where a scene file dialog starts: the open scene's folder, else the
+    /// project's, else the working directory.
+    fn scene_folder(&self) -> std::path::PathBuf {
+        let state = &self.session.state;
+        std::path::Path::new(&state.scene_path)
+            .parent()
+            .filter(|dir| dir.is_dir())
+            .map(std::path::Path::to_path_buf)
+            .or_else(|| state.project_root.clone())
+            .unwrap_or_else(|| std::path::PathBuf::from("."))
+    }
+
+    /// File ▸ Open scene: the system's open panel, then the checked request,
+    /// which asks about unsaved work first.
+    fn open_scene(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Open".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else {
+                return;
+            };
+            let Some(file) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.session
+                    .state
+                    .request_open_scene_checked(file.to_string_lossy());
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// File ▸ Save scene as: the system's save panel, then a save to the
+    /// path picked, as the egui menu does it.
+    fn save_scene_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.session.state.playing() {
+            tracing::warn!("save as: the game is playing; Stop it first");
+            return;
+        }
+        let name = std::path::Path::new(&self.session.state.scene_path)
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned());
+        let picked = cx.prompt_for_new_path(&self.scene_folder(), name.as_deref());
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(mut file))) = picked.await else {
+                return;
+            };
+            if file.extension().is_none() {
+                file.set_extension(orrin_core::scene::loaded::EXTENSION);
+            }
+            let _ = this.update(cx, |this, cx| {
+                let state = &mut this.session.state;
+                state.scene_path =
+                    orrin_core::editor::state::plain(file.to_string_lossy().into_owned());
+                state.request_scene(SceneRequest::Save);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// The window this workspace is drawn in, for a panel making a field
     /// outside a render's own window borrow.
     pub(crate) fn window_handle(&self) -> Option<gpui_kit::AnyWindowHandle> {
@@ -781,6 +848,12 @@ impl Render for Workspace {
                 } else {
                     cx.notify();
                 }
+            }))
+            .on_action(cx.listener(|this, _: &commands::OpenScene, window, cx| {
+                this.open_scene(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &commands::SaveSceneAs, window, cx| {
+                this.save_scene_as(window, cx);
             }))
             .on_action(cx.listener(|this, _: &commands::Rename, window, cx| {
                 hierarchy::begin_rename(this, window, cx);

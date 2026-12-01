@@ -34,6 +34,8 @@ actions!(
         Step,
         ReloadScripts,
         Rename,
+        OpenScene,
+        SaveSceneAs,
     ]
 );
 
@@ -44,6 +46,8 @@ pub fn install(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-s", Save, Some(CONTEXT)),
+        KeyBinding::new("cmd-shift-s", SaveSceneAs, Some(CONTEXT)),
+        KeyBinding::new("cmd-o", OpenScene, Some(CONTEXT)),
         KeyBinding::new("cmd-z", Undo, Some(CONTEXT)),
         KeyBinding::new("cmd-shift-z", Redo, Some(CONTEXT)),
         KeyBinding::new("backspace", Delete, Some(SCENE)),
@@ -63,7 +67,12 @@ pub fn install(cx: &mut App) {
     ]);
     cx.set_menus([
         Menu::new("Orrin").items([MenuItem::action("Quit Orrin", Quit)]),
-        Menu::new("File").items([MenuItem::action("Save scene", Save)]),
+        Menu::new("File").items([
+            MenuItem::action("Open scene…", OpenScene),
+            MenuItem::separator(),
+            MenuItem::action("Save scene", Save),
+            MenuItem::action("Save scene as…", SaveSceneAs),
+        ]),
         Menu::new("Edit").items([
             MenuItem::action("Undo", Undo),
             MenuItem::action("Redo", Redo),
