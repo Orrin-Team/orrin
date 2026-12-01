@@ -131,31 +131,23 @@ impl Kind {
     }
 }
 
-/// How long a released dock takes to come back.
-const SETTLE: std::time::Duration = std::time::Duration::from_millis(200);
+/// How near a dock's inner edge a press has to land to be taken for its
+/// resize handle.
+const GRAB: f32 = 6.;
 
-/// Rubber banding on the docks: a dock dragged smaller than its panels can be
-/// used at goes there while the button is down, and once let go eases back
-/// to that size, rather than staying squeezed until its panels clip. Base
-/// clamps only at its own 100-point minimum and cannot be told another.
-///
-/// A drag is followed one to one and never corrected under the pointer. Base
-/// sizes the dock from each pointer move and draws it, so a pull back between
-/// two moves is a second size the same frame can show — which is what made a
-/// resisting drag shake. The way back is timed, an ease-out over [`SETTLE`],
-/// so it moves the same however often frames come.
+/// The docks' least sizes, held as hard limits: a dock's edge stops where its
+/// panels would start to squeeze rather than following the pointer past it.
+/// Base clamps only at its own 100-point minimum and cannot be told another,
+/// and correcting the size it set afterwards drew two sizes in one frame and
+/// shook, so the move is stopped before it reaches base: a press on a dock's
+/// edge is remembered, and while it holds, a move that would make the dock
+/// smaller than its least sets it to that least and goes no further. Anything
+/// that gets past — a saved layout from before the limits, a window made
+/// smaller — is put right once no button is down.
 #[derive(Default)]
-pub struct Bands {
-    /// Each side dock's way back, while it is on one. Left, right, bottom.
-    settling: [Option<Settle>; 3],
-}
-
-#[derive(Clone, Copy)]
-struct Settle {
-    from: f32,
-    since: std::time::Instant,
-    /// What this last set, to notice anything else resizing the dock.
-    last: Pixels,
+pub struct Limits {
+    /// The dock whose edge the button went down on.
+    dragging: Option<DockPlacement>,
 }
 
 const SIDES: [DockPlacement; 3] = [
@@ -750,45 +742,85 @@ impl Layouts {
         (least > 0.).then(|| px(least.min(room).max(100.)))
     }
 
-    /// One frame of the rubber band; `held` is whether a button is down.
-    pub fn band(&mut self, bands: &mut Bands, held: bool, window: &mut Window, cx: &mut App) {
-        for (ix, placement) in SIDES.into_iter().enumerate() {
-            let size = {
-                let area = self.area.read(cx);
-                area.is_dock_open(placement)
-                    .then(|| area.dock_size(placement))
-                    .flatten()
+    /// The open docks' sizes along their axes, and the area they sit in.
+    fn edges(&self, cx: &App) -> (gpui_kit::Bounds<Pixels>, Vec<(DockPlacement, f32)>) {
+        let area = self.area.read(cx);
+        let sizes = SIDES
+            .into_iter()
+            .filter(|placement| area.is_dock_open(*placement))
+            .filter_map(|placement| Some((placement, f32::from(area.dock_size(placement)?))))
+            .collect();
+        (area.bounds(), sizes)
+    }
+
+    /// A button went down at `at`: remember the dock whose edge it is on.
+    pub fn grab(&self, limits: &mut Limits, at: gpui_kit::Point<Pixels>, cx: &App) {
+        let (bounds, sizes) = self.edges(cx);
+        let (x, y) = (f32::from(at.x), f32::from(at.y));
+        let (left, top) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
+        let (right, bottom) = (
+            left + f32::from(bounds.size.width),
+            top + f32::from(bounds.size.height),
+        );
+        limits.dragging = sizes.into_iter().find_map(|(placement, size)| {
+            let near = match placement {
+                DockPlacement::Left => (x - (left + size)).abs() <= GRAB,
+                DockPlacement::Right => (x - (right - size)).abs() <= GRAB,
+                DockPlacement::Bottom => (y - (bottom - size)).abs() <= GRAB,
+                DockPlacement::Center => false,
             };
-            let least = self.least(placement, window, cx);
-            let (Some(size), Some(least), false) = (size, least, held) else {
-                bands.settling[ix] = None;
-                continue;
-            };
-            let least = f32::from(least);
-            let settle = match bands.settling[ix] {
-                Some(settle) if settle.last == size => settle,
-                // Something else sized it mid-way, a drag or a load; start over
-                // from where it is.
-                _ if f32::from(size) < least - 0.5 => Settle {
-                    from: f32::from(size),
-                    since: std::time::Instant::now(),
-                    last: size,
-                },
-                _ => {
-                    bands.settling[ix] = None;
-                    continue;
-                }
-            };
-            let t = (settle.since.elapsed().as_secs_f32() / SETTLE.as_secs_f32()).min(1.);
-            let eased = 1. - (1. - t).powi(3);
-            let next = px(settle.from + (least - settle.from) * eased);
-            self.area.update(cx, |area, cx| {
-                area.set_dock_size(placement, next, window, cx)
-            });
-            bands.settling[ix] = (t < 1.).then_some(Settle {
-                last: next,
-                ..settle
-            });
+            near.then_some(placement)
+        });
+    }
+
+    pub fn release(&self, limits: &mut Limits) {
+        limits.dragging = None;
+    }
+
+    /// The pointer moved to `at` with a dock's edge held: when that would
+    /// make the dock smaller than its least, set it to its least instead.
+    /// Whether it did, in which case the move must go no further.
+    pub fn limit(
+        &self,
+        limits: &Limits,
+        at: gpui_kit::Point<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        let Some(placement) = limits.dragging else {
+            return false;
+        };
+        let Some(least) = self.least(placement, window, cx) else {
+            return false;
+        };
+        let bounds = self.area.read(cx).bounds();
+        let wanted = match placement {
+            DockPlacement::Left => at.x - bounds.origin.x,
+            DockPlacement::Right => bounds.origin.x + bounds.size.width - at.x,
+            DockPlacement::Bottom => bounds.origin.y + bounds.size.height - at.y,
+            DockPlacement::Center => return false,
+        };
+        if wanted >= least {
+            return false;
+        }
+        self.area.update(cx, |area, cx| {
+            area.set_dock_size(placement, least, window, cx)
+        });
+        true
+    }
+
+    /// Put any open dock smaller than its least back to it; once a frame,
+    /// while no button is down.
+    pub fn hold_limits(&self, window: &mut Window, cx: &mut App) {
+        let (_, sizes) = self.edges(cx);
+        for (placement, size) in sizes {
+            if let Some(least) = self.least(placement, window, cx)
+                && size < f32::from(least) - 0.5
+            {
+                self.area.update(cx, |area, cx| {
+                    area.set_dock_size(placement, least, window, cx)
+                });
+            }
         }
     }
 

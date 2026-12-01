@@ -92,7 +92,7 @@ pub struct Workspace {
     pub(crate) profiler: profiler::ProfilerPanel,
     pub(crate) scenes: crate::panels::scenes::Scenes,
     /// The layout tab whose name is being typed, and the field.
-    bands: crate::layout::Bands,
+    limits: crate::layout::Limits,
     naming_layout: Option<(
         usize,
         gpui_kit::Entity<gpui_kit::component::input::InputState>,
@@ -256,7 +256,7 @@ impl Workspace {
             profiler: profiler::ProfilerPanel::default(),
             scenes: Default::default(),
             naming_layout: None,
-            bands: Default::default(),
+            limits: Default::default(),
             inspector_sphere: crate::sphere::Sphere::new(
                 orrin_core::gfx::vulkan::material_preview::Viewer::Inspector,
             ),
@@ -286,8 +286,9 @@ impl Workspace {
 
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.last_tick = Instant::now();
-        self.layouts
-            .band(&mut self.bands, self.pointer_down, window, cx);
+        if !self.pointer_down {
+            self.layouts.hold_limits(window, cx);
+        }
         let placed = self.layouts.viewport(cx);
         if placed != self.placed {
             self._view.place(placed);
@@ -832,6 +833,34 @@ impl Workspace {
                 })
                 .into_any_element(),
         )
+    }
+
+    /// The docks' least sizes during a resize (`layout::Limits`): a move that
+    /// would take a held dock under its least is stopped here, in the capture
+    /// phase, before the dock's own handler sees it. Window-wide, since the
+    /// pointer leaves the handle as soon as it moves.
+    fn dock_limits(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let weak = cx.entity().downgrade();
+        gpui_kit::canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                    if phase != gpui_kit::DispatchPhase::Capture {
+                        return;
+                    }
+                    let stopped = weak
+                        .update(cx, |this, cx| {
+                            this.layouts.limit(&this.limits, event.position, window, cx)
+                        })
+                        .unwrap_or(false);
+                    if stopped {
+                        cx.stop_propagation();
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_0()
     }
 
     /// The remote agents reach the editor through, as a dot and a word:
@@ -1525,11 +1554,13 @@ impl Render for Workspace {
             }))
             // Window-wide, so a drag that leaves the field it started on keeps
             // going and a release anywhere ends it.
-            .capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, _, _| {
+            .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, cx| {
                 this.pointer_down = true;
+                this.layouts.grab(&mut this.limits, event.position, cx);
             }))
             .capture_any_mouse_up(cx.listener(|this, _: &MouseUpEvent, _, cx| {
                 this.pointer_down = false;
+                this.layouts.release(&mut this.limits);
                 if this.inspector.drag.take().is_some() {
                     cx.notify();
                 }
@@ -1541,6 +1572,7 @@ impl Render for Workspace {
             }))
             .text_size(theme::TEXT_SIZE)
             .text_color(theme::text())
+            .child(self.dock_limits(cx))
             .child(self.title_bar(cx))
             .child(div().flex_1().min_h_0().child(self.layouts.area.clone()))
             .children(feedback)
