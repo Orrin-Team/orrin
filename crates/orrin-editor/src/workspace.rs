@@ -38,6 +38,7 @@ use crate::panels::console::{self, Console};
 use crate::panels::hierarchy::{self, Hierarchy};
 use crate::panels::inspector::{self, Inspector};
 use crate::panels::palette::{self, Palette};
+use crate::panels::profiler;
 use crate::panels::settings::{self, SettingsDialog};
 use crate::panels::{tools, unsaved};
 use crate::{commands, keys, theme};
@@ -107,6 +108,7 @@ enum Side {
 enum Bottom {
     Console,
     Assets,
+    Profiler,
 }
 
 #[derive(Default)]
@@ -429,6 +431,7 @@ impl Workspace {
             .gap_2()
             .child(tab("tab-console", "Console", Bottom::Console))
             .child(tab("tab-assets", "Assets", Bottom::Assets))
+            .child(tab("tab-profiler", "Profiler", Bottom::Profiler))
             .into_any_element()
     }
 
@@ -832,6 +835,7 @@ impl Render for Workspace {
         let bottom = match self.bottom {
             Bottom::Console => console::render(self, tabs, cx),
             Bottom::Assets => assets::render(self, tabs, cx),
+            Bottom::Profiler => profiler::render(self, tabs, cx),
         };
         let console = div().size_full().bg(theme::surface()).child(bottom);
         // The viewport's slot paints nothing: the engine's frame shows through.

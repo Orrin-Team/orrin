@@ -6,6 +6,7 @@ pub mod console;
 pub mod hierarchy;
 pub mod inspector;
 pub mod palette;
+pub mod profiler;
 pub mod settings;
 pub mod tools;
 pub mod unsaved;
