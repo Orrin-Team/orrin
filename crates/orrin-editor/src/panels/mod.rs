@@ -1,6 +1,7 @@
 //! The editor's panels, each a body the workspace places. A panel reads and
 //! writes the shared `EditorSession` and keeps only what is its own to draw.
 
+pub mod assets;
 pub mod console;
 pub mod hierarchy;
 pub mod inspector;

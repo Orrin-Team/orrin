@@ -16,8 +16,8 @@ use gpui_kit::component::{Disableable, Selectable, Sizable, h_flex, v_flex};
 use gpui_kit::{
     App, Context, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
     KeyUpEvent, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent, SharedString, Styled, Window,
-    WindowControlArea, div, px,
+    ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent, SharedString,
+    StatefulInteractiveElement, Styled, Window, WindowControlArea, div, px,
 };
 use orrin_core::camera_controller::{CameraController, Modifiers};
 use orrin_core::editor::session::EditorSession;
@@ -30,6 +30,7 @@ use orrin_core::scene::{Camera, Diagnostics, InputState, Play, PlayState, Presen
 use orrin_core::stats::FrameStats;
 
 use crate::host::EngineView;
+use crate::panels::assets::{self, Assets};
 use crate::panels::console::{self, Console};
 use crate::panels::hierarchy::{self, Hierarchy};
 use crate::panels::inspector::{self, Inspector};
@@ -68,6 +69,15 @@ pub struct Workspace {
     pub(crate) hierarchy: Hierarchy,
     pub(crate) inspector: Inspector,
     pub(crate) console: Console,
+    pub(crate) assets: Assets,
+    bottom: Bottom,
+}
+
+/// Which tool the region under the viewport shows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Bottom {
+    Console,
+    Assets,
 }
 
 /// What the title bar says about the frame, refreshed twice a second rather
@@ -141,6 +151,8 @@ impl Workspace {
             hierarchy: Hierarchy::new(window, cx),
             inspector: Inspector::default(),
             console: Console::default(),
+            assets: Assets::default(),
+            bottom: Bottom::Console,
         }
     }
 
@@ -251,6 +263,36 @@ impl Workspace {
             selection.set(entity);
         }
         cx.notify();
+    }
+
+    fn bottom_tabs(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        let tab = |id: &'static str, label: &'static str, of: Bottom| {
+            let active = self.bottom == of;
+            div()
+                .id(id)
+                .px_1p5()
+                .py_0p5()
+                .rounded(px(4.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if active {
+                    theme::text()
+                } else {
+                    theme::faint()
+                })
+                .when(!active, |this| {
+                    this.hover(|this| this.text_color(theme::muted()))
+                })
+                .child(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.bottom = of;
+                    cx.notify();
+                }))
+        };
+        h_flex()
+            .gap_2()
+            .child(tab("tab-console", "Console", Bottom::Console))
+            .child(tab("tab-assets", "Assets", Bottom::Assets))
+            .into_any_element()
     }
 
     fn play_state(&self) -> PlayState {
@@ -461,10 +503,12 @@ impl Render for Workspace {
         let query = self.hierarchy.filter.read(cx).value();
         self.hierarchy.refresh(&mut self.runtime.world, &query);
         let scene = panel("Scene").child(hierarchy::render(self, cx));
-        let console = div()
-            .size_full()
-            .bg(theme::surface())
-            .child(console::render(self, cx));
+        let tabs = self.bottom_tabs(cx);
+        let bottom = match self.bottom {
+            Bottom::Console => console::render(self, tabs, cx),
+            Bottom::Assets => assets::render(self, tabs, cx),
+        };
+        let console = div().size_full().bg(theme::surface()).child(bottom);
         // The viewport's slot paints nothing: the engine's frame shows through.
         let centre = v_resizable("centre")
             .child(resizable_panel().child(self.viewport(cx)))

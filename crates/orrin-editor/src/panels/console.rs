@@ -48,7 +48,11 @@ fn tint(level: LogLevel) -> gpui_kit::Hsla {
     }
 }
 
-pub fn render(workspace: &mut Workspace, cx: &mut Context<Workspace>) -> AnyElement {
+pub fn render(
+    workspace: &mut Workspace,
+    tabs: AnyElement,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
     let log = workspace.runtime.world.resource::<LogBuffer>();
     let console = &mut workspace.console;
     let grew = log.next_number() != console.seen;
@@ -88,13 +92,7 @@ pub fn render(workspace: &mut Workspace, cx: &mut Context<Workspace>) -> AnyElem
         .px_3()
         .gap_1()
         .items_center()
-        .child(
-            div()
-                .flex_1()
-                .text_color(theme::muted())
-                .font_weight(gpui_kit::FontWeight::MEDIUM)
-                .child("Console"),
-        )
+        .child(div().flex_1().child(tabs))
         .child(filter(
             "errors",
             format!("Errors {errors}"),
