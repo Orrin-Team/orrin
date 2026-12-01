@@ -1,9 +1,9 @@
 //! The editor's commands as GPUI actions: their keys, the macOS menu bar, and
 //! what each raises.
 //!
-//! Every command raises the same `EditorState::request_*` its egui button and
-//! the remote raise, so Play still forks the scene and Undo still steps the
-//! history whichever editor or agent asked.
+//! Every command raises the same `EditorState::request_*` the remote raises, so
+//! Play still forks the scene and Undo still steps the history whether a key, a
+//! menu or an agent asked.
 //!
 //! Two contexts. `Workspace` is the window, for chords that mean the same
 //! wherever the keyboard is: save, undo, play. `Scene` is carried by the

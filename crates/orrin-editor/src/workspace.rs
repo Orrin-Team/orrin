@@ -3,8 +3,7 @@
 //!
 //! The engine is ticked from GPUI's display-link callback, every vsync, and
 //! GPUI itself lays out and paints only when something calls `notify` — so a
-//! still editor costs the frame nothing, where egui rebuilt its whole UI on a
-//! cadence. The runtime's six stages run here in order, with the editor's own
+//! still editor costs the frame nothing. The runtime's six stages run here in order, with the editor's own
 //! work (the fly camera, for now) where `Runtime`'s header says it belongs.
 
 use std::time::{Duration, Instant};
@@ -493,8 +492,8 @@ impl Workspace {
         .detach();
     }
 
-    /// File ▸ Save scene as: the system's save panel, then a save to the
-    /// path picked, as the egui menu does it.
+    /// File ▸ Save scene as: the system's save panel, then the scene's path
+    /// set to the one picked and a save requested.
     fn save_scene_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.session.state.playing() {
             tracing::warn!("save as: the game is playing; Stop it first");

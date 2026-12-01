@@ -3,8 +3,7 @@
 //! average cost, as Unity's Profiler lists them under its graph.
 //!
 //! It redraws at the title bar's two ticks a second, so watching it costs the
-//! frame nothing. Timing every GPU pass is a switch here, as in the egui
-//! profiler, because the timestamps around each pass make adjacent passes
+//! frame nothing. Timing every GPU pass is a switch because the timestamps around each pass make adjacent passes
 //! drain in sequence: per-pass numbers can each be right and sum to more than
 //! the frame (see `profile::gpu_passes_enabled`).
 

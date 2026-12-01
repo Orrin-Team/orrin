@@ -2,8 +2,7 @@
 //! edits a shader in its bottom panel, with the last save's errors at their
 //! lines beneath it.
 //!
-//! The rules are the egui Shader tab's (`editor::panels::shader`): the text is
-//! the tab's until it is saved, a save writes the file through
+//! The text is the tab's until it is saved; a save writes the file through
 //! `AssetDatabase::write_shader`, which queues the import, and the errors
 //! describe the last save rather than the screen, which the list says once the
 //! text has moved on. Cmd+S saves the shader rather than the scene while the

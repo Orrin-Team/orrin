@@ -70,10 +70,16 @@ pub fn danger() -> Hsla {
     hsla(rgb(0xff7b72))
 }
 
-/// X, Y and Z, wherever an axis is drawn: the egui editor's and the gizmo's
-/// three, so a red field moves along the red handle.
+/// X, Y and Z: the gizmo's own three, so a red field moves along the red
+/// handle.
 pub fn axis(index: usize) -> Hsla {
-    hsla(rgb([0xe5534b, 0x5fb55a, 0x4c86f0][index.min(2)]))
+    let [r, g, b, a] = orrin_core::editor::flat::AXIS[index.min(2)].to_array();
+    hsla(gpui_kit::Rgba {
+        r: f32::from(r) / 255.,
+        g: f32::from(g) / 255.,
+        b: f32::from(b) / 255.,
+        a: f32::from(a) / 255.,
+    })
 }
 
 /// One row of a list or tree, and the height of every control.
@@ -187,7 +193,7 @@ pub fn apply(cx: &mut App) {
 
 /// One icon and one tint per kind of entity, on the icon and nowhere else: a
 /// row's text stays neutral, so a tree of a thousand lights does not read as a
-/// warning. The hues are the egui editor's, so the two agree while both exist.
+/// warning.
 pub fn kind(kind: orrin_core::editor::kind::Kind) -> (gpui_kit::assets::IconName, Hsla) {
     use gpui_kit::assets::IconName as I;
     use orrin_core::editor::kind::Kind as K;

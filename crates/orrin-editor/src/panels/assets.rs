@@ -1,7 +1,7 @@
 //! The project's assets, one folder at a time: its subfolders and its
 //! entries as tiles, the path to it as breadcrumbs, and a double-click that
 //! opens what can be opened — a folder, or a scene, through the same checked
-//! request the egui browser makes, so unsaved work is asked about first.
+//! request, so unsaved work is asked about first.
 //!
 //! Reads the `AssetDatabase` the runtime opened, which keeps itself current
 //! from the disk. A session with no project has no database, and says so.

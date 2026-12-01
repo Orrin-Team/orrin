@@ -43,7 +43,6 @@ rayon = "1"
 # subscriber. Already in the tree through winit, so this adds no crate — and
 # without the default `attributes` feature it adds no proc macro either.
 tracing = { version = "0.1", default-features = false, features = ["std"] }
-egui = "0.31"
 serde = { version = "1", features = ["derive"] }
 toml = "1"
 uuid = { version = "1", features = ["v4"] }

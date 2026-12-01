@@ -3,9 +3,8 @@
 //! GPUI's `surface()` element composites only 8-bit 4:2:0 YUV video frames,
 //! so the viewport is not drawn through GPUI at all. The window's GPUI layer is
 //! transparent and the engine presents to a `CAMetalLayer` underneath it, with
-//! its own drawable and its own pacing — the overlay arrangement the egui
-//! editor has, where the middle of the window paints nothing. The panels cover
-//! the edges of the engine's frame.
+//! its own drawable and its own pacing, so the middle of the window paints
+//! nothing and the panels cover the edges of the engine's frame.
 //!
 //! Also the two things a look with the mouse needs that GPUI does not give:
 //! raw motion, and a cursor held in place. GPUI reports where the pointer is,

@@ -15,8 +15,9 @@
 //! a row's menu, a rename (one undoable edit of `Name`, kept on Enter or when
 //! the field loses the keys, and nothing if it is left empty), and a drag that drops
 //! a row onto another to reparent it, or onto the tree's empty space to make
-//! it a root. A row cannot be dropped between two others, for the reason the
-//! egui tree gives: siblings have no order of their own.
+//! it a root. A row cannot be dropped between two others: siblings have no
+//! order of their own, only their slots in the ECS, and a scene file writes
+//! them sorted by id.
 
 use std::collections::HashSet;
 
