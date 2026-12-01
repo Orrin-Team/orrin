@@ -18,7 +18,9 @@
 //! values copied from the same component, or removes it. A field search above
 //! the cards narrows them to the rows whose label matches, or to whole cards
 //! whose name does — Unreal's Details search. A component is added from every
-//! registered one the entity lacks, grouped as `editor::catalog` files them.
+//! registered one the entity lacks, grouped as `editor::catalog` files them and
+//! searched as Unity's Add Component is: typed into at once, Enter taking the
+//! first match.
 //! All of it is the session's requests and edits. A text value is a field that keeps its
 //! text on Enter or when it loses the keys.
 
@@ -70,6 +72,10 @@ pub struct Inspector {
     /// A component's values as Copy values took them, for Paste values.
     copied: Option<(ComponentId, Value)>,
     search: Option<gpui_kit::Entity<InputState>>,
+    /// Add component's search while its list is open.
+    adding: Option<gpui_kit::Entity<InputState>>,
+    /// What Add component offers the entity shown, for Enter to take.
+    addable: Vec<(orrin_core::editor::catalog::Group, ComponentId, String)>,
     /// Whether the Render tab shows every field under its effects.
     render_advanced: bool,
     /// The text fields of the entity shown, by component and path, made the
@@ -259,8 +265,11 @@ pub fn render(
         );
     }
 
-    body = body.child(
-        div()
+    // Unity's Add Component: a searchable list by category, typed into at
+    // once, Enter taking the first match.
+    let adding = workspace.inspector.adding.clone();
+    let foot = match adding {
+        None => div()
             .border_t_1()
             .border_color(theme::hairline())
             .p_3()
@@ -271,29 +280,126 @@ pub fn render(
                     .ghost()
                     .small()
                     .w_full()
-                    .dropdown_menu(move |mut menu, _, _| {
-                        let mut heading = None;
-                        for (group, id, name) in &missing {
-                            if heading != Some(*group) {
-                                heading = Some(*group);
-                                menu = menu.label(group.label());
-                            }
-                            let (workspace, id) = (weak.clone(), id.clone());
-                            menu = menu.item(PopupMenuItem::new(name.clone()).on_click(
-                                move |_, _, cx| {
-                                    let _ = workspace.update(cx, |this, cx| {
-                                        this.session
-                                            .state
-                                            .request_add_component(entity, id.clone());
-                                        cx.notify();
-                                    });
-                                },
-                            ));
-                        }
-                        menu
-                    }),
-            ),
-    );
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        let field = cx
+                            .new(|cx| InputState::new(window, cx).placeholder("Search components"));
+                        field.update(cx, |field, cx| field.focus(window, cx));
+                        cx.subscribe_in(
+                            &field,
+                            window,
+                            |this, field, event: &InputEvent, window, cx| match event {
+                                InputEvent::Change => cx.notify(),
+                                InputEvent::PressEnter { .. } => {
+                                    let query = field.read(cx).value().trim().to_lowercase();
+                                    let first = this
+                                        .inspector
+                                        .addable
+                                        .iter()
+                                        .find(|(_, _, name)| name.to_lowercase().contains(&query))
+                                        .map(|(_, id, _)| id.clone());
+                                    if let (Some(id), Some(entity)) =
+                                        (first, this.session.state.selection.primary())
+                                    {
+                                        this.session.state.request_add_component(entity, id);
+                                    }
+                                    this.inspector.adding = None;
+                                    this.focus_root(window, cx);
+                                    cx.notify();
+                                }
+                                InputEvent::Blur | InputEvent::Focus => {}
+                            },
+                        )
+                        .detach();
+                        this.inspector.adding = Some(field);
+                        cx.notify();
+                    })),
+            )
+            .into_any_element(),
+        Some(field) => {
+            let query = field.read(cx).value().trim().to_lowercase();
+            let mut list = v_flex().max_h(px(280.)).gap_px();
+            let mut heading = None;
+            let mut shown = 0;
+            for (group, id, name) in &missing {
+                if !query.is_empty() && !name.to_lowercase().contains(&query) {
+                    continue;
+                }
+                if heading != Some(*group) {
+                    heading = Some(*group);
+                    list = list.child(
+                        div()
+                            .px_2()
+                            .pt_1p5()
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme::faint())
+                            .child(group.label()),
+                    );
+                }
+                let id = id.clone();
+                list = list.child(
+                    div()
+                        .id(SharedString::from(format!("add-{name}")))
+                        .h(theme::ROW)
+                        .px_2()
+                        .flex()
+                        .items_center()
+                        .rounded(px(4.))
+                        .when(shown == 0 && !query.is_empty(), |this| {
+                            this.bg(theme::selection())
+                        })
+                        .hover(|this| this.bg(theme::raised()))
+                        .child(SharedString::from(name.clone()))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.session.state.request_add_component(entity, id.clone());
+                            this.inspector.adding = None;
+                            this.focus_root(window, cx);
+                            cx.notify();
+                        })),
+                );
+                shown += 1;
+            }
+            v_flex()
+                .border_t_1()
+                .border_color(theme::hairline())
+                .p_2()
+                .gap_1()
+                .child(
+                    h_flex()
+                        .gap_1()
+                        .child(div().flex_1().child(Input::new(&field).small()))
+                        .child(
+                            Button::new("add-cancel")
+                                .icon(gpui_kit::assets::IconName::Close)
+                                .ghost()
+                                .xsmall()
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.inspector.adding = None;
+                                    this.focus_root(window, cx);
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("add-list")
+                        .overflow_y_scroll()
+                        .max_h(px(280.))
+                        .child(list),
+                )
+                .when(shown == 0, |this| {
+                    this.child(
+                        div()
+                            .px_2()
+                            .text_color(theme::faint())
+                            .child("No component by that name"),
+                    )
+                })
+                .into_any_element()
+        }
+    };
+    workspace.inspector.addable = missing;
+    body = body.child(foot);
     div()
         .id("inspector")
         .flex_1()
