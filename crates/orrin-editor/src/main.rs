@@ -16,6 +16,8 @@ mod host;
 #[cfg(target_os = "macos")]
 mod keys;
 #[cfg(target_os = "macos")]
+mod layout;
+#[cfg(target_os = "macos")]
 mod panels;
 #[cfg(target_os = "macos")]
 mod theme;

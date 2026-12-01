@@ -41,6 +41,14 @@ actions!(
         OpenSettings,
         CloseSettings,
         SaveShader,
+        ResetLayout,
+        ShowScene,
+        ShowInspector,
+        ShowRender,
+        ShowConsole,
+        ShowProfiler,
+        ShowAssets,
+        ShowShader,
     ]
 );
 
@@ -110,6 +118,16 @@ pub fn install(cx: &mut App) {
         Menu::new("View").items([
             MenuItem::action("Command palette", OpenPalette),
             MenuItem::action("Frame selection", Frame),
+            MenuItem::separator(),
+            MenuItem::action("Scene", ShowScene),
+            MenuItem::action("Inspector", ShowInspector),
+            MenuItem::action("Render", ShowRender),
+            MenuItem::action("Console", ShowConsole),
+            MenuItem::action("Profiler", ShowProfiler),
+            MenuItem::action("Assets", ShowAssets),
+            MenuItem::action("Shader", ShowShader),
+            MenuItem::separator(),
+            MenuItem::action("Reset layout", ResetLayout),
         ]),
     ]);
 }

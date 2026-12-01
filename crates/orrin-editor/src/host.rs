@@ -4,7 +4,9 @@
 //! so the viewport is not drawn through GPUI at all. The window's GPUI layer is
 //! transparent and the engine presents to a `CAMetalLayer` underneath it, with
 //! its own drawable and its own pacing, so the middle of the window paints
-//! nothing and the panels cover the edges of the engine's frame.
+//! nothing. The engine's view is moved to wherever the viewport panel is laid
+//! out, so the frame is exactly the viewport's size and its centre is the
+//! camera's.
 //!
 //! Also the two things a look with the mouse needs that GPUI does not give:
 //! raw motion, and a cursor held in place. GPUI reports where the pointer is,
@@ -44,10 +46,7 @@ impl EngineView {
             .expect("GPUI's view sits inside the window's content view");
 
         let view = NSView::initWithFrame(NSView::alloc(mtm), content.bounds());
-        view.setAutoresizingMask(
-            NSAutoresizingMaskOptions::ViewWidthSizable
-                | NSAutoresizingMaskOptions::ViewHeightSizable,
-        );
+        view.setAutoresizingMask(NSAutoresizingMaskOptions::empty());
         content.addSubview_positioned_relativeTo(
             &view,
             NSWindowOrderingMode::Below,
@@ -58,6 +57,32 @@ impl EngineView {
 
     pub fn ns_view(&self) -> NonNull<c_void> {
         NonNull::from(&*self.view).cast()
+    }
+
+    /// Lay the view over `frame`, given in the window's points from its top
+    /// left as GPUI measures, or hide it when no viewport is on screen.
+    pub fn place(&self, frame: Option<gpui_kit::Bounds<gpui_kit::Pixels>>) {
+        let Some(frame) = frame else {
+            self.view.setHidden(true);
+            return;
+        };
+        // SAFETY: on the main thread, against the view this owns.
+        let Some(content) = (unsafe { self.view.superview() }) else {
+            return;
+        };
+        // AppKit's content view counts up from the bottom.
+        let height = content.bounds().size.height;
+        let top = f64::from(f32::from(frame.origin.y));
+        let tall = f64::from(f32::from(frame.size.height));
+        let rect = objc2_foundation::NSRect::new(
+            objc2_foundation::NSPoint::new(
+                f64::from(f32::from(frame.origin.x)),
+                height - top - tall,
+            ),
+            objc2_foundation::NSSize::new(f64::from(f32::from(frame.size.width)), tall),
+        );
+        self.view.setFrame(rect);
+        self.view.setHidden(false);
     }
 }
 

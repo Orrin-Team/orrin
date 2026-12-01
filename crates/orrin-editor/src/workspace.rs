@@ -10,10 +10,9 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
 use gpui_kit::component::{Disableable, Selectable, Sizable, h_flex, v_flex};
 use gpui_kit::{
-    App, Context, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
+    App, Bounds, Context, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
     KeyUpEvent, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent, SharedString,
     StatefulInteractiveElement, Styled, Window, WindowControlArea, div, px,
@@ -32,6 +31,7 @@ use orrin_core::scene::{Camera, InputState, Play, PlayState, PresentSettings};
 use orrin_core::stats::FrameStats;
 
 use crate::host::{EngineView, RawMotion};
+use crate::layout::{Kind, Layout, Layouts};
 use crate::panels::assets::{self, Assets};
 use crate::panels::console::{self, Console};
 use crate::panels::hierarchy::{self, Hierarchy};
@@ -46,9 +46,6 @@ use crate::{commands, keys, theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use orrin_core::editor::state::{GizmoMode, SceneRequest};
 
-const LEFT_PANEL: Pixels = px(260.);
-const RIGHT_PANEL: Pixels = px(300.);
-const BOTTOM_PANEL: Pixels = px(200.);
 /// The macOS traffic lights sit in the title bar's first stretch.
 const TRAFFIC_LIGHTS: Pixels = px(78.);
 
@@ -91,8 +88,9 @@ pub struct Workspace {
     pub(crate) inspector: Inspector,
     pub(crate) console: Console,
     pub(crate) assets: Assets,
-    bottom: Bottom,
-    side: Side,
+    pub(crate) layouts: Layouts,
+    /// Where the engine's view was last put, so it moves only on a change.
+    placed: Option<Bounds<Pixels>>,
     pub(crate) palette: Option<Palette>,
     pub(crate) settings_dialog: Option<SettingsDialog>,
     pub(crate) shader: Option<ShaderDoc>,
@@ -104,22 +102,6 @@ pub struct Workspace {
         orrin_registry::AssetId,
         gpui_kit::Entity<gpui_kit::component::input::InputState>,
     )>,
-}
-
-/// Which tool the region right of the viewport shows.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Side {
-    Inspector,
-    Render,
-}
-
-/// Which tool the region under the viewport shows.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Bottom {
-    Console,
-    Assets,
-    Profiler,
-    Shader,
 }
 
 #[derive(Default)]
@@ -155,7 +137,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Self {
         let view = EngineView::below(window);
-        let extent = extent(window);
+        // The viewport's real size arrives with the first layout.
+        let extent = [640, 360];
 
         // Before the drawable exists, so the saved present mode is the one it
         // is built with rather than a recreate on the first frame.
@@ -209,6 +192,21 @@ impl Workspace {
         });
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        let settings_dir = session
+            .settings
+            .file()
+            .and_then(|file| file.parent().map(std::path::Path::to_path_buf));
+        let layouts = Layouts::new(cx.entity().downgrade(), settings_dir, window, cx);
+        cx.subscribe(
+            &layouts.area,
+            |this, _, event: &gpui_kit::component::dock::DockEvent, cx| {
+                if matches!(event, gpui_kit::component::dock::DockEvent::LayoutChanged) {
+                    this.layouts.dirty = Some(Instant::now());
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
         Self {
             renderer,
             session,
@@ -231,8 +229,8 @@ impl Workspace {
             inspector: Inspector::default(),
             console: Console::default(),
             assets: Assets::default(),
-            bottom: Bottom::Console,
-            side: Side::Inspector,
+            layouts,
+            placed: None,
             palette: None,
             settings_dialog: None,
             shader: None,
@@ -250,10 +248,18 @@ impl Workspace {
 
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.last_tick = Instant::now();
-        let extent = extent(window);
-        if extent != self.renderer.extent() && extent[0] > 0 && extent[1] > 0 {
-            self.renderer.resize(extent);
+        let placed = self.layouts.viewport(cx);
+        if placed != self.placed {
+            self._view.place(placed);
+            self.placed = placed;
         }
+        if let Some(bounds) = placed {
+            let extent = extent(bounds, window.scale_factor());
+            if extent != self.renderer.extent() && extent[0] > 0 && extent[1] > 0 {
+                self.renderer.resize(extent);
+            }
+        }
+        self.layouts.save_when_settled(cx);
         let Self {
             renderer,
             session,
@@ -300,19 +306,26 @@ impl Workspace {
         let history_before = session.state.history.version();
         let asking_before = session.state.pending_close() || session.state.pending_open().is_some();
         // Before the session applies the edits the panels raised.
-        let size = window.viewport_size();
-        let to_flat = |at: Point<Pixels>| glam::Vec2::new(f32::from(at.x), f32::from(at.y));
+        // The scene's tools work in the viewport's own points, the space its
+        // frame is drawn in.
+        let area = self.placed.unwrap_or_default();
+        let to_flat = |at: Point<Pixels>| {
+            glam::Vec2::new(
+                f32::from(at.x - area.origin.x),
+                f32::from(at.y - area.origin.y),
+            )
+        };
         let seen = viewport::frame(
             &runtime.world,
             &mut session.state,
             &viewport::Pointer {
                 screen: flat::Rect {
                     min: glam::Vec2::ZERO,
-                    max: to_flat(gpui_kit::point(size.width, size.height)),
+                    max: glam::Vec2::new(f32::from(area.size.width), f32::from(area.size.height)),
                 },
                 pixels_per_point: window.scale_factor(),
                 pos: pointer.map(to_flat),
-                over_scene: scene.over && !scene.over_tools,
+                over_scene: scene.over && !scene.over_tools && self.placed.is_some(),
                 down: scene.down,
                 pressed: std::mem::take(&mut scene.pressed),
                 click: scene.click.take().map(to_flat),
@@ -358,7 +371,10 @@ impl Workspace {
         overlay.wireframe = session.state.wireframe;
         overlay.material_previews = std::mem::take(&mut session.state.material_previews);
         overlay.pixels_per_point = window.scale_factor();
-        runtime.render(renderer, Some(overlay));
+        // With no viewport on screen there is no drawable to wait for.
+        if self.placed.is_some() {
+            runtime.render(renderer, Some(overlay));
+        }
         let reading = Instant::now();
         if let Some(taken) = renderer.take_screenshot() {
             session.screenshot_taken(taken, reading.elapsed());
@@ -418,40 +434,6 @@ impl Workspace {
             selection.set(entity);
         }
         cx.notify();
-    }
-
-    fn bottom_tabs(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
-        let tab = |id: &'static str, label: &'static str, of: Bottom| {
-            let active = self.bottom == of;
-            div()
-                .id(id)
-                .px_1p5()
-                .py_0p5()
-                .rounded(px(4.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(if active {
-                    theme::text()
-                } else {
-                    theme::faint()
-                })
-                .when(!active, |this| {
-                    this.hover(|this| this.text_color(theme::muted()))
-                })
-                .child(label)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.bottom = of;
-                    cx.notify();
-                }))
-        };
-        h_flex()
-            .gap_2()
-            .child(tab("tab-console", "Console", Bottom::Console))
-            .child(tab("tab-assets", "Assets", Bottom::Assets))
-            .child(tab("tab-profiler", "Profiler", Bottom::Profiler))
-            .when(self.shader.is_some(), |this| {
-                this.child(tab("tab-shader", "Shader", Bottom::Shader))
-            })
-            .into_any_element()
     }
 
     /// Where a scene file dialog starts: the open scene's folder, else the
@@ -536,7 +518,7 @@ impl Workspace {
     ) {
         shader::open(self, id, name, window, cx);
         if self.shader.is_some() {
-            self.bottom = Bottom::Shader;
+            self.layouts.show(Kind::Shader, window, cx);
         }
     }
 
@@ -548,11 +530,12 @@ impl Workspace {
     /// The marquee and a gizmo drag's readout, drawn over everything in
     /// window coordinates, which is the space the scene's tools report in.
     fn feedback_layer(&self) -> Option<gpui_kit::AnyElement> {
+        let origin = self.placed?.origin;
         let marquee = self.feedback.marquee.map(|rect| {
             div()
                 .absolute()
-                .left(px(rect.min.x))
-                .top(px(rect.min.y))
+                .left(origin.x + px(rect.min.x))
+                .top(origin.y + px(rect.min.y))
                 .w(px(rect.width()))
                 .h(px(rect.height()))
                 .bg(theme::selection())
@@ -591,36 +574,6 @@ impl Workspace {
                 .children(readout)
                 .into_any_element(),
         )
-    }
-
-    fn side_tabs(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
-        let tab = |id: &'static str, label: &'static str, of: Side| {
-            let active = self.side == of;
-            div()
-                .id(id)
-                .px_1p5()
-                .py_0p5()
-                .rounded(px(4.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(if active {
-                    theme::text()
-                } else {
-                    theme::faint()
-                })
-                .when(!active, |this| {
-                    this.hover(|this| this.text_color(theme::muted()))
-                })
-                .child(label)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.side = of;
-                    cx.notify();
-                }))
-        };
-        h_flex()
-            .gap_2()
-            .child(tab("tab-inspector", "Inspector", Side::Inspector))
-            .child(tab("tab-render", "Render", Side::Render))
-            .into_any_element()
     }
 
     /// The scripts' build, as a dot and a word. A green build waiting to be
@@ -708,9 +661,10 @@ impl Workspace {
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, _: &mut Context<Self>) {
         let scale = window.scale_factor();
+        let origin = self.placed.unwrap_or_default().origin;
         let at = (
-            f32::from(event.position.x) * scale,
-            f32::from(event.position.y) * scale,
+            f32::from(event.position.x - origin.x) * scale,
+            f32::from(event.position.y - origin.y) * scale,
         );
         self.pointer = Some(event.position);
         self.input().move_cursor(at);
@@ -822,13 +776,28 @@ impl Workspace {
                     .on_click(cx.listener(|this, _, _, _| this.session.state.request_step())),
             );
 
+        // Godot's and Blender's workspace tabs: each is a whole arrangement
+        // of the panels, kept as the user last left it.
+        let current = self.layouts.current;
+        let switcher = h_flex().gap_0p5().children(Layout::ALL.map(|layout| {
+            Button::new(layout.title())
+                .label(layout.title())
+                .ghost()
+                .small()
+                .selected(layout == current)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.layouts.switch(layout, window, cx);
+                    cx.notify();
+                }))
+        }));
+
         h_flex()
             .id("title-bar")
             .window_control_area(WindowControlArea::Drag)
             .h(theme::TITLE_BAR)
             .flex_none()
             .pl(TRAFFIC_LIGHTS)
-            .pr_3()
+            .pr_2()
             .items_center()
             .bg(theme::chrome())
             .border_b_1()
@@ -840,23 +809,33 @@ impl Workspace {
                     .font_weight(FontWeight::MEDIUM)
                     .child(title),
             )
-            .child(transport)
+            .child(switcher)
             .child(
-                div()
+                h_flex()
                     .flex_1()
-                    .flex()
                     .justify_end()
                     .gap_4()
                     .items_center()
                     .children(self.scripts_status(cx))
-                    .font_family(theme::MONO)
-                    .text_size(px(11.))
-                    .text_color(theme::faint())
-                    .child(self.stats.text.clone()),
+                    .child(
+                        div()
+                            .font_family(theme::MONO)
+                            .text_size(px(11.))
+                            .text_color(theme::faint())
+                            .child(self.stats.text.clone()),
+                    )
+                    .child(transport),
             )
     }
 
     fn viewport(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let slot = self.layouts.viewport_slot();
+        let measure = gpui_kit::canvas(
+            move |bounds, _, _| slot.bounds.set(Some(bounds)),
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full();
         // Paints nothing: the engine's frame shows through.
         div()
             .id("viewport")
@@ -879,6 +858,7 @@ impl Workspace {
             .on_key_down(cx.listener(Self::key_down))
             .on_key_up(cx.listener(Self::key_up))
             .on_modifiers_changed(cx.listener(Self::modifiers))
+            .child(measure)
             .when(self.play_state() == PlayState::Editing, |this| {
                 this.child(tools::render(self, cx))
             })
@@ -896,48 +876,47 @@ impl Workspace {
     }
 }
 
+impl Workspace {
+    /// One dock panel's body; `layout::PanelView` is the shell around it.
+    pub(crate) fn render_panel(
+        &mut self,
+        kind: Kind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let none = || div().into_any_element();
+        let body = match kind {
+            Kind::Viewport => return self.viewport(cx).into_any_element(),
+            Kind::Scene => hierarchy::render(self, cx).into_any_element(),
+            Kind::Inspector => match self.inspecting_asset {
+                Some(id) => import::render(self, id, window, cx),
+                None => inspector::render(self, window, cx),
+            },
+            Kind::Render => inspector::render_settings(self, window, cx),
+            Kind::Console => console::render(self, none(), cx),
+            Kind::Assets => assets::render(self, none(), cx),
+            Kind::Profiler => profiler::render(self, none(), cx),
+            Kind::Shader if self.shader.is_some() => shader::render(self, none(), cx),
+            Kind::Shader => v_flex()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .text_color(theme::faint())
+                .child("Double-click a shader in Assets to edit it")
+                .into_any_element(),
+        };
+        v_flex()
+            .size_full()
+            .bg(theme::surface())
+            .child(body)
+            .into_any_element()
+    }
+}
+
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let query = self.hierarchy.filter.read(cx).value();
         self.hierarchy.refresh(&mut self.runtime.world, &query);
-        let scene = panel("Scene").child(hierarchy::render(self, cx));
-        let tabs = self.bottom_tabs(cx);
-        let bottom = match self.bottom {
-            Bottom::Console => console::render(self, tabs, cx),
-            Bottom::Assets => assets::render(self, tabs, cx),
-            Bottom::Profiler => profiler::render(self, tabs, cx),
-            Bottom::Shader => shader::render(self, tabs, cx),
-        };
-        let console = div().size_full().bg(theme::surface()).child(bottom);
-        // The viewport's slot paints nothing: the engine's frame shows through.
-        let centre = v_resizable("centre")
-            .child(resizable_panel().child(self.viewport(cx)))
-            .child(
-                resizable_panel()
-                    .size(BOTTOM_PANEL)
-                    .size_range(px(90.)..px(640.))
-                    .child(console),
-            );
-        let side_tabs = self.side_tabs(cx);
-        let side_body = match self.side {
-            Side::Inspector => match self.inspecting_asset {
-                Some(id) => import::render(self, id, window, cx),
-                None => inspector::render(self, window, cx),
-            },
-            Side::Render => inspector::render_settings(self, window, cx),
-        };
-        let inspector = v_flex()
-            .size_full()
-            .bg(theme::surface())
-            .child(
-                h_flex()
-                    .h(px(34.))
-                    .flex_none()
-                    .px_3()
-                    .items_center()
-                    .child(side_tabs),
-            )
-            .child(side_body);
         let feedback = self.feedback_layer();
         v_flex()
             .id("workspace")
@@ -1017,6 +996,40 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &commands::ReloadScripts, _, _| {
                 this.session.state.request_script_reload();
             }))
+            .on_action(cx.listener(|this, _: &commands::ResetLayout, window, cx| {
+                this.layouts.reset(window, cx);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &commands::ShowScene, window, cx| {
+                this.layouts.show(Kind::Scene, window, cx);
+                cx.notify();
+            }))
+            .on_action(
+                cx.listener(|this, _: &commands::ShowInspector, window, cx| {
+                    this.layouts.show(Kind::Inspector, window, cx);
+                    cx.notify();
+                }),
+            )
+            .on_action(cx.listener(|this, _: &commands::ShowRender, window, cx| {
+                this.layouts.show(Kind::Render, window, cx);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &commands::ShowConsole, window, cx| {
+                this.layouts.show(Kind::Console, window, cx);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &commands::ShowProfiler, window, cx| {
+                this.layouts.show(Kind::Profiler, window, cx);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &commands::ShowAssets, window, cx| {
+                this.layouts.show(Kind::Assets, window, cx);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &commands::ShowShader, window, cx| {
+                this.layouts.show(Kind::Shader, window, cx);
+                cx.notify();
+            }))
             // Window-wide, so a drag that leaves the field it started on keeps
             // going and a release anywhere ends it.
             .capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, _, _| {
@@ -1036,43 +1049,12 @@ impl Render for Workspace {
             .text_size(theme::TEXT_SIZE)
             .text_color(theme::text())
             .child(self.title_bar(cx))
-            .child(
-                div().flex_1().min_h_0().child(
-                    h_resizable("columns")
-                        .child(
-                            resizable_panel()
-                                .size(LEFT_PANEL)
-                                .size_range(px(180.)..px(520.))
-                                .child(scene),
-                        )
-                        .child(resizable_panel().child(centre))
-                        .child(
-                            resizable_panel()
-                                .size(RIGHT_PANEL)
-                                .size_range(px(220.)..px(560.))
-                                .child(inspector),
-                        ),
-                ),
-            )
+            .child(div().flex_1().min_h_0().child(self.layouts.area.clone()))
             .children(feedback)
             .children(palette::render(self, cx))
             .children(settings::render(self, window, cx))
             .children(unsaved::render(self, cx))
     }
-}
-
-fn panel(title: &'static str) -> gpui_kit::Div {
-    v_flex().size_full().bg(theme::surface()).child(
-        div()
-            .h(px(34.))
-            .flex_none()
-            .flex()
-            .items_center()
-            .px_3()
-            .text_color(theme::muted())
-            .font_weight(FontWeight::MEDIUM)
-            .child(title),
-    )
 }
 
 fn readout(stats: &FrameStats) -> String {
@@ -1091,13 +1073,11 @@ fn button_index(button: MouseButton) -> Option<u32> {
     }
 }
 
-/// The window's size in device pixels, which the renderer's drawable is.
-fn extent(window: &Window) -> [u32; 2] {
-    let size = window.viewport_size();
-    let scale = window.scale_factor();
+/// The viewport's size in device pixels, which the renderer's drawable is.
+fn extent(bounds: Bounds<Pixels>, scale: f32) -> [u32; 2] {
     [
-        (f32::from(size.width) * scale).round() as u32,
-        (f32::from(size.height) * scale).round() as u32,
+        (f32::from(bounds.size.width) * scale).round() as u32,
+        (f32::from(bounds.size.height) * scale).round() as u32,
     ]
 }
 
