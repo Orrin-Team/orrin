@@ -33,8 +33,10 @@ use crate::host::EngineView;
 use crate::panels::console::{self, Console};
 use crate::panels::hierarchy::{self, Hierarchy};
 use crate::panels::inspector::{self, Inspector};
+use crate::panels::tools;
 use crate::{commands, keys, theme};
-use orrin_core::editor::state::SceneRequest;
+use gpui_kit::prelude::FluentBuilder as _;
+use orrin_core::editor::state::{GizmoMode, SceneRequest};
 
 const LEFT_PANEL: Pixels = px(260.);
 const RIGHT_PANEL: Pixels = px(300.);
@@ -304,10 +306,25 @@ impl Workspace {
         self.camera.wheel(y, false);
     }
 
-    fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, _: &mut Context<Self>) {
+    fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(code) = keys::engine_code(&event.keystroke.key) {
             self.input().press(code);
             self.camera.key(code, true, false);
+        }
+        let bare = !event.keystroke.modifiers.modified();
+        let live = self.play_state() != PlayState::Editing;
+        if bare && !live && !self.camera.looking() {
+            let mode = match event.keystroke.key.as_str() {
+                "q" => Some(GizmoMode::Select),
+                "w" => Some(GizmoMode::Move),
+                "e" => Some(GizmoMode::Rotate),
+                "r" => Some(GizmoMode::Scale),
+                _ => None,
+            };
+            if let Some(mode) = mode {
+                self.session.state.gizmo_mode = mode;
+                cx.notify();
+            }
         }
     }
 
@@ -415,7 +432,9 @@ impl Workspace {
         // Paints nothing: the engine's frame shows through.
         div()
             .id("viewport")
+            .key_context(commands::scene())
             .track_focus(&self.viewport_focus)
+            .relative()
             .size_full()
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::mouse_down))
@@ -431,6 +450,9 @@ impl Workspace {
             .on_key_down(cx.listener(Self::key_down))
             .on_key_up(cx.listener(Self::key_up))
             .on_modifiers_changed(cx.listener(Self::modifiers))
+            .when(self.play_state() == PlayState::Editing, |this| {
+                this.child(tools::render(self, cx))
+            })
     }
 }
 

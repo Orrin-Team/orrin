@@ -3,10 +3,15 @@
 //!
 //! Every command raises the same `EditorState::request_*` its egui button and
 //! the remote raise, so Play still forks the scene and Undo still steps the
-//! history whichever editor or agent asked. Bindings live in the `Workspace`
-//! context; a text field binds its own editing keys deeper, and the deeper
-//! binding wins, so Backspace in the filter edits the filter rather than
-//! deleting the selection.
+//! history whichever editor or agent asked.
+//!
+//! Two contexts. `Workspace` is the window, for chords that mean the same
+//! wherever the keyboard is: save, undo, play. `Scene` is carried by the
+//! viewport and the scene tree alone, for everything that acts on the
+//! selection and every bare key — a single letter bound window-wide would be
+//! taken from a text field before the field saw it. Q, W, E and R are not
+//! bindings at all: they are also the fly camera's while it looks, so the
+//! viewport reads them itself and picks a tool only when it is not looking.
 
 use gpui_kit::{App, KeyBinding, Menu, MenuItem, actions};
 
@@ -32,6 +37,7 @@ actions!(
 );
 
 const CONTEXT: &str = "Workspace";
+const SCENE: &str = "Scene";
 
 pub fn install(cx: &mut App) {
     cx.bind_keys([
@@ -39,14 +45,14 @@ pub fn install(cx: &mut App) {
         KeyBinding::new("cmd-s", Save, Some(CONTEXT)),
         KeyBinding::new("cmd-z", Undo, Some(CONTEXT)),
         KeyBinding::new("cmd-shift-z", Redo, Some(CONTEXT)),
-        KeyBinding::new("backspace", Delete, Some(CONTEXT)),
-        KeyBinding::new("delete", Delete, Some(CONTEXT)),
-        KeyBinding::new("cmd-d", Duplicate, Some(CONTEXT)),
-        KeyBinding::new("cmd-c", Copy, Some(CONTEXT)),
-        KeyBinding::new("cmd-v", Paste, Some(CONTEXT)),
-        KeyBinding::new("f", Frame, Some(CONTEXT)),
-        KeyBinding::new("cmd-a", SelectAll, Some(CONTEXT)),
-        KeyBinding::new("escape", SelectNone, Some(CONTEXT)),
+        KeyBinding::new("backspace", Delete, Some(SCENE)),
+        KeyBinding::new("delete", Delete, Some(SCENE)),
+        KeyBinding::new("cmd-d", Duplicate, Some(SCENE)),
+        KeyBinding::new("cmd-c", Copy, Some(SCENE)),
+        KeyBinding::new("cmd-v", Paste, Some(SCENE)),
+        KeyBinding::new("f", Frame, Some(SCENE)),
+        KeyBinding::new("cmd-a", SelectAll, Some(SCENE)),
+        KeyBinding::new("escape", SelectNone, Some(SCENE)),
         KeyBinding::new("cmd-p", Play, Some(CONTEXT)),
         KeyBinding::new("cmd-shift-p", Pause, Some(CONTEXT)),
         KeyBinding::new("cmd-alt-p", Step, Some(CONTEXT)),
@@ -82,4 +88,9 @@ pub fn install(cx: &mut App) {
 /// The key context the workspace's root carries.
 pub fn context() -> &'static str {
     CONTEXT
+}
+
+/// The key context of the viewport and the scene tree.
+pub fn scene() -> &'static str {
+    SCENE
 }

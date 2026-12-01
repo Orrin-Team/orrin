@@ -30,6 +30,8 @@ const INDENT: f32 = 14.;
 
 pub struct Hierarchy {
     pub filter: Entity<InputState>,
+    /// Held while the tree has the keys, so the scene's commands reach it.
+    focus: gpui_kit::FocusHandle,
     closed: HashSet<orrin_ecs::Entity>,
     rows: Vec<Row>,
     /// Every row shown, in order, for a Shift-click's range.
@@ -57,6 +59,7 @@ impl Hierarchy {
         .detach();
         Self {
             filter,
+            focus: cx.focus_handle(),
             closed: HashSet::new(),
             rows: Vec::new(),
             order: Vec::new(),
@@ -126,6 +129,9 @@ impl Hierarchy {
 pub fn render(workspace: &mut Workspace, cx: &mut Context<Workspace>) -> impl IntoElement {
     let count = workspace.hierarchy.rows.len();
     v_flex()
+        .id("scene-tree")
+        .key_context(crate::commands::scene())
+        .track_focus(&workspace.hierarchy.focus)
         .flex_1()
         .min_h_0()
         .child(
@@ -198,7 +204,8 @@ fn row_element(ix: usize, row: Row, selected: bool, cx: &mut Context<Workspace>)
         .when(!selected, |this| {
             this.hover(|this| this.bg(theme::raised()).text_color(theme::text()))
         })
-        .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+            window.focus(&this.hierarchy.focus, cx);
             this.click_entity(entity, event.modifiers(), cx);
         }))
         .child(disclosure)

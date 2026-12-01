@@ -22,6 +22,12 @@ icon_assets!(
         MousePointerClick,
         ScrollText,
         Trash,
+        MousePointer2,
+        Move3d,
+        Rotate3d,
+        Scale3d,
+        Globe,
+        Magnet,
     ]
 );
 
