@@ -324,6 +324,7 @@ impl Layouts {
         // or an IDE's does, rather than from the group's menu.
         if let Some(skin) = made {
             skin.set_close_button_visible(true, cx);
+            skin.set_panel_style(gpui_kit::component::dock::PanelStyle::TabBar, cx);
         }
         let file = settings_dir.map(|dir| dir.join(FILE));
         let saved = file.as_deref().map(read).unwrap_or_default();
@@ -646,6 +647,76 @@ impl gpui_kit::component::dock::DockAreaRenderer for Skin {
     }
 
     fn tab_group_renderer(&self) -> Rc<dyn gpui_kit::component::dock::TabGroupRenderer> {
-        self.0.tab_group_renderer()
+        Rc::new(Groups(self.0.tab_group_renderer()))
+    }
+}
+
+/// The skin's tab groups, with every panel on a tab of its own — so a panel
+/// alone in its group closes from its tab's × like every other, as Unity
+/// draws a lone window — except the viewport, which needs no name over it.
+struct Groups(Rc<dyn gpui_kit::component::dock::TabGroupRenderer>);
+
+impl gpui_kit::component::dock::TabGroupRenderer for Groups {
+    fn frame(
+        &self,
+        group: &gpui_kit::component::dock::TabGroupContext,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> gpui_kit::Stateful<gpui_kit::Div> {
+        self.0.frame(group, window, cx)
+    }
+
+    fn content_frame(
+        &self,
+        group: &gpui_kit::component::dock::TabGroupContext,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> gpui_kit::Stateful<gpui_kit::Div> {
+        self.0.content_frame(group, window, cx)
+    }
+
+    fn render_tab_bar(
+        &self,
+        group: &gpui_kit::component::dock::TabGroupContext,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> gpui_kit::AnyElement {
+        let mut visible = group.panels().iter().filter(|panel| panel.visible(cx));
+        let alone = match (visible.next(), visible.next()) {
+            (Some(panel), None) => Some(panel.panel_name(cx)),
+            _ => None,
+        };
+        if alone == Some(Kind::Viewport.id()) {
+            return div().into_any_element();
+        }
+        self.0.render_tab_bar(group, window, cx)
+    }
+
+    fn render_active_panel(
+        &self,
+        panel: gpui_kit::AnyView,
+        group: &gpui_kit::component::dock::TabGroupContext,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> gpui_kit::AnyElement {
+        self.0.render_active_panel(panel, group, window, cx)
+    }
+
+    fn render_drop_indicator(
+        &self,
+        indicator: gpui_kit::component::dock::DropIndicator,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<gpui_kit::AnyElement> {
+        self.0.render_drop_indicator(indicator, window, cx)
+    }
+
+    fn render_empty(
+        &self,
+        group: &gpui_kit::component::dock::TabGroupContext,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<gpui_kit::AnyElement> {
+        self.0.render_empty(group, window, cx)
     }
 }
