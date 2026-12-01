@@ -712,3 +712,56 @@ fn compact(value: f64) -> String {
         text.to_owned()
     }
 }
+
+/// The scene's render settings: the one entity carrying `RenderSettings`,
+/// drawn and edited as the inspector draws any component, or the offer to give
+/// the scene some.
+pub fn render_settings(workspace: &mut Workspace, cx: &mut Context<Workspace>) -> AnyElement {
+    let id = orrin_core::scene::registry::RENDER_SETTINGS;
+    let world = &workspace.runtime.world;
+    let carrier = workspace.runtime.registry.get(&id).and_then(|vtable| {
+        world
+            .entities()
+            .find(|&entity| vtable.has(world, entity))
+            .and_then(|entity| Some((entity, vtable.read(world, entity)?)))
+    });
+    let Some((entity, value)) = carrier else {
+        return v_flex()
+            .px_3()
+            .gap_2()
+            .child(
+                div()
+                    .text_color(theme::faint())
+                    .child("This scene uses the engine's defaults."),
+            )
+            .child(
+                Button::new("add-render-settings")
+                    .label("Give the scene its own settings")
+                    .ghost()
+                    .small()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.session.state.request_add_render_settings();
+                        cx.notify();
+                    })),
+            )
+            .into_any_element();
+    };
+    let mut rows = Vec::new();
+    fields(
+        &mut rows,
+        workspace,
+        entity,
+        &id,
+        &value,
+        &mut Vec::new(),
+        0,
+        cx,
+    );
+    div()
+        .id("render-settings")
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .child(v_flex().pb_3().children(rows))
+        .into_any_element()
+}

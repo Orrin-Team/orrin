@@ -90,6 +90,14 @@ pub struct Workspace {
     pub(crate) console: Console,
     pub(crate) assets: Assets,
     bottom: Bottom,
+    side: Side,
+}
+
+/// Which tool the region right of the viewport shows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Inspector,
+    Render,
 }
 
 /// Which tool the region under the viewport shows.
@@ -207,6 +215,7 @@ impl Workspace {
             console: Console::default(),
             assets: Assets::default(),
             bottom: Bottom::Console,
+            side: Side::Inspector,
         }
     }
 
@@ -468,6 +477,36 @@ impl Workspace {
         )
     }
 
+    fn side_tabs(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        let tab = |id: &'static str, label: &'static str, of: Side| {
+            let active = self.side == of;
+            div()
+                .id(id)
+                .px_1p5()
+                .py_0p5()
+                .rounded(px(4.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if active {
+                    theme::text()
+                } else {
+                    theme::faint()
+                })
+                .when(!active, |this| {
+                    this.hover(|this| this.text_color(theme::muted()))
+                })
+                .child(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.side = of;
+                    cx.notify();
+                }))
+        };
+        h_flex()
+            .gap_2()
+            .child(tab("tab-inspector", "Inspector", Side::Inspector))
+            .child(tab("tab-render", "Render", Side::Render))
+            .into_any_element()
+    }
+
     fn play_state(&self) -> PlayState {
         self.runtime.world.resource::<Play>().state()
     }
@@ -712,7 +751,23 @@ impl Render for Workspace {
                     .size_range(px(90.)..px(640.))
                     .child(console),
             );
-        let inspector = panel("Inspector").child(inspector::render(self, cx));
+        let side_tabs = self.side_tabs(cx);
+        let side_body = match self.side {
+            Side::Inspector => inspector::render(self, cx),
+            Side::Render => inspector::render_settings(self, cx),
+        };
+        let inspector = v_flex()
+            .size_full()
+            .bg(theme::surface())
+            .child(
+                h_flex()
+                    .h(px(34.))
+                    .flex_none()
+                    .px_3()
+                    .items_center()
+                    .child(side_tabs),
+            )
+            .child(side_body);
         let feedback = self.feedback_layer();
         v_flex()
             .id("workspace")
