@@ -105,9 +105,26 @@ const PAGES: [(Page, &str); 7] = [
 
 /// Open the Preferences window, or bring it forward if it is open.
 pub fn open(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
-    if let Some(handle) = workspace.preferences
+    open_on(workspace, None, cx);
+}
+
+/// Open Preferences on Agents, where the remote agents reach is set up.
+pub fn open_agents(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
+    open_on(workspace, Some(Page::Agents), cx);
+}
+
+fn open_on(workspace: &mut Workspace, page: Option<Page>, cx: &mut Context<Workspace>) {
+    if let Some(handle) = workspace
+        .preferences
+        .and_then(|handle| handle.downcast::<Preferences>())
         && handle
-            .update(cx, |_, window, _| window.activate_window())
+            .update(cx, |view, window, cx| {
+                if let Some(page) = page {
+                    view.page = page;
+                    cx.notify();
+                }
+                window.activate_window()
+            })
             .is_ok()
     {
         return;
@@ -129,7 +146,13 @@ pub fn open(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
         };
         let view_owner = owner.clone();
         let handle = gpui_kit::open_window(options, cx, move |window, cx| {
-            cx.new(|cx| Preferences::new(view_owner, window, cx))
+            cx.new(|cx| {
+                let mut view = Preferences::new(view_owner, window, cx);
+                if let Some(page) = page {
+                    view.page = page;
+                }
+                view
+            })
         })
         .ok()
         .map(|(handle, _)| handle);

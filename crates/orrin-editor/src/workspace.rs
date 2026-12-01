@@ -806,11 +806,11 @@ impl Workspace {
         use orrin_core::build_watcher::{BuildState, BuildStatus};
         let status = self.runtime.world.get_resource::<BuildStatus>()?;
         let (colour, label) = match &status.state {
-            BuildState::Building => (theme::warning(), "Building scripts"),
-            BuildState::Failed => (theme::danger(), "Scripts failed"),
+            BuildState::Building => (theme::warning(), "Syncing scripts"),
+            BuildState::Failed => (theme::danger(), "Script sync failed"),
             BuildState::Succeeded if status.pending_reload => (theme::accent(), "Reload scripts"),
-            BuildState::Succeeded | BuildState::Idle => (theme::success(), "Scripts"),
-            BuildState::Unavailable(_) | BuildState::Off(_) => (theme::faint(), "Scripts off"),
+            BuildState::Succeeded | BuildState::Idle => (theme::success(), "Script sync"),
+            BuildState::Unavailable(_) | BuildState::Off(_) => (theme::faint(), "Script sync off"),
         };
         let pending = status.pending_reload;
         Some(
@@ -832,6 +832,48 @@ impl Workspace {
                 })
                 .into_any_element(),
         )
+    }
+
+    /// The remote agents reach the editor through, as a dot and a word:
+    /// grey while it is off, blue while it listens for an agent, green while
+    /// one is connected. A click opens where it is set up.
+    fn mcp_status(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        let status = self.session.remote_status();
+        let (colour, tip) = match status {
+            None => (
+                theme::faint(),
+                "Off — Preferences ▸ Agents turns it on".to_owned(),
+            ),
+            Some(status) if status.peers == 0 => (
+                theme::accent(),
+                format!("Listening on port {}; no agent connected", status.port),
+            ),
+            Some(status) => (
+                theme::success(),
+                format!(
+                    "{} agent{} connected on port {}",
+                    status.peers,
+                    if status.peers == 1 { "" } else { "s" },
+                    status.port
+                ),
+            ),
+        };
+        h_flex()
+            .id("mcp-status")
+            .gap_1p5()
+            .items_center()
+            .font_family(".SystemUIFont")
+            .text_size(theme::TEXT_SIZE)
+            .text_color(theme::muted())
+            .cursor_pointer()
+            .hover(|this| this.text_color(theme::text()))
+            .tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+            })
+            .child(div().size(px(6.)).rounded_full().bg(colour))
+            .child("MCP")
+            .on_click(cx.listener(|this, _, _, cx| crate::panels::settings::open_agents(this, cx)))
+            .into_any_element()
     }
 
     fn play_state(&self) -> PlayState {
@@ -1166,6 +1208,7 @@ impl Workspace {
                     .gap_4()
                     .items_center()
                     .children(self.scripts_status(cx))
+                    .child(self.mcp_status(cx))
                     .child(
                         div()
                             .font_family(theme::MONO)
@@ -1510,7 +1553,13 @@ fn readout(stats: &FrameStats) -> String {
     let gpu = stats
         .gpu_ms()
         .map_or_else(|| "—".to_owned(), |ms| format!("{ms:.2}"));
-    format!("{:.0} fps   gpu {gpu} ms", stats.fps())
+    let mb = stats.memory_bytes() as f64 / 1_048_576.;
+    let memory = if mb >= 1024. {
+        format!("{:.1} GB", mb / 1024.)
+    } else {
+        format!("{mb:.0} MB")
+    };
+    format!("{:.0} fps   gpu {gpu} ms   mem {memory}", stats.fps())
 }
 
 fn button_index(button: MouseButton) -> Option<u32> {

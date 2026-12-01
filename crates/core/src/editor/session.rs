@@ -172,6 +172,11 @@ impl EditorSession {
         self.state.remote_peers.clear();
     }
 
+    /// What the remote is doing, while it listens.
+    pub fn remote_status(&self) -> Option<remote::RemoteStatus> {
+        self.remote.as_ref().map(remote::Remote::status)
+    }
+
     /// Answer what an agent asked since the last frame. See `remote`. Returns
     /// whether it raised a command, which the view's next pass carries out.
     pub fn serve_remote(&mut self, world: &mut World, registry: &Registry) -> bool {
