@@ -8,6 +8,10 @@
 //! GPU has reported on: GPU spans arrive a frame or more late, so the newest
 //! frame of all would show an empty GPU lane.
 //!
+//! As in Insights, a ruler in milliseconds runs over the lanes, each span says
+//! its name and length when the pointer rests on it, and the frame strip has a
+//! line at a 60 Hz frame's budget.
+//!
 //! The monitors are Godot's: a card a number, each with its recent history, for
 //! what is watched rather than investigated.
 //!
@@ -168,8 +172,18 @@ fn timeline(workspace: &Workspace, cx: &mut Context<Workspace>) -> AnyElement {
     let strip = h_flex()
         .h(px(STRIP))
         .w_full()
+        .relative()
         .items_end()
         .gap(px(1.))
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom(px(16.7 / CEILING_MS * STRIP))
+                .h(px(1.))
+                .bg(theme::hairline()),
+        )
         .children(frames.into_iter().map(|(index, ms)| {
             let height = (ms / CEILING_MS).clamp(0.04, 1.) * STRIP;
             let picked = Some(index) == shown_index;
@@ -241,6 +255,7 @@ fn lanes(frame: &Frame) -> AnyElement {
     let scale = cpu.map_or(0, |c| c.1).max(gpu.map_or(0, |g| g.1)).max(1) as f32;
     v_flex()
         .gap_1()
+        .child(ruler(scale / 1.0e6))
         .child(lane(
             "CPU",
             &frame.cpu,
@@ -258,6 +273,47 @@ fn lanes(frame: &Frame) -> AnyElement {
         .into_any_element()
 }
 
+/// Ticks every round number of milliseconds across `span_ms`, Insights' ruler.
+fn ruler(span_ms: f32) -> AnyElement {
+    let step = [0.05f32, 0.1, 0.25, 0.5, 1., 2., 5., 10., 20., 50.]
+        .into_iter()
+        .find(|step| span_ms / step <= 8.)
+        .unwrap_or(100.);
+    let ticks = (span_ms / step).floor() as usize;
+    h_flex()
+        .w_full()
+        .gap_2()
+        .child(div().w(px(32.)).flex_none())
+        .child(
+            div()
+                .flex_1()
+                .h(px(14.))
+                .relative()
+                .border_b_1()
+                .border_color(theme::hairline())
+                .children((0..=ticks).map(|tick| {
+                    let at = tick as f32 * step;
+                    div()
+                        .absolute()
+                        .left(relative(at / span_ms))
+                        .top_0()
+                        .h_full()
+                        .border_l_1()
+                        .border_color(theme::hairline())
+                        .pl(px(3.))
+                        .text_size(px(9.5))
+                        .font_family(theme::MONO)
+                        .text_color(theme::faint())
+                        .child(SharedString::from(if step < 1. {
+                            format!("{at:.2}")
+                        } else {
+                            format!("{at:.0} ms")
+                        }))
+                })),
+        )
+        .into_any_element()
+}
+
 fn lane(title: &'static str, spans: &[Span], origin: u64, scale: f32, tint: Hsla) -> AnyElement {
     let depth = spans
         .iter()
@@ -265,11 +321,16 @@ fn lane(title: &'static str, spans: &[Span], origin: u64, scale: f32, tint: Hsla
         .max()
         .map_or(0, |d| d + 1);
     let height = f32::from(depth.max(1)) * LANE_ROW;
-    let blocks = spans.iter().map(|span| {
+    let blocks = spans.iter().enumerate().map(|(ix, span)| {
         let left = (span.start_ns.saturating_sub(origin)) as f32 / scale;
         let width = (span.end_ns.saturating_sub(span.start_ns)) as f32 / scale;
         let label = format!("{} {:.2}", span.name, span.duration_ms());
+        let tip = format!("{} — {:.3} ms", span.name, span.duration_ms());
         div()
+            .id((title, ix))
+            .tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+            })
             .absolute()
             .left(relative(left))
             .w(relative(width.max(0.002)))
