@@ -15,7 +15,7 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::{Selectable, Sizable, h_flex};
+use gpui_kit::component::{Sizable, h_flex};
 use gpui_kit::{
     AnyElement, Context, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
     ParentElement, StatefulInteractiveElement, Styled, div, point, px,
@@ -31,11 +31,14 @@ pub fn render(workspace: &Workspace, cx: &mut Context<Workspace>) -> AnyElement 
     let state = &workspace.session.state;
     let mode = state.gizmo_mode;
     let tool = |id: &'static str, icon: IconName, tip: &'static str, of: GizmoMode| {
+        // The tool in use is filled with the accent, as Unity's is: a ghost
+        // button's own selected shade is the toolbar's raised grey, which
+        // nobody can find at a glance.
         Button::new(id)
             .icon(icon)
-            .ghost()
             .small()
-            .selected(mode == of)
+            .when(mode == of, |this| this.primary())
+            .when(mode != of, |this| this.ghost())
             .tooltip(tip)
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.session.state.gizmo_mode = of;
@@ -108,9 +111,9 @@ pub fn render(workspace: &Workspace, cx: &mut Context<Workspace>) -> AnyElement 
         .child(
             Button::new("snap")
                 .icon(IconName::Magnet)
-                .ghost()
                 .small()
-                .selected(snap)
+                .when(snap, |this| this.primary())
+                .when(!snap, |this| this.ghost())
                 .tooltip("Snap")
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.session.state.snap = !this.session.state.snap;
