@@ -131,25 +131,31 @@ impl Kind {
     }
 }
 
-/// How far a dock follows a drag past its panels' least size: a third, as a
-/// scroll view's edge resists.
-const GIVE: f32 = 1. / 3.;
-/// The share of the way back a released dock covers each frame, which settles
-/// it in about a fifth of a second.
-const SETTLE: f32 = 0.3;
+/// How long a released dock takes to come back.
+const SETTLE: std::time::Duration = std::time::Duration::from_millis(200);
 
-/// Rubber banding on the docks, Apple's scroll edge applied to a resize: a
-/// dock dragged smaller than its panels can be used at resists, following
-/// the pointer a third as far, and eases back to that size once let go, rather
-/// than squeezing its panels until they clip. Base clamps only at its own
-/// 100-point minimum and cannot be told another, so this happens after it:
-/// each frame, before the dock is drawn, from the size base set for the
-/// pointer.
+/// Rubber banding on the docks: a dock dragged smaller than its panels can be
+/// used at goes there while the button is down, and once let go eases back
+/// to that size, rather than staying squeezed until its panels clip. Base
+/// clamps only at its own 100-point minimum and cannot be told another.
+///
+/// A drag is followed one to one and never corrected under the pointer. Base
+/// sizes the dock from each pointer move and draws it, so a pull back between
+/// two moves is a second size the same frame can show — which is what made a
+/// resisting drag shake. The way back is timed, an ease-out over [`SETTLE`],
+/// so it moves the same however often frames come.
 #[derive(Default)]
 pub struct Bands {
-    /// Each side dock's size as this last left it, to tell a drag that moved
-    /// it from its own adjustment. Left, right, bottom.
-    last: [Option<Pixels>; 3],
+    /// Each side dock's way back, while it is on one. Left, right, bottom.
+    settling: [Option<Settle>; 3],
+}
+
+#[derive(Clone, Copy)]
+struct Settle {
+    from: f32,
+    since: std::time::Instant,
+    /// What this last set, to notice anything else resizing the dock.
+    last: Pixels,
 }
 
 const SIDES: [DockPlacement; 3] = [
@@ -753,31 +759,36 @@ impl Layouts {
                     .then(|| area.dock_size(placement))
                     .flatten()
             };
-            let (Some(size), Some(least)) = (size, self.least(placement, window, cx)) else {
-                bands.last[ix] = None;
+            let least = self.least(placement, window, cx);
+            let (Some(size), Some(least), false) = (size, least, held) else {
+                bands.settling[ix] = None;
                 continue;
             };
-            let (size_f, least_f) = (f32::from(size), f32::from(least));
-            let next = if size_f >= least_f {
-                None
-            } else if held {
-                // Only a size base just set for the pointer is pulled back;
-                // the one this left last frame stays where it is.
-                (bands.last[ix] != Some(size)).then_some(least_f - (least_f - size_f) * GIVE)
-            } else if least_f - size_f < 0.5 {
-                Some(least_f)
-            } else {
-                Some(size_f + (least_f - size_f) * SETTLE)
+            let least = f32::from(least);
+            let settle = match bands.settling[ix] {
+                Some(settle) if settle.last == size => settle,
+                // Something else sized it mid-way, a drag or a load; start over
+                // from where it is.
+                _ if f32::from(size) < least - 0.5 => Settle {
+                    from: f32::from(size),
+                    since: std::time::Instant::now(),
+                    last: size,
+                },
+                _ => {
+                    bands.settling[ix] = None;
+                    continue;
+                }
             };
-            let Some(next) = next else {
-                bands.last[ix] = Some(size);
-                continue;
-            };
-            let next = px(next.max(100.));
+            let t = (settle.since.elapsed().as_secs_f32() / SETTLE.as_secs_f32()).min(1.);
+            let eased = 1. - (1. - t).powi(3);
+            let next = px(settle.from + (least - settle.from) * eased);
             self.area.update(cx, |area, cx| {
                 area.set_dock_size(placement, next, window, cx)
             });
-            bands.last[ix] = Some(next);
+            bands.settling[ix] = (t < 1.).then_some(Settle {
+                last: next,
+                ..settle
+            });
         }
     }
 
