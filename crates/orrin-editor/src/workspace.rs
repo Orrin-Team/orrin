@@ -30,6 +30,7 @@ use orrin_core::stats::FrameStats;
 
 use crate::host::EngineView;
 use crate::panels::hierarchy::{self, Hierarchy};
+use crate::panels::inspector::{self, Inspector};
 use crate::{keys, theme};
 
 const LEFT_PANEL: Pixels = px(260.);
@@ -57,6 +58,7 @@ pub struct Workspace {
     shift: bool,
     stats: Readout,
     pub(crate) hierarchy: Hierarchy,
+    pub(crate) inspector: Inspector,
 }
 
 /// What the title bar says about the frame, refreshed twice a second rather
@@ -125,6 +127,7 @@ impl Workspace {
             shift: false,
             stats: Readout::default(),
             hierarchy: Hierarchy::new(window, cx),
+            inspector: Inspector::default(),
         }
     }
 
@@ -160,6 +163,9 @@ impl Workspace {
         let commanded = session.serve_remote(&mut runtime.world, &runtime.registry);
 
         let play_before = runtime.world.resource::<Play>().state();
+        // A drag in a panel or the viewport is one gesture until the button
+        // comes up: see `scene::edit`.
+        session.state.hold(*pointer_down);
         session.update(&mut runtime.world, &runtime.registry, *pointer_down);
         session.sync(*pointer_down);
         camera.configure(session.fly_camera());
@@ -238,7 +244,6 @@ impl Workspace {
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.viewport_focus, cx);
-        self.pointer_down = true;
         let Some(button) = button_index(event.button) else {
             return;
         };
@@ -247,7 +252,6 @@ impl Workspace {
     }
 
     fn mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
-        self.pointer_down = false;
         let Some(button) = button_index(event.button) else {
             return;
         };
@@ -421,8 +425,28 @@ impl Render for Workspace {
         let scene = panel("Scene", LEFT_PANEL)
             .border_r_1()
             .child(hierarchy::render(self, cx));
+        let inspector = panel("Inspector", RIGHT_PANEL)
+            .border_l_1()
+            .child(inspector::render(self, cx));
         v_flex()
+            .id("workspace")
             .size_full()
+            // Window-wide, so a drag that leaves the field it started on keeps
+            // going and a release anywhere ends it.
+            .capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, _, _| {
+                this.pointer_down = true;
+            }))
+            .capture_any_mouse_up(cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                this.pointer_down = false;
+                if this.inspector.drag.take().is_some() {
+                    cx.notify();
+                }
+            }))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                if Inspector::drag_to(this, event) {
+                    cx.notify();
+                }
+            }))
             .text_size(theme::TEXT_SIZE)
             .text_color(theme::text())
             .child(self.title_bar(cx))
@@ -432,7 +456,7 @@ impl Render for Workspace {
                     .min_h_0()
                     .child(scene)
                     .child(self.viewport(cx))
-                    .child(panel("Inspector", RIGHT_PANEL).border_l_1()),
+                    .child(inspector),
             )
     }
 }

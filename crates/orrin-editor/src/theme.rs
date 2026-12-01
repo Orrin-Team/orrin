@@ -66,6 +66,12 @@ pub fn danger() -> Hsla {
     hsla(rgb(0xff7b72))
 }
 
+/// X, Y and Z, wherever an axis is drawn: the egui editor's and the gizmo's
+/// three, so a red field moves along the red handle.
+pub fn axis(index: usize) -> Hsla {
+    hsla(rgb([0xe5534b, 0x5fb55a, 0x4c86f0][index.min(2)]))
+}
+
 /// One row of a list or tree, and the height of every control.
 pub const ROW: Pixels = px(24.);
 pub const TITLE_BAR: Pixels = px(38.);

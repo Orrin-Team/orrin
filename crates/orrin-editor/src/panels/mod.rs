@@ -2,3 +2,4 @@
 //! writes the shared `EditorSession` and keeps only what is its own to draw.
 
 pub mod hierarchy;
+pub mod inspector;
