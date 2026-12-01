@@ -9,14 +9,14 @@
 
 use gpui_kit::component::{Sizable, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{AnyElement, Context, IntoElement, ParentElement, SharedString, Styled, div, px};
+use gpui_kit::{AnyElement, Context, IntoElement, ParentElement, Styled, div, px};
 use orrin_core::editor::pick::LightKind;
 use orrin_core::scene::registry::LIGHT;
 use orrin_core::scene::{INHERIT, Light, LightShadows, MAX_SHADOW_SHARPNESS};
 use orrin_registry::Reflect as _;
 
-use super::row;
 use super::widgets::{bits, check, choice, colour, slider};
+use super::{hinted, row};
 use crate::theme;
 use crate::workspace::Workspace;
 
@@ -275,18 +275,6 @@ pub(super) fn rows(
         ),
     ));
     Some(rows)
-}
-
-/// A row whose label explains itself on hover.
-fn hinted(label: &'static str, hint: &'static str, editor: AnyElement) -> AnyElement {
-    use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _};
-    div()
-        .id(SharedString::from(format!("hint:{label}")))
-        .tooltip(move |window, cx| {
-            gpui_kit::component::tooltip::Tooltip::new(hint).build(window, cx)
-        })
-        .child(row(label.into(), 0, editor))
-        .into_any_element()
 }
 
 /// How one light's shadow differs from the scene's.

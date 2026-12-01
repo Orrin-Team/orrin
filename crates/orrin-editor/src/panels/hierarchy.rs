@@ -215,7 +215,7 @@ impl Hierarchy {
 /// A row being dragged onto another.
 #[derive(Clone)]
 pub struct Dragged {
-    entity: orrin_ecs::Entity,
+    pub(crate) entity: orrin_ecs::Entity,
     label: SharedString,
 }
 

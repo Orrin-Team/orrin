@@ -56,9 +56,9 @@ const MAPS: [(&str, &str); 5] = [
 ];
 
 /// What a slot does with the asset picked for it.
-type Pick = Rc<dyn Fn(&mut Workspace, Option<AssetId>)>;
+pub(super) type Pick<I = AssetId> = Rc<dyn Fn(&mut Workspace, Option<I>)>;
 /// What a slot's list offers, made only when the list opens.
-type Choices = Box<dyn FnOnce(&mut Workspace) -> Vec<Choice>>;
+pub(super) type Choices<I = AssetId> = Box<dyn FnOnce(&mut Workspace) -> Vec<Choice<I>>>;
 
 /// A slot's list, while it is open.
 pub struct Picking {
@@ -66,11 +66,11 @@ pub struct Picking {
     search: gpui_kit::Entity<InputState>,
 }
 
-/// One thing a slot can hold.
-struct Choice {
-    id: Option<AssetId>,
-    name: String,
-    picture: Option<Picture>,
+/// One thing a slot can hold: an asset, or for an entity slot an entity.
+pub(super) struct Choice<I = AssetId> {
+    pub(super) id: Option<I>,
+    pub(super) name: String,
+    pub(super) picture: Option<Picture>,
 }
 
 /// Who owns a material's values, and so where an edit of them goes.
@@ -139,7 +139,7 @@ pub(super) fn cards(
 }
 
 /// A card that folds, under the same fold memory as every other.
-fn card(
+pub(super) fn card(
     title: &'static str,
     icon: IconName,
     key: ComponentId,
@@ -265,6 +265,7 @@ fn mesh_slot(
             accepts: AssetKind::Mesh,
             large: true,
             clearable: false,
+            trailing: None,
         },
         Box::new(choices),
         pick,
@@ -346,6 +347,7 @@ fn material_slot(
             accepts: AssetKind::Material,
             large: true,
             clearable: false,
+            trailing: None,
         },
         Box::new(choices),
         pick,
@@ -355,21 +357,23 @@ fn material_slot(
 }
 
 /// What a slot shows of what it holds.
-struct Slot {
-    picture: Option<Picture>,
-    icon: IconName,
-    name: String,
-    subtitle: String,
-    current: Option<AssetId>,
-    accepts: AssetKind,
+pub(super) struct Slot {
+    pub(super) picture: Option<Picture>,
+    pub(super) icon: IconName,
+    pub(super) name: String,
+    pub(super) subtitle: String,
+    pub(super) current: Option<AssetId>,
+    pub(super) accepts: AssetKind,
     /// The Mesh renderer's two-line field, rather than a map's one.
-    large: bool,
-    clearable: bool,
+    pub(super) large: bool,
+    pub(super) clearable: bool,
+    /// A control after the field, on the same row.
+    pub(super) trailing: Option<AnyElement>,
 }
 
 /// A slot's row, and under it its list while it is open.
 #[allow(clippy::too_many_arguments)]
-fn slot(
+pub(super) fn slot(
     workspace: &mut Workspace,
     key: &str,
     label: impl Into<SharedString>,
@@ -379,11 +383,7 @@ fn slot(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> Vec<AnyElement> {
-    let open = workspace
-        .inspector
-        .picking
-        .as_ref()
-        .is_some_and(|picking| picking.key == key);
+    let open = listing(workspace, key);
     let thumb = if shown.large { 32. } else { 18. };
     let accepts = shown.accepts;
     let field = h_flex()
@@ -468,28 +468,7 @@ fn slot(
         .on_click({
             let key = key.to_owned();
             cx.listener(move |this, _: &ClickEvent, window, cx| {
-                if this
-                    .inspector
-                    .picking
-                    .as_ref()
-                    .is_some_and(|picking| picking.key == key)
-                {
-                    this.inspector.picking = None;
-                } else {
-                    let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
-                    search.update(cx, |search, cx| search.focus(window, cx));
-                    cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
-                        if matches!(event, InputEvent::Change) {
-                            cx.notify();
-                        }
-                    })
-                    .detach();
-                    this.inspector.picking = Some(Picking {
-                        key: key.clone(),
-                        search,
-                    });
-                }
-                cx.notify();
+                toggle_list(this, &key, window, cx);
             })
         });
     let clear = shown.clearable && shown.current.is_some();
@@ -511,7 +490,8 @@ fn slot(
                         cx.notify();
                     })),
             )
-        });
+        })
+        .children(shown.trailing);
     let mut out = vec![row(label.into(), 0, field.into_any_element())];
     if open {
         out.push(list(
@@ -527,13 +507,48 @@ fn slot(
     out
 }
 
+/// Whether `key`'s list is the one open.
+pub(super) fn listing(workspace: &Workspace, key: &str) -> bool {
+    workspace
+        .inspector
+        .picking
+        .as_ref()
+        .is_some_and(|picking| picking.key == key)
+}
+
+/// Open `key`'s list, or close it when it is the one open.
+pub(super) fn toggle_list(
+    this: &mut Workspace,
+    key: &str,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    if listing(this, key) {
+        this.inspector.picking = None;
+    } else {
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
+        search.update(cx, |search, cx| search.focus(window, cx));
+        cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
+        this.inspector.picking = Some(Picking {
+            key: key.to_owned(),
+            search,
+        });
+    }
+    cx.notify();
+}
+
 /// A slot's searchable list, with each choice's picture.
-fn list(
+pub(super) fn list<I: Copy + PartialEq + 'static>(
     workspace: &mut Workspace,
     key: &str,
-    current: Option<AssetId>,
-    choices: Choices,
-    pick: Pick,
+    current: Option<I>,
+    choices: Choices<I>,
+    pick: Pick<I>,
     _: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
@@ -889,6 +904,7 @@ fn texture_slot(
             accepts: AssetKind::Texture,
             large: false,
             clearable: true,
+            trailing: None,
         },
         Box::new(textures),
         pick,
@@ -987,6 +1003,7 @@ fn shader_rows(
             accepts: AssetKind::Shader,
             large: false,
             clearable: false,
+            trailing: None,
         },
         Box::new(choices),
         pick,
@@ -1109,6 +1126,7 @@ fn param_row(
                     accepts: AssetKind::Texture,
                     large: false,
                     clearable: true,
+                    trailing: None,
                 },
                 Box::new(textures),
                 pick,

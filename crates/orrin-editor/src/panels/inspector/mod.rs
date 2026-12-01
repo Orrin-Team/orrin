@@ -22,7 +22,14 @@
 //! searched as Unity's Add Component is: typed into at once, Enter taking the
 //! first match.
 //! All of it is the session's requests and edits. A text value is a field that keeps its
-//! text on Enter or when it loses the keys.
+//! text on Enter or when it loses the keys, and an entity reference is a slot
+//! over the world (`scripts::entity_slot`).
+//!
+//! A component whose numbers mean something is drawn by hand instead, one
+//! module each — `light`, `physics`, `audio`, `folder`, and `material` for
+//! what an entity draws — still on the same card and the same row grid. An
+//! instance of a prefab shows that prefab above the cards (`prefab`), and each
+//! C# Behaviour has a card of its own after them (`scripts`).
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -48,7 +55,7 @@ pub(super) const ROW: f32 = 26.;
 
 /// One step into a component's value, down to the number being dragged.
 #[derive(Clone, Debug, PartialEq)]
-enum Step {
+pub(super) enum Step {
     Field(String),
     Index(usize),
     /// One component of a vector or colour.
@@ -215,6 +222,8 @@ pub fn render(
         .registry
         .components()
         .filter(|vtable| vtable.id != orrin_core::scene::registry::NAME)
+        // A Behaviour's fields are drawn on its own card.
+        .filter(|vtable| vtable.script.is_none())
         .filter_map(|vtable| {
             let value = vtable.read(world, entity)?;
             Some((vtable.id.clone(), vtable.name.to_string().into(), value))
@@ -315,6 +324,15 @@ pub fn render(
         .collect();
     missing.sort_by(|a, b| (a.0, &a.2).cmp(&(b.0, &b.2)));
 
+    let overrides = prefab::overrides(workspace, entity);
+    let marked = overrides
+        .as_ref()
+        .map(|overrides| prefab::marked(overrides, entity))
+        .unwrap_or_default();
+    if let Some(overrides) = &overrides {
+        body = body.children(prefab::card(workspace, entity, overrides, &query, cx));
+    }
+
     let weak = cx.entity().downgrade();
     let mut drawn = material::cards(workspace, entity, &query, window, cx).into_iter();
     let mut placed = false;
@@ -337,10 +355,7 @@ pub fn render(
         };
         let mut rows = Vec::new();
         if folded {
-        } else if let Some(drawn) = light::drawn_here(&component)
-            .then(|| light::rows(workspace, entity, cx))
-            .flatten()
-        {
+        } else if let Some(drawn) = drawn_rows(workspace, entity, &component, window, cx) {
             // Labelled with the card's title, so a search names the card.
             rows.extend(drawn.into_iter().map(|row| (title.clone(), row)));
         } else {
@@ -385,6 +400,7 @@ pub fn render(
                     &value,
                     folded,
                     enabled,
+                    marked.contains(&component),
                     weak.clone(),
                     workspace,
                     cx,
@@ -532,7 +548,9 @@ pub fn render(
     };
     workspace.inspector.addable = missing;
     // An entity whose only components are what draws still shows them.
-    body = body.children(drawn).child(foot);
+    body = body.children(drawn);
+    let behaviours = scripts::cards(workspace, entity, &query, &marked, window, cx);
+    body = body.children(behaviours).child(foot);
     div()
         .id("inspector")
         .flex_1()
@@ -540,6 +558,28 @@ pub fn render(
         .overflow_y_scroll()
         .child(body)
         .into_any_element()
+}
+
+/// The rows of a component one of the hand-drawn sections draws in place of
+/// its fields, or nothing when none does.
+fn drawn_rows(
+    workspace: &mut Workspace,
+    entity: orrin_ecs::Entity,
+    component: &ComponentId,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Option<Vec<AnyElement>> {
+    if light::drawn_here(component) {
+        light::rows(workspace, entity, cx)
+    } else if physics::drawn_here(component) {
+        physics::rows(workspace, entity, component, cx)
+    } else if audio::drawn_here(component) {
+        audio::rows(workspace, entity, window, cx)
+    } else if folder::drawn_here(component) {
+        folder::rows(workspace, entity, cx)
+    } else {
+        None
+    }
 }
 
 /// Unity's chain beside Scale: while it is closed, dragging one axis scales
@@ -634,7 +674,8 @@ fn entity_menu(
         .item(run("Delete", |state| state.request_despawn_selection()))
 }
 
-/// A card's header: fold, switch, name and its ⋮ menu.
+/// A card's header: fold, switch, name — in the prefab colour when the entity
+/// overrides its prefab's component — and its ⋮ menu.
 #[allow(clippy::too_many_arguments)]
 fn card_header(
     index: usize,
@@ -644,6 +685,7 @@ fn card_header(
     value: &Value,
     folded: bool,
     enabled: Option<bool>,
+    overridden: bool,
     weak: gpui_kit::WeakEntity<Workspace>,
     workspace: &Workspace,
     cx: &mut Context<Workspace>,
@@ -784,7 +826,11 @@ fn card_header(
                 .child(
                     div()
                         .truncate()
-                        .text_color(theme::text())
+                        .text_color(if overridden {
+                            theme::prefab()
+                        } else {
+                            theme::text()
+                        })
                         .font_weight(FontWeight::MEDIUM)
                         .child(title.clone()),
                 ),
@@ -815,28 +861,10 @@ fn fields(
             if let Value::Enum { variant, .. } = value {
                 rows.push(labelled(named(path, title), depth, text(variant)));
             }
-            for (name, member) in members {
-                path.push(Step::Field(name.clone()));
-                if is_group(member) {
-                    rows.push(labelled(pretty(name), depth, div().into_any_element()));
-                    fields(
-                        rows,
-                        title,
-                        workspace,
-                        entity,
-                        component,
-                        member,
-                        path,
-                        depth + 1,
-                        window,
-                        cx,
-                    );
-                } else {
-                    fields(
-                        rows, title, workspace, entity, component, member, path, depth, window, cx,
-                    );
-                }
-                path.pop();
+            for (name, value) in members {
+                member(
+                    rows, title, workspace, entity, component, name, value, path, depth, window, cx,
+                );
             }
         }
         Value::List(items) => {
@@ -862,6 +890,13 @@ fn fields(
                 path.pop();
             }
         }
+        Value::Entity(id) => {
+            let (slot, list) =
+                scripts::entity_slot(workspace, entity, component, *id, path, window, cx);
+            let label = named(path, title);
+            rows.push(labelled(label.clone(), depth, slot));
+            rows.extend(list.map(|list| (label, list)));
+        }
         leaf => {
             let editor = match leaf {
                 Value::String(text) => {
@@ -880,6 +915,45 @@ fn fields(
             }
         }
     }
+}
+
+/// The rows of the field `name` of the struct at `path`: a heading over its
+/// own rows when it is composite, else its row.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn member(
+    rows: &mut Vec<(SharedString, AnyElement)>,
+    title: &SharedString,
+    workspace: &mut Workspace,
+    entity: orrin_ecs::Entity,
+    component: &ComponentId,
+    name: &str,
+    value: &Value,
+    path: &mut Vec<Step>,
+    depth: usize,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    path.push(Step::Field(name.to_owned()));
+    if is_group(value) {
+        rows.push(labelled(pretty(name), depth, div().into_any_element()));
+        fields(
+            rows,
+            title,
+            workspace,
+            entity,
+            component,
+            value,
+            path,
+            depth + 1,
+            window,
+            cx,
+        );
+    } else {
+        fields(
+            rows, title, workspace, entity, component, value, path, depth, window, cx,
+        );
+    }
+    path.pop();
 }
 
 fn is_group(value: &Value) -> bool {
@@ -1036,6 +1110,22 @@ fn labelled(label: SharedString, depth: usize, editor: AnyElement) -> (SharedStr
 
 pub(super) fn row(label: SharedString, depth: usize, editor: AnyElement) -> AnyElement {
     row_with(label, None, depth, editor)
+}
+
+/// A row whose label explains itself on hover.
+pub(super) fn hinted(
+    label: impl Into<SharedString>,
+    hint: impl Into<SharedString>,
+    editor: AnyElement,
+) -> AnyElement {
+    let (label, hint) = (label.into(), hint.into());
+    div()
+        .id(SharedString::from(format!("hint:{label}:{hint}")))
+        .tooltip(move |window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new(hint.clone()).build(window, cx)
+        })
+        .child(row(label, 0, editor))
+        .into_any_element()
 }
 
 /// A row with a control at the end of its label, inside the label column, so
@@ -1205,7 +1295,7 @@ fn toggle(
         .into_any_element()
 }
 
-fn leaf_mut<'a>(value: &'a mut Value, path: &[Step]) -> Option<&'a mut Value> {
+pub(super) fn leaf_mut<'a>(value: &'a mut Value, path: &[Step]) -> Option<&'a mut Value> {
     let mut at = value;
     for step in path {
         at = match (step, at) {
@@ -1228,7 +1318,7 @@ fn leaf_mut<'a>(value: &'a mut Value, path: &[Step]) -> Option<&'a mut Value> {
 }
 
 /// Write `number` into the leaf at `path`, in the leaf's own type.
-fn set_number(value: &mut Value, path: &[Step], number: f64) -> bool {
+pub(super) fn set_number(value: &mut Value, path: &[Step], number: f64) -> bool {
     let last = path.last().cloned();
     let Some(leaf) = leaf_mut(value, path) else {
         return false;
@@ -1270,7 +1360,7 @@ fn label_of(path: &[Step]) -> SharedString {
 }
 
 /// `max_distance` as "Max distance".
-fn pretty(name: &str) -> SharedString {
+pub(super) fn pretty(name: &str) -> SharedString {
     let spaced = name.replace('_', " ");
     let mut chars = spaced.chars();
     match chars.next() {
@@ -1279,9 +1369,14 @@ fn pretty(name: &str) -> SharedString {
     }
 }
 
+mod audio;
+mod folder;
 mod light;
 mod material;
+mod physics;
+mod prefab;
 mod render_tab;
+mod scripts;
 mod widgets;
 pub(in crate::panels) use material::{Sphere, material_card};
 pub use render_tab::render_settings;

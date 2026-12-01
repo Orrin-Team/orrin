@@ -1,12 +1,13 @@
 //! The inspector's hand-drawn controls, each an edit through a closure so a
 //! section decides what a value means: Blender's dragged bar for a value with
-//! a range, a dragged number for one without, a swatch, a row of choices, a
-//! switch and a row of channel bits. All are one control height, so a row of
+//! a range, a dragged number for one without, a swatch, a row of choices or a
+//! list of them, a switch and a row of channel bits. All are one control height, so a row of
 //! mixed controls lines up.
 
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Selectable, Sizable, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -147,6 +148,23 @@ pub fn number(
         .into_any_element()
 }
 
+/// A control with its unit after it, for one that does not print its own.
+pub fn suffixed(editor: AnyElement, unit: &'static str) -> AnyElement {
+    h_flex()
+        .w_full()
+        .gap_1()
+        .items_center()
+        .child(editor)
+        .child(
+            div()
+                .flex_none()
+                .text_size(px(11.))
+                .text_color(theme::faint())
+                .child(unit),
+        )
+        .into_any_element()
+}
+
 /// A number as it reads best: at most two decimals, no trailing zeros.
 pub fn trimmed(value: f32) -> String {
     let text = format!("{value:.2}");
@@ -233,6 +251,45 @@ pub fn choice<T: PartialEq + Copy + 'static>(
                     cx.notify();
                 }))
         }))
+        .into_any_element()
+}
+
+/// One of more than a row has room for, as a button that opens the list of
+/// them.
+pub fn select<T: PartialEq + Copy + 'static>(
+    key: &str,
+    current: T,
+    options: &[(T, &'static str)],
+    pick: impl Fn(&mut Workspace, T) + 'static,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
+    let shown = options
+        .iter()
+        .find(|(value, _)| *value == current)
+        .map_or("", |(_, label)| *label);
+    let (pick, options) = (Rc::new(pick), options.to_vec());
+    let weak = cx.entity().downgrade();
+    Button::new(SharedString::from(format!("select:{key}")))
+        .label(shown)
+        .xsmall()
+        .w_full()
+        .dropdown_caret(true)
+        .dropdown_menu(move |mut menu, _, _| {
+            for &(value, label) in &options {
+                let (pick, weak) = (pick.clone(), weak.clone());
+                menu = menu.item(
+                    PopupMenuItem::new(label)
+                        .checked(value == current)
+                        .on_click(move |_, _, cx| {
+                            let _ = weak.update(cx, |this, cx| {
+                                pick(this, value);
+                                cx.notify();
+                            });
+                        }),
+                );
+            }
+            menu
+        })
         .into_any_element()
 }
 
