@@ -21,8 +21,10 @@
 //! the end. They share a scale, so a pass and a scope of one length are one
 //! width.
 //!
-//! It redraws at the title bar's two ticks a second, so watching it costs the
-//! frame nothing. Timing every GPU pass is a switch because the timestamps
+//! It redraws every frame the panel is on show, as Unity's Profiler window
+//! does, and alone: the frame redraws this panel and no other. Pause is
+//! Unity's Record switched off — the engine's profiler stops recording, so the
+//! timeline holds the frames it had, and the monitors hold what they showed. Timing every GPU pass is a switch because the timestamps
 //! around each pass make adjacent passes drain in sequence: per-pass numbers
 //! can each be right and sum to more than the frame (see
 //! `profile::gpu_passes_enabled`).
@@ -65,6 +67,20 @@ pub struct ProfilerPanel {
     pinned: Option<u64>,
     entities: VecDeque<f32>,
     memory: VecDeque<f32>,
+    /// When `entities` and `memory` last took a sample, so drawing every
+    /// frame does not squeeze their history into a second.
+    sampled: Option<std::time::Instant>,
+    /// While paused, the summary and the monitors as pausing found them.
+    frozen: Option<(String, Vec<Card>)>,
+}
+
+/// A monitor: its title, its value now and its recent history.
+type Card = (&'static str, String, Vec<f32>);
+
+impl ProfilerPanel {
+    pub fn paused(&self) -> bool {
+        self.frozen.is_some()
+    }
 }
 
 fn keep(ring: &mut VecDeque<f32>, value: f32) {
@@ -89,8 +105,19 @@ pub fn render(workspace: &mut Workspace, cx: &mut Context<Workspace>) -> AnyElem
     );
     drop(stats);
     let panel = &mut workspace.profiler;
-    keep(&mut panel.entities, entities);
-    keep(&mut panel.memory, memory);
+    let due = panel
+        .sampled
+        .is_none_or(|at| at.elapsed() >= std::time::Duration::from_millis(250));
+    if due && panel.frozen.is_none() {
+        panel.sampled = Some(std::time::Instant::now());
+        keep(&mut panel.entities, entities);
+        keep(&mut panel.memory, memory);
+    }
+    let summary = panel
+        .frozen
+        .as_ref()
+        .map_or(summary, |(summary, _)| summary.clone());
+    let paused = panel.frozen.is_some();
     let mode = panel.mode;
     let timing_passes = orrin_core::profile::gpu_passes_enabled();
 
@@ -116,6 +143,34 @@ pub fn render(workspace: &mut Workspace, cx: &mut Context<Workspace>) -> AnyElem
                 .gap_0p5()
                 .child(tab("mode-timeline", "Timeline", Mode::Timeline))
                 .child(tab("mode-monitors", "Monitors", Mode::Monitors)),
+        )
+        .child(
+            Button::new("profiler-pause")
+                .label(if paused { "Resume" } else { "Pause" })
+                .icon(if paused {
+                    gpui_kit::assets::IconName::Play
+                } else {
+                    gpui_kit::assets::IconName::Pause
+                })
+                .small()
+                .when(paused, |this| this.primary())
+                .when(!paused, |this| this.outline())
+                .tooltip(if paused {
+                    "Record frames again"
+                } else {
+                    "Stop recording and hold what is shown"
+                })
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if this.profiler.frozen.take().is_none() {
+                        let summary = summary_now(this);
+                        let cards = cards(this);
+                        this.profiler.frozen = Some((summary, cards));
+                        orrin_core::profile::set_enabled(false);
+                    } else {
+                        orrin_core::profile::set_enabled(true);
+                    }
+                    cx.notify();
+                })),
         )
         .child(div().flex_1())
         .child(
@@ -376,13 +431,48 @@ fn lane(title: &'static str, spans: &[Span], origin: u64, scale: f32, tint: Hsla
         .into_any_element()
 }
 
+fn summary_now(workspace: &Workspace) -> String {
+    let stats = workspace.runtime.world.resource::<FrameStats>();
+    format!(
+        "{:.0} fps · cpu {:.2} ms · gpu {}",
+        stats.fps(),
+        stats.frame_ms(),
+        stats
+            .gpu_ms()
+            .map_or_else(|| "—".to_owned(), |ms| format!("{ms:.2} ms"))
+    )
+}
+
 fn monitors(workspace: &Workspace) -> AnyElement {
+    let cards = match &workspace.profiler.frozen {
+        Some((_, frozen)) => frozen.clone(),
+        None => cards(workspace),
+    };
+    div()
+        .id("monitors")
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .px_3()
+        .pb_3()
+        .grid()
+        .grid_cols(3)
+        .gap_2()
+        .children(
+            cards
+                .into_iter()
+                .map(|(title, value, history)| card(title, value, history)),
+        )
+        .into_any_element()
+}
+
+fn cards(workspace: &Workspace) -> Vec<Card> {
     let stats = workspace.runtime.world.resource::<FrameStats>();
     let cpu: Vec<f32> = stats.history().iter().copied().collect();
     let fps: Vec<f32> = cpu.iter().map(|ms| 1000. / ms.max(0.01)).collect();
     let gpu: Vec<f32> = stats.gpu_history().iter().copied().collect();
     let vram = stats.vram_used().map(|used| used as f32 / 1_048_576.);
-    let cards = [
+    let cards = vec![
         ("Frames a second", format!("{:.0}", stats.fps()), fps),
         ("CPU frame", format!("{:.2} ms", stats.frame_ms()), cpu),
         (
@@ -415,22 +505,7 @@ fn monitors(workspace: &Workspace) -> AnyElement {
         ),
     ];
     drop(stats);
-    div()
-        .id("monitors")
-        .flex_1()
-        .min_h_0()
-        .overflow_y_scroll()
-        .px_3()
-        .pb_3()
-        .grid()
-        .grid_cols(3)
-        .gap_2()
-        .children(
-            cards
-                .into_iter()
-                .map(|(title, value, history)| card(title, value, history)),
-        )
-        .into_any_element()
+    cards
 }
 
 fn card(title: &'static str, value: String, history: Vec<f32>) -> AnyElement {

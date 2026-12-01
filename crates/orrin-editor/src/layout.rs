@@ -162,6 +162,8 @@ pub struct ViewportSlot {
 struct Shell {
     workspace: WeakEntity<Workspace>,
     viewport: Rc<ViewportSlot>,
+    /// The panel on show for each kind, for what redraws one panel alone.
+    shown: Rc<std::cell::RefCell<std::collections::HashMap<&'static str, WeakEntity<PanelView>>>>,
 }
 
 pub struct PanelView {
@@ -202,6 +204,10 @@ impl Render for PanelView {
             self.shell.viewport.shown.set(true);
             *self.shell.viewport.view.borrow_mut() = Some(cx.entity().downgrade());
         }
+        self.shell
+            .shown
+            .borrow_mut()
+            .insert(kind.id(), cx.entity().downgrade());
         // Here rather than at construction: the first layout's panels are
         // built while the workspace itself is still being made.
         if self.observing.is_none()
@@ -235,12 +241,16 @@ impl BasePanel for PanelView {
         if self.kind == Kind::Viewport {
             self.shell.viewport.shown.set(active);
         }
+        if !active {
+            self.shell.shown.borrow_mut().remove(self.kind.id());
+        }
     }
 
     fn on_removed(&mut self, _: &mut Window, _: &mut Context<Self>) {
         if self.kind == Kind::Viewport {
             self.shell.viewport.shown.set(false);
         }
+        self.shell.shown.borrow_mut().remove(self.kind.id());
     }
 }
 
@@ -295,6 +305,7 @@ impl Layouts {
         let shell = Shell {
             workspace,
             viewport: Rc::default(),
+            shown: Rc::default(),
         };
         for kind in Kind::ALL {
             let shell = shell.clone();
@@ -561,6 +572,14 @@ impl Layouts {
     }
 
     /// Redraw the viewport's panel and nothing else.
+    /// Redraw `kind`'s panel alone, if one is on show.
+    pub fn notify_panel(&self, kind: Kind, cx: &mut App) {
+        let view = self.shell.shown.borrow().get(kind.id()).cloned();
+        if let Some(view) = view {
+            let _ = view.update(cx, |_, cx| cx.notify());
+        }
+    }
+
     pub fn notify_viewport(&self, cx: &mut App) {
         let view = self.shell.viewport.view.borrow().clone();
         if let Some(view) = view {

@@ -25,3 +25,5 @@ block2 = "0.6"
 # Already in the build through GPUI; named here to hand it the shader
 # preview's pixels.
 image = { version = "0.25", default-features = false }
+# Already in the build through GPUI; named here for the console's clock.
+chrono = { version = "0.4", default-features = false, features = ["clock"] }

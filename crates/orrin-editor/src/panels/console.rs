@@ -12,6 +12,10 @@
 //! it, and Clear on Recompile, which here is a script reload landing. Both are
 //! the workspace frame's to act on, for the same reason as Pause on error.
 //!
+//! Each line carries the time it arrived, stamped by the workspace's frame as
+//! it notices it — within a frame of when it was logged, and without the
+//! engine's log keeping a clock it has no other use for.
+//!
 //! The list follows new lines while it is scrolled to the foot and stays put
 //! once it is scrolled up to read something. The workspace redraws it when a
 //! line arrives, which it learns by comparing the buffer's next line number
@@ -53,6 +57,8 @@ pub struct Console {
     /// arriving and leaving.
     selected: Option<u64>,
     search: Option<gpui_kit::Entity<InputState>>,
+    /// When each line held arrived, by its number in the buffer.
+    stamps: std::collections::VecDeque<(u64, chrono::DateTime<chrono::Local>)>,
 }
 
 impl Default for Console {
@@ -68,7 +74,36 @@ impl Default for Console {
             clear_on_reload: false,
             selected: None,
             search: None,
+            stamps: std::collections::VecDeque::new(),
         }
+    }
+}
+
+impl Console {
+    /// Stamp the lines that arrived since the last frame with the time now,
+    /// keeping no more stamps than the buffer keeps lines.
+    pub fn stamp(&mut self, log: &LogBuffer) {
+        let from = self.stamps.back().map_or(0, |(number, _)| number + 1);
+        let now = chrono::Local::now();
+        for (number, _) in log.since(from) {
+            self.stamps.push_back((number, now));
+        }
+        let first = log.next_number() - log.len() as u64;
+        while self
+            .stamps
+            .front()
+            .is_some_and(|(number, _)| *number < first)
+        {
+            self.stamps.pop_front();
+        }
+    }
+
+    fn stamp_of(&self, number: u64) -> Option<SharedString> {
+        let at = self
+            .stamps
+            .binary_search_by_key(&number, |(held, _)| *held)
+            .ok()?;
+        Some(self.stamps[at].1.format("%H:%M:%S").to_string().into())
     }
 }
 
@@ -161,16 +196,24 @@ pub fn render(
             .scroll_to_item(last, gpui_kit::ScrollStrategy::Bottom);
     }
 
-    let switch = |id: &'static str, label: &'static str, on: bool, flip: fn(&mut Console)| {
-        Button::new(id)
-            .label(label)
-            .ghost()
-            .xsmall()
-            .selected(on)
-            .on_click(cx.listener(move |this, _, _, cx| {
-                flip(&mut this.console);
-                cx.notify();
-            }))
+    // Toggles look like what they are.
+    let switch = |id: &'static str,
+                  label: &'static str,
+                  icon: gpui_kit::assets::IconName,
+                  tip: &'static str,
+                  on: bool,
+                  flip: fn(&mut Console)| {
+        let button = Button::new(id).label(label).icon(icon).small().tooltip(tip);
+        // Filled while on, so the state reads without hovering.
+        let button = if on {
+            button.primary()
+        } else {
+            button.outline()
+        };
+        button.on_click(cx.listener(move |this, _, _, cx| {
+            flip(&mut this.console);
+            cx.notify();
+        }))
     };
     let level = |id: &'static str, level: LogLevel, count: usize, shown: bool| {
         Button::new(id)
@@ -207,24 +250,14 @@ pub fn render(
         .px_2()
         .gap_1()
         .items_center()
-        .child(
-            Button::new("clear")
-                .label("Clear")
-                .ghost()
-                .xsmall()
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.runtime.world.resource_mut::<LogBuffer>().clear();
-                    this.console.selected = None;
-                    cx.notify();
-                })),
-        )
         .child({
             let weak = cx.entity().downgrade();
             let (on_play, on_reload) = (console.clear_on_play, console.clear_on_reload);
             Button::new("clear-when")
                 .icon(gpui_kit::assets::IconName::ChevronDown)
                 .ghost()
-                .xsmall()
+                .small()
+                .tooltip("When to clear by itself")
                 .dropdown_menu(move |menu, _, _| {
                     let flip = |label: &'static str, on: bool, f: fn(&mut Console)| {
                         let weak = weak.clone();
@@ -245,15 +278,31 @@ pub fn render(
                     }))
                 })
         })
+        .child(
+            Button::new("clear")
+                .label("Clear")
+                .icon(gpui_kit::assets::IconName::Trash)
+                .outline()
+                .small()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.runtime.world.resource_mut::<LogBuffer>().clear();
+                    this.console.selected = None;
+                    cx.notify();
+                })),
+        )
         .child(switch(
             "collapse",
             "Collapse",
+            gpui_kit::assets::IconName::ListCollapse,
+            "Fold repeats of one message into one row with a count",
             console.collapse,
             |console| console.collapse = !console.collapse,
         ))
         .child(switch(
             "pause-on-error",
             "Pause on error",
+            gpui_kit::assets::IconName::CirclePause,
+            "Pause the game the frame an error is logged",
             console.pause_on_error,
             |console| console.pause_on_error = !console.pause_on_error,
         ))
@@ -304,12 +353,14 @@ pub fn render(
                                 continue;
                             };
                             let number = first + index as u64;
+                            let stamp = this.console.stamp_of(number);
                             rows.push(line(
                                 ix,
                                 number,
                                 entry,
                                 repeats,
                                 selected_number == Some(number),
+                                stamp,
                                 cx,
                             ));
                         }
@@ -355,6 +406,7 @@ fn line(
     entry: &LogEntry,
     repeats: usize,
     selected: bool,
+    stamp: Option<SharedString>,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
     let first = entry.message.lines().next().unwrap_or_default().to_owned();
@@ -374,6 +426,15 @@ fn line(
             this.console.selected = (this.console.selected != Some(number)).then_some(number);
             cx.notify();
         }))
+        .child(
+            div()
+                .w(px(56.))
+                .flex_none()
+                .font_family(theme::MONO)
+                .text_size(px(11.))
+                .text_color(theme::faint())
+                .children(stamp),
+        )
         .child(
             div()
                 .size(px(6.))

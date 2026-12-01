@@ -484,6 +484,12 @@ impl Workspace {
             self.session.state.request_pause();
         }
         self.errors_seen = errors;
+        self.console.stamp(
+            &self
+                .runtime
+                .world
+                .resource::<orrin_core::scene::LogBuffer>(),
+        );
         let logged = self
             .runtime
             .world
@@ -492,6 +498,10 @@ impl Workspace {
             != self.console.seen;
         if turned {
             self.layouts.notify_viewport(cx);
+        }
+        // Every frame, as Unity's Profiler window draws, unless paused.
+        if !self.profiler.paused() {
+            self.layouts.notify_panel(Kind::Profiler, cx);
         }
         let requested = std::mem::take(&mut self.redraw_after_update) || pictured;
         if readout_due
@@ -1008,14 +1018,24 @@ impl Workspace {
             .bg(theme::chrome())
             .border_b_1()
             .border_color(theme::hairline())
+            // Unity's bar: what is open and how it is laid out on the left,
+            // the transport in the middle, the session's state on the right.
             .child(
-                div()
+                h_flex()
                     .flex_1()
-                    .text_color(theme::text())
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(title),
+                    .min_w_0()
+                    .gap_4()
+                    .items_center()
+                    .child(
+                        div()
+                            .truncate()
+                            .text_color(theme::text())
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(title),
+                    )
+                    .child(switcher),
             )
-            .child(switcher)
+            .child(transport)
             .child(
                 h_flex()
                     .flex_1()
@@ -1029,8 +1049,7 @@ impl Workspace {
                             .text_size(px(11.))
                             .text_color(theme::faint())
                             .child(self.stats.text.clone()),
-                    )
-                    .child(transport),
+                    ),
             )
     }
 
