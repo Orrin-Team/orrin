@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::{Disableable, Selectable, Sizable, h_flex, v_flex};
 use gpui_kit::{
     App, Bounds, Context, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
@@ -31,7 +32,7 @@ use orrin_core::scene::{Camera, InputState, Play, PlayState, PresentSettings};
 use orrin_core::stats::FrameStats;
 
 use crate::host::{EngineView, RawMotion};
-use crate::layout::{Kind, Layout, Layouts};
+use crate::layout::{Kind, Layouts};
 use crate::panels::assets::{self, Assets};
 use crate::panels::console::{self, Console};
 use crate::panels::hierarchy::{self, Hierarchy};
@@ -89,6 +90,14 @@ pub struct Workspace {
     pub(crate) console: Console,
     pub(crate) assets: Assets,
     pub(crate) profiler: profiler::ProfilerPanel,
+    pub(crate) scenes: crate::panels::scenes::Scenes,
+    /// The layout tab whose name is being typed, and the field.
+    bands: crate::layout::Bands,
+    naming_layout: Option<(
+        usize,
+        gpui_kit::Entity<gpui_kit::component::input::InputState>,
+        gpui_kit::Subscription,
+    )>,
     /// The selected entity's material on the renderer's sphere.
     pub(crate) inspector_sphere: crate::sphere::Sphere,
     /// A material asset's, on its page.
@@ -245,6 +254,9 @@ impl Workspace {
             console: Console::default(),
             assets: Assets::default(),
             profiler: profiler::ProfilerPanel::default(),
+            scenes: Default::default(),
+            naming_layout: None,
+            bands: Default::default(),
             inspector_sphere: crate::sphere::Sphere::new(
                 orrin_core::gfx::vulkan::material_preview::Viewer::Inspector,
             ),
@@ -274,6 +286,8 @@ impl Workspace {
 
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.last_tick = Instant::now();
+        self.layouts
+            .band(&mut self.bands, self.pointer_down, window, cx);
         let placed = self.layouts.viewport(cx);
         if placed != self.placed {
             self._view.place(placed);
@@ -914,6 +928,38 @@ impl Workspace {
         }
     }
 
+    /// Type a new name into layout `ix`'s tab; Enter or a click elsewhere
+    /// keeps it, and an empty one keeps the old name.
+    fn name_layout(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(entry) = self.layouts.entries.get(ix).filter(|entry| entry.custom) else {
+            return;
+        };
+        let name = entry.name.clone();
+        let field = gpui_kit::AppContext::new(cx, |cx| {
+            gpui_kit::component::input::InputState::new(window, cx).default_value(name)
+        });
+        field.update(cx, |field, cx| {
+            field.focus(window, cx);
+            field.select_all(window, cx);
+        });
+        let events = cx.subscribe_in(
+            &field,
+            window,
+            |this, field, event: &gpui_kit::component::input::InputEvent, _, cx| {
+                use gpui_kit::component::input::InputEvent;
+                if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    return;
+                }
+                if let Some((ix, ..)) = this.naming_layout.take() {
+                    let name = field.read(cx).value();
+                    this.layouts.rename(ix, &name);
+                }
+                cx.notify();
+            },
+        );
+        self.naming_layout = Some((ix, field, events));
+    }
+
     /// A tool from its key. A running game owns the number row, so there the
     /// key reaches it instead.
     fn pick_tool(&mut self, mode: GizmoMode, cx: &mut Context<Self>) {
@@ -999,18 +1045,90 @@ impl Workspace {
 
         // Godot's and Blender's workspace tabs: each is a whole arrangement
         // of the panels, kept as the user last left it.
+        // The + is Blender's duplicate workspace: the arrangement on screen,
+        // under a name typed straight into its tab.
         let current = self.layouts.current;
-        let switcher = h_flex().gap_0p5().children(Layout::ALL.map(|layout| {
-            Button::new(layout.title())
-                .label(layout.title())
+        let naming = self
+            .naming_layout
+            .as_ref()
+            .map(|(ix, field, _)| (*ix, field.clone()));
+        let tabs: Vec<gpui_kit::AnyElement> = self
+            .layouts
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(ix, entry)| {
+                if let Some((_, field)) = naming.as_ref().filter(|(at, _)| *at == ix) {
+                    return div()
+                        .w(px(120.))
+                        .child(gpui_kit::component::input::Input::new(field).small())
+                        .into_any_element();
+                }
+                let custom = entry.custom;
+                let tab = Button::new(("layout", ix))
+                    .label(SharedString::from(entry.name.clone()))
+                    .ghost()
+                    .small()
+                    .selected(ix == current)
+                    .when(custom, |this| {
+                        this.tooltip("Double-click to rename, right-click for more")
+                    })
+                    .on_click(cx.listener(
+                        move |this, event: &gpui_kit::ClickEvent, window, cx| {
+                            if custom && event.click_count() >= 2 {
+                                this.name_layout(ix, window, cx);
+                            } else {
+                                this.layouts.switch(ix, window, cx);
+                            }
+                            cx.notify();
+                        },
+                    ));
+                if !custom {
+                    return tab.into_any_element();
+                }
+                let weak = cx.entity().downgrade();
+                div()
+                    .id(("layout-tab", ix))
+                    .child(tab)
+                    .context_menu(move |menu, _, _| {
+                        let (rename, delete) = (weak.clone(), weak.clone());
+                        menu.item(
+                            PopupMenuItem::new("Rename")
+                                .icon(IconName::Pencil)
+                                .on_click(move |_, window, cx| {
+                                    let _ = rename.update(cx, |this, cx| {
+                                        this.name_layout(ix, window, cx);
+                                        cx.notify();
+                                    });
+                                }),
+                        )
+                        .item(
+                            PopupMenuItem::new("Delete layout")
+                                .icon(IconName::Trash)
+                                .on_click(move |_, window, cx| {
+                                    let _ = delete.update(cx, |this, cx| {
+                                        this.naming_layout = None;
+                                        this.layouts.remove(ix, window, cx);
+                                        cx.notify();
+                                    });
+                                }),
+                        )
+                    })
+                    .into_any_element()
+            })
+            .collect();
+        let switcher = h_flex().gap_0p5().items_center().children(tabs).child(
+            Button::new("layout-add")
+                .icon(IconName::Plus)
                 .ghost()
-                .small()
-                .selected(layout == current)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.layouts.switch(layout, window, cx);
+                .xsmall()
+                .tooltip("New layout from this one")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    let ix = this.layouts.add(cx);
+                    this.name_layout(ix, window, cx);
                     cx.notify();
-                }))
-        }));
+                })),
+        );
 
         h_flex()
             .id("title-bar")

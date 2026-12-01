@@ -1,8 +1,11 @@
 //! The window's layout: every panel is a dock panel that can be dragged into
 //! a tab group, split off beside another or moved to another dock, and the
-//! title bar switches between three arrangements of them — Scene for
-//! building, Shading for writing a surface shader, Assets for importing — as
-//! Godot's and Blender's workspaces do.
+//! title bar switches between arrangements of them — Scene for building,
+//! Shading for writing a surface shader, Assets for importing — as Godot's and
+//! Blender's workspaces do. Its + makes another from the one on screen, as
+//! Blender duplicates a workspace and Unity saves a layout: named by the user,
+//! kept like the others, and the only ones that can be renamed or deleted —
+//! the three built-ins are what Reset and a fresh install fall back on.
 //!
 //! A panel here is a shell around a kind: its body is drawn by the
 //! `Workspace`, which owns everything a panel reads, so moving a panel or
@@ -19,6 +22,8 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use gpui_kit::component::Sizable as _;
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::dock::{
     BasePanel, BasePanelView, DockArea, DockAreaState, DockLayout, DockPlacement, DockSkin, Panel,
     PanelEvent, TitleStyle, panel_handle, register_panel,
@@ -110,7 +115,48 @@ impl Kind {
             }
         }
     }
+
+    /// The narrowest this panel stays usable at, across a side dock, and the
+    /// shortest, in the bottom one: what the rubber band pulls a dock back to.
+    fn least(self) -> (f32, f32) {
+        match self {
+            Kind::Viewport => (240., 160.),
+            Kind::Scene => (200., 140.),
+            Kind::Scenes | Kind::Scripts => (220., 140.),
+            Kind::Inspector | Kind::Render => (280., 160.),
+            Kind::Console => (300., 120.),
+            Kind::Profiler | Kind::Assets => (320., 200.),
+            Kind::Shader => (360., 200.),
+        }
+    }
 }
+
+/// How far a dock follows a drag past its panels' least size: a third, as a
+/// scroll view's edge resists.
+const GIVE: f32 = 1. / 3.;
+/// The share of the way back a released dock covers each frame, which settles
+/// it in about a fifth of a second.
+const SETTLE: f32 = 0.3;
+
+/// Rubber banding on the docks, Apple's scroll edge applied to a resize: a
+/// dock dragged smaller than its panels can be used at resists, following
+/// the pointer a third as far, and eases back to that size once let go, rather
+/// than squeezing its panels until they clip. Base clamps only at its own
+/// 100-point minimum and cannot be told another, so this happens after it:
+/// each frame, before the dock is drawn, from the size base set for the
+/// pointer.
+#[derive(Default)]
+pub struct Bands {
+    /// Each side dock's size as this last left it, to tell a drag that moved
+    /// it from its own adjustment. Left, right, bottom.
+    last: [Option<Pixels>; 3],
+}
+
+const SIDES: [DockPlacement; 3] = [
+    DockPlacement::Left,
+    DockPlacement::Right,
+    DockPlacement::Bottom,
+];
 
 /// The three arrangements the title bar switches between.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -139,8 +185,29 @@ impl Layout {
         }
     }
 
-    fn index(self) -> usize {
-        self as usize
+    fn of_key(key: &str) -> Option<Layout> {
+        Layout::ALL.into_iter().find(|layout| layout.key() == key)
+    }
+}
+
+/// A tab of the title bar's switcher.
+pub struct Entry {
+    pub name: String,
+    /// The built-in it is, or for one the user made, the built-in of the
+    /// layout it was made from: what Reset puts back.
+    base: Layout,
+    pub custom: bool,
+    saved: Option<DockAreaState>,
+}
+
+impl Entry {
+    fn builtin(layout: Layout, saved: Option<DockAreaState>) -> Self {
+        Self {
+            name: layout.title().to_owned(),
+            base: layout,
+            custom: false,
+            saved,
+        }
     }
 }
 
@@ -288,8 +355,9 @@ impl Panel for PanelView {
 pub struct Layouts {
     pub area: Entity<DockArea>,
     shell: Shell,
-    pub current: Layout,
-    saved: [Option<DockAreaState>; 3],
+    /// Which of `entries` is on screen.
+    pub current: usize,
+    pub entries: Vec<Entry>,
     file: Option<PathBuf>,
     /// When the layout last changed and has not been written since.
     pub dirty: Option<std::time::Instant>,
@@ -318,7 +386,7 @@ impl Layouts {
             let skin = DockSkin::new(cx);
             made = Some(skin.clone());
             DockArea::new("orrin-layout", Some(VERSION), window, cx)
-                .with_renderer(Rc::new(Skin(skin)))
+                .with_renderer(Rc::new(Skin(skin, cx.entity().downgrade())))
         });
         // Every tab but the viewport's closes from its own ×, as a browser's
         // or an IDE's does, rather than from the group's menu.
@@ -327,24 +395,31 @@ impl Layouts {
             skin.set_panel_style(gpui_kit::component::dock::PanelStyle::TabBar, cx);
         }
         let file = settings_dir.map(|dir| dir.join(FILE));
-        let saved = file.as_deref().map(read).unwrap_or_default();
+        let entries = file.as_deref().map(read).unwrap_or_else(|| {
+            Layout::ALL
+                .into_iter()
+                .map(|layout| Entry::builtin(layout, None))
+                .collect()
+        });
         let mut layouts = Self {
             area,
             shell,
-            current: Layout::Scene,
-            saved,
+            current: 0,
+            entries,
             file,
             dirty: None,
         };
-        layouts.install(Layout::Scene, window, cx);
+        layouts.install(0, window, cx);
         layouts
     }
 
     /// Put `layout` on screen: its saved state if it has a usable one, else
     /// its default.
-    fn install(&mut self, layout: Layout, window: &mut Window, cx: &mut App) {
-        self.current = layout;
-        let saved = self.saved[layout.index()]
+    fn install(&mut self, ix: usize, window: &mut Window, cx: &mut App) {
+        self.current = ix;
+        let layout = self.entries[ix].base;
+        let saved = self.entries[ix]
+            .saved
             .clone()
             .filter(|state| state.version == Some(VERSION));
         let loaded = saved.is_some_and(|state| {
@@ -359,19 +434,72 @@ impl Layouts {
         }
     }
 
-    pub fn switch(&mut self, layout: Layout, window: &mut Window, cx: &mut App) {
-        if layout == self.current {
+    pub fn switch(&mut self, ix: usize, window: &mut Window, cx: &mut App) {
+        if ix == self.current || ix >= self.entries.len() {
             return;
         }
-        self.saved[self.current.index()] = Some(self.area.read(cx).dump(cx));
-        self.install(layout, window, cx);
+        self.keep(cx);
+        self.install(ix, window, cx);
         self.dirty = Some(std::time::Instant::now());
     }
 
-    /// Put the current layout back the way it ships.
+    /// Remember the arrangement on screen as the current layout's.
+    fn keep(&mut self, cx: &App) {
+        self.entries[self.current].saved = Some(self.area.read(cx).dump(cx));
+    }
+
+    /// A new layout of the one on screen, which becomes current; its index.
+    pub fn add(&mut self, cx: &App) -> usize {
+        self.keep(cx);
+        let taken = |name: &str| self.entries.iter().any(|entry| entry.name == name);
+        let name = (1..)
+            .map(|n| format!("Layout {n}"))
+            .find(|name| !taken(name))
+            .unwrap_or_default();
+        let from = &self.entries[self.current];
+        self.entries.push(Entry {
+            name,
+            base: from.base,
+            custom: true,
+            saved: from.saved.clone(),
+        });
+        self.current = self.entries.len() - 1;
+        self.dirty = Some(std::time::Instant::now());
+        self.current
+    }
+
+    pub fn rename(&mut self, ix: usize, name: &str) {
+        let name = name.trim();
+        if let Some(entry) = self.entries.get_mut(ix)
+            && entry.custom
+            && !name.is_empty()
+        {
+            entry.name = name.to_owned();
+            self.dirty = Some(std::time::Instant::now());
+        }
+    }
+
+    /// Delete a layout the user made, showing the one before it if it was on
+    /// screen.
+    pub fn remove(&mut self, ix: usize, window: &mut Window, cx: &mut App) {
+        if !self.entries.get(ix).is_some_and(|entry| entry.custom) {
+            return;
+        }
+        if ix == self.current {
+            self.install(ix - 1, window, cx);
+        }
+        self.entries.remove(ix);
+        if self.current > ix {
+            self.current -= 1;
+        }
+        self.dirty = Some(std::time::Instant::now());
+    }
+
+    /// Put the current layout back the way it ships, or for one the user
+    /// made, the way the built-in it came from ships.
     pub fn reset(&mut self, window: &mut Window, cx: &mut App) {
-        self.saved[self.current.index()] = None;
-        let current = self.current;
+        self.entries[self.current].saved = None;
+        let current = self.entries[self.current].base;
         let shell = self.shell.clone();
         self.area.update(cx, |area, cx| {
             default(current, &shell, area, window, cx);
@@ -440,17 +568,39 @@ impl Layouts {
             return;
         }
         self.dirty = None;
-        self.saved[self.current.index()] = Some(self.area.read(cx).dump(cx));
+        self.keep(cx);
         let Some(file) = &self.file else {
             return;
         };
-        let map: serde_json::Map<String, serde_json::Value> = Layout::ALL
-            .into_iter()
-            .filter_map(|layout| {
-                let state = self.saved[layout.index()].as_ref()?;
-                Some((layout.key().to_owned(), serde_json::to_value(state).ok()?))
+        let mut map: serde_json::Map<String, serde_json::Value> = self
+            .entries
+            .iter()
+            .filter(|entry| !entry.custom)
+            .filter_map(|entry| {
+                let state = entry.saved.as_ref()?;
+                Some((
+                    entry.base.key().to_owned(),
+                    serde_json::to_value(state).ok()?,
+                ))
             })
             .collect();
+        // The layouts the user made, in their order, under one key the
+        // built-ins' names cannot collide with.
+        let custom: Vec<serde_json::Value> = self
+            .entries
+            .iter()
+            .filter(|entry| entry.custom)
+            .filter_map(|entry| {
+                Some(serde_json::json!({
+                    "name": entry.name,
+                    "base": entry.base.key(),
+                    "state": serde_json::to_value(entry.saved.as_ref()?).ok()?,
+                }))
+            })
+            .collect();
+        if !custom.is_empty() {
+            map.insert("custom".to_owned(), serde_json::Value::Array(custom));
+        }
         let text = serde_json::to_string_pretty(&map).unwrap_or_default();
         if let Err(error) = std::fs::write(file, text) {
             tracing::warn!(
@@ -461,24 +611,42 @@ impl Layouts {
     }
 }
 
-fn read(file: &std::path::Path) -> [Option<DockAreaState>; 3] {
-    let mut saved: [Option<DockAreaState>; 3] = Default::default();
-    let Ok(text) = std::fs::read_to_string(file) else {
-        return saved;
-    };
-    let Ok(map) = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&text) else {
-        tracing::warn!(
-            "ignoring the editor layout in {}: it does not parse",
-            file.display()
-        );
-        return saved;
-    };
-    for layout in Layout::ALL {
-        saved[layout.index()] = map
-            .get(layout.key())
-            .and_then(|value| serde_json::from_value(value.clone()).ok());
-    }
-    saved
+/// The built-ins, each with its saved state if it has one, then the layouts
+/// the user made.
+fn read(file: &std::path::Path) -> Vec<Entry> {
+    let map = std::fs::read_to_string(file).ok().and_then(|text| {
+        let map = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&text);
+        if map.is_err() {
+            tracing::warn!(
+                "ignoring the editor layout in {}: it does not parse",
+                file.display()
+            );
+        }
+        map.ok()
+    });
+    let map = map.unwrap_or_default();
+    let mut entries: Vec<Entry> = Layout::ALL
+        .into_iter()
+        .map(|layout| {
+            let saved = map
+                .get(layout.key())
+                .and_then(|value| serde_json::from_value(value.clone()).ok());
+            Entry::builtin(layout, saved)
+        })
+        .collect();
+    let custom = map.get("custom").and_then(|value| value.as_array());
+    entries.extend(custom.into_iter().flatten().filter_map(|custom| {
+        Some(Entry {
+            name: custom.get("name")?.as_str()?.to_owned(),
+            base: custom
+                .get("base")
+                .and_then(|base| Layout::of_key(base.as_str()?))
+                .unwrap_or(Layout::Scene),
+            custom: true,
+            saved: serde_json::from_value(custom.get("state")?.clone()).ok(),
+        })
+    }));
+    entries
 }
 
 fn tabs(kinds: &[Kind], shell: &Shell, cx: &mut App) -> DockLayout {
@@ -553,6 +721,66 @@ fn default(
 }
 
 impl Layouts {
+    /// The least size of `placement`'s dock: the largest its panels ask for,
+    /// but never more than a third of the window, which a small window could
+    /// not give every dock at once.
+    fn least(&self, placement: DockPlacement, window: &Window, cx: &App) -> Option<Pixels> {
+        let area = self.area.read(cx);
+        let bottom = matches!(placement, DockPlacement::Bottom);
+        let least = area
+            .layout(placement)?
+            .panels()
+            .filter_map(|id| Kind::of(area.panel(id)?.panel_name(cx)))
+            .map(|kind| {
+                if bottom {
+                    kind.least().1
+                } else {
+                    kind.least().0
+                }
+            })
+            .fold(0f32, f32::max);
+        let window = window.viewport_size();
+        let room = f32::from(if bottom { window.height } else { window.width }) / 3.;
+        (least > 0.).then(|| px(least.min(room).max(100.)))
+    }
+
+    /// One frame of the rubber band; `held` is whether a button is down.
+    pub fn band(&mut self, bands: &mut Bands, held: bool, window: &mut Window, cx: &mut App) {
+        for (ix, placement) in SIDES.into_iter().enumerate() {
+            let size = {
+                let area = self.area.read(cx);
+                area.is_dock_open(placement)
+                    .then(|| area.dock_size(placement))
+                    .flatten()
+            };
+            let (Some(size), Some(least)) = (size, self.least(placement, window, cx)) else {
+                bands.last[ix] = None;
+                continue;
+            };
+            let (size_f, least_f) = (f32::from(size), f32::from(least));
+            let next = if size_f >= least_f {
+                None
+            } else if held {
+                // Only a size base just set for the pointer is pulled back;
+                // the one this left last frame stays where it is.
+                (bands.last[ix] != Some(size)).then_some(least_f - (least_f - size_f) * GIVE)
+            } else if least_f - size_f < 0.5 {
+                Some(least_f)
+            } else {
+                Some(size_f + (least_f - size_f) * SETTLE)
+            };
+            let Some(next) = next else {
+                bands.last[ix] = Some(size);
+                continue;
+            };
+            let next = px(next.max(100.));
+            self.area.update(cx, |area, cx| {
+                area.set_dock_size(placement, next, window, cx)
+            });
+            bands.last[ix] = Some(next);
+        }
+    }
+
     /// Where the engine's view goes this frame: the viewport's bounds while
     /// it is the tab on show in a region that is open.
     pub fn viewport(&self, cx: &App) -> Option<gpui_kit::Bounds<Pixels>> {
@@ -603,7 +831,7 @@ impl Layouts {
 /// split with the tab bar's colour, which over the viewport would hide the
 /// engine's frame: the window under the dock is transparent there and nowhere
 /// else, because every panel and tab strip fills itself.
-struct Skin(Rc<DockSkin>);
+struct Skin(Rc<DockSkin>, WeakEntity<DockArea>);
 
 impl gpui_kit::component::dock::DockAreaRenderer for Skin {
     fn frame(&self, window: &mut Window, cx: &mut App) -> gpui_kit::Stateful<gpui_kit::Div> {
@@ -647,14 +875,22 @@ impl gpui_kit::component::dock::DockAreaRenderer for Skin {
     }
 
     fn tab_group_renderer(&self) -> Rc<dyn gpui_kit::component::dock::TabGroupRenderer> {
-        Rc::new(Groups(self.0.tab_group_renderer()))
+        Rc::new(Groups(self.0.tab_group_renderer(), self.1.clone()))
     }
 }
 
 /// The skin's tab groups, with every panel on a tab of its own — so a panel
 /// alone in its group closes from its tab's × like every other, as Unity
 /// draws a lone window — except the viewport, which needs no name over it.
-struct Groups(Rc<dyn gpui_kit::component::dock::TabGroupRenderer>);
+///
+/// Base will not close the last panel of a dock, since that would leave the
+/// dock empty, so its tab gets no ×. Unity closes the dock area with its last
+/// window, so here that panel's × sits at the end of its strip and removes
+/// the dock, which View brings back with the panel.
+struct Groups(
+    Rc<dyn gpui_kit::component::dock::TabGroupRenderer>,
+    WeakEntity<DockArea>,
+);
 
 impl gpui_kit::component::dock::TabGroupRenderer for Groups {
     fn frame(
@@ -689,7 +925,44 @@ impl gpui_kit::component::dock::TabGroupRenderer for Groups {
         if alone == Some(Kind::Viewport.id()) {
             return div().into_any_element();
         }
-        self.0.render_tab_bar(group, window, cx)
+        let strip = self.0.render_tab_bar(group, window, cx);
+        let last = group
+            .panels()
+            .iter()
+            .find(|panel| panel.visible(cx))
+            .filter(|panel| alone.is_some() && !group.is_panel_closable(panel.panel_id(cx), cx))
+            .map(|panel| panel.panel_id(cx));
+        let Some(last) = last else {
+            return strip;
+        };
+        let area = self.1.clone();
+        gpui_kit::component::h_flex()
+            .w_full()
+            .bg(crate::theme::surface())
+            .border_b_1()
+            .border_color(crate::theme::hairline())
+            .child(div().flex_1().min_w_0().child(strip))
+            .child(
+                div().px_1().child(
+                    gpui_kit::component::button::Button::new("close-dock")
+                        .icon(gpui_kit::assets::IconName::Close)
+                        .xsmall()
+                        .ghost()
+                        .tooltip("Close")
+                        .on_click(move |_, window, cx| {
+                            let _ = area.update(cx, |area, cx| {
+                                let home = SIDES.into_iter().find(|placement| {
+                                    area.layout(*placement)
+                                        .is_some_and(|tree| tree.panels().any(|id| id == last))
+                                });
+                                if let Some(placement) = home {
+                                    area.remove_dock(placement, window, cx);
+                                }
+                            });
+                        }),
+                ),
+            )
+            .into_any_element()
     }
 
     fn render_active_panel(
