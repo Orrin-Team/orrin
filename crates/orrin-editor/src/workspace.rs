@@ -233,6 +233,10 @@ impl Workspace {
         let commanded = session.serve_remote(&mut runtime.world, &runtime.registry);
 
         let play_before = runtime.world.resource::<Play>().state();
+        // A click in the scene, an undo or a drag changes what the tree and
+        // the inspector show, and GPUI repaints only when told.
+        let selection_before = session.state.selection.entities().to_vec();
+        let history_before = session.state.history.version();
         // Where the egui editor runs it: inside the UI pass, before the edits
         // that pass raised are applied.
         let size = window.viewport_size();
@@ -301,6 +305,8 @@ impl Workspace {
         // The title bar shows the transport, so a change to it from anywhere
         // — a button, a remote, a script — redraws it.
         let play_changed = runtime.world.resource::<Play>().state() != play_before;
+        let edited = session.state.selection.entities() != selection_before.as_slice()
+            || session.state.history.version() != history_before;
         let readout_due = self
             .stats
             .shown
@@ -315,7 +321,7 @@ impl Workspace {
             .resource::<orrin_core::scene::LogBuffer>()
             .next_number()
             != self.console.seen;
-        if readout_due || play_changed || commanded || logged || feedback_changed {
+        if readout_due || play_changed || commanded || logged || feedback_changed || edited {
             cx.notify();
         }
     }
