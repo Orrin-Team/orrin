@@ -373,6 +373,7 @@ pub fn render_settings(
             v_flex()
                 .pt_1()
                 .pb_3()
+                .children(sky(entity, &id, &value, cx))
                 .child(presets)
                 .children(rows)
                 .when(!timing, |this| {
@@ -415,4 +416,165 @@ pub fn render_settings(
                 .children(fields_rows.into_iter().map(|(_, row)| row)),
         )
         .into_any_element()
+}
+
+/// A field of `value`'s `environment` struct.
+fn environment_mut<'a>(value: &'a mut Value, field: &str) -> Option<&'a mut Value> {
+    let Value::Struct(members) = value else {
+        return None;
+    };
+    let (_, environment) = members.iter_mut().find(|(name, _)| name == "environment")?;
+    let Value::Struct(members) = environment else {
+        return None;
+    };
+    members
+        .iter_mut()
+        .find(|(name, _)| name == field)
+        .map(|(_, value)| value)
+}
+
+/// The sky the scene is lit by, as the egui editor's Environment tab set it:
+/// the HDRI picked in the system's open panel rather than typed, since a scene
+/// can only name a file inside the assets folder; how bright that sky really
+/// is; and how it is turned.
+fn sky(
+    entity: orrin_ecs::Entity,
+    id: &orrin_registry::ComponentId,
+    value: &Value,
+    cx: &mut Context<Workspace>,
+) -> Vec<AnyElement> {
+    let mut read = value.clone();
+    let hdri = match environment_mut(&mut read, "hdri") {
+        Some(Value::String(path)) => path.clone(),
+        _ => return Vec::new(),
+    };
+    let number = |field: &str| match environment_mut(&mut value.clone(), field) {
+        Some(Value::F32(v)) => *v,
+        _ => 0.,
+    };
+    let (luminance, yaw) = (number("sky_luminance"), number("yaw"));
+    // Every change is one edit of the whole component, made from the value
+    // drawn, so fields set together go in one edit.
+    let post = {
+        let (value, id) = (value.clone(), id.clone());
+        move |workspace: &mut Workspace, fields: &[(&'static str, Value)]| {
+            let mut next = value.clone();
+            for (field, set) in fields {
+                if let Some(slot) = environment_mut(&mut next, field) {
+                    *slot = set.clone();
+                }
+            }
+            workspace.session.state.edit(entity, id.clone(), next);
+        }
+    };
+    let choose = {
+        let post = post.clone();
+        Button::new("choose-hdri")
+            .label("Choose…")
+            .ghost()
+            .xsmall()
+            .on_click(cx.listener(move |this, _, window, cx| {
+                let Some(assets) = this
+                    .runtime
+                    .world
+                    .get_resource::<orrin_core::asset_db::AssetDatabase>()
+                    .map(|db| db.dir().to_path_buf())
+                else {
+                    tracing::warn!("an HDRI belongs to a project's assets; open a project first");
+                    return;
+                };
+                let picked = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+                    files: true,
+                    directories: false,
+                    multiple: false,
+                    prompt: Some("Use as sky".into()),
+                });
+                let post = post.clone();
+                cx.spawn_in(window, async move |this, cx| {
+                    let Ok(Ok(Some(files))) = picked.await else {
+                        return;
+                    };
+                    let Some(file) = files.into_iter().next() else {
+                        return;
+                    };
+                    let Ok(inside) = file.strip_prefix(&assets) else {
+                        tracing::error!(
+                            "{} is outside the assets folder, and a scene can only name a sky inside it",
+                            file.display()
+                        );
+                        return;
+                    };
+                    let relative = inside.to_string_lossy().replace('\\', "/");
+                    let _ = this.update(cx, |this, cx| {
+                        // A new path is what asks for the bake: the settings'
+                        // sync requests it where the frame can serve it.
+                        post(this, &[("hdri", Value::String(relative))]);
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }))
+    };
+    let shown = if hdri.is_empty() {
+        "The scene's own".to_owned()
+    } else {
+        hdri
+    };
+    vec![
+        div()
+            .px_3()
+            .pt_1()
+            .pb_1()
+            .text_color(theme::muted())
+            .font_weight(FontWeight::MEDIUM)
+            .child("Sky")
+            .into_any_element(),
+        super::row(
+            "HDRI".into(),
+            0,
+            h_flex()
+                .w_full()
+                .gap_2()
+                .items_center()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(theme::text())
+                        .child(SharedString::from(shown)),
+                )
+                .child(choose)
+                .into_any_element(),
+        ),
+        super::row(
+            "Brightness".into(),
+            0,
+            super::widgets::slider(
+                "sky-luminance",
+                luminance,
+                (1., 100_000.),
+                true,
+                " cd/m²",
+                {
+                    let post = post.clone();
+                    move |workspace, v| post(workspace, &[("sky_luminance", Value::F32(v))])
+                },
+                cx,
+            ),
+        ),
+        super::row(
+            "Rotation".into(),
+            0,
+            super::widgets::slider(
+                "sky-yaw",
+                yaw,
+                (-180., 180.),
+                false,
+                "°",
+                move |workspace, v| post(workspace, &[("yaw", Value::F32(v))]),
+                cx,
+            ),
+        ),
+    ]
 }
