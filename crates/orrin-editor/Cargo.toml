@@ -12,6 +12,7 @@ orrin-core = { path = "../core" }
 orrin-ecs.workspace = true
 orrin-project.workspace = true
 orrin-registry.workspace = true
+orrin-remote.workspace = true
 glam.workspace = true
 serde_json = "1"
 tracing.workspace = true

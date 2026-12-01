@@ -6278,6 +6278,7 @@ dependencies = [
  "orrin-ecs",
  "orrin-project",
  "orrin-registry",
+ "orrin-remote",
  "raw-window-handle",
  "serde_json",
  "tracing",

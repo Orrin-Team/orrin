@@ -39,7 +39,7 @@ use crate::panels::import;
 use crate::panels::inspector::{self, Inspector};
 use crate::panels::palette::{self, Palette};
 use crate::panels::profiler;
-use crate::panels::settings::{self, SettingsDialog};
+use crate::panels::settings;
 use crate::panels::shader::{self, ShaderDoc};
 use crate::panels::{tools, unsaved};
 use crate::{commands, keys, theme};
@@ -99,7 +99,8 @@ pub struct Workspace {
     /// Where the engine's view was last put, so it moves only on a change.
     placed: Option<Bounds<Pixels>>,
     pub(crate) palette: Option<Palette>,
-    pub(crate) settings_dialog: Option<SettingsDialog>,
+    /// The Preferences window, while it is open.
+    pub(crate) preferences: Option<gpui_kit::AnyWindowHandle>,
     pub(crate) shader: Option<ShaderDoc>,
     /// The asset the inspector shows instead of the selection: the last thing
     /// clicked, as Unity's Inspector follows it.
@@ -242,7 +243,7 @@ impl Workspace {
             errors_seen: 0,
             placed: None,
             palette: None,
-            settings_dialog: None,
+            preferences: None,
             shader: None,
             inspecting_asset: None,
             import_field: None,
@@ -1146,7 +1147,6 @@ impl Render for Workspace {
             .children(feedback)
             .children(drawer)
             .children(palette::render(self, cx))
-            .children(settings::render(self, window, cx))
             .children(unsaved::render(self, cx))
     }
 }
