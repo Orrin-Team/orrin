@@ -9,9 +9,14 @@
 //! and keeps as it does every other change, so the window holds nothing of its
 //! own but which page is open and its text fields. A search over the page
 //! list keeps only the pages that hold a matching setting, as Unity's
-//! Preferences search does, and opens the first of them. Appearance is not here (the
-//! editor has one look) and neither are the keys, which want an editor of
-//! their own.
+//! Preferences search does, and opens the first of them. The keys are not
+//! here, as they want an editor of their own.
+//!
+//! Appearance is the themes (`theme`): pick one by its swatches, edit any
+//! colour by its hex — editing a built-in makes a copy, so it is never lost —
+//! and import or export one as the file the themes folder holds. Plugins is a
+//! page with nothing working on it yet, greyed out, holding the place of what
+//! is coming.
 
 use std::collections::HashMap;
 
@@ -38,6 +43,7 @@ use crate::workspace::Workspace;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
+    Appearance,
     Viewport,
     Saving,
     Display,
@@ -45,12 +51,25 @@ enum Page {
     Blender,
     Agents,
     Startup,
+    Plugins,
 }
 
 /// What each page holds, for the search: its settings' names and the words
 /// someone looking for them would type.
 fn words(page: Page) -> &'static [&'static str] {
     match page {
+        Page::Appearance => &[
+            "theme",
+            "colour",
+            "color",
+            "dark",
+            "catppuccin",
+            "nord",
+            "import",
+            "export",
+            "accent",
+        ],
+        Page::Plugins => &["plugin", "extension", "add-on"],
         Page::Viewport => &[
             "fly camera",
             "speed",
@@ -93,7 +112,8 @@ fn words(page: Page) -> &'static [&'static str] {
     }
 }
 
-const PAGES: [(Page, &str); 7] = [
+const PAGES: [(Page, &str); 9] = [
+    (Page::Appearance, "Appearance"),
     (Page::Viewport, "Viewport"),
     (Page::Saving, "Saving"),
     (Page::Display, "Display"),
@@ -101,6 +121,7 @@ const PAGES: [(Page, &str); 7] = [
     (Page::Blender, "Blender"),
     (Page::Agents, "Agents"),
     (Page::Startup, "Startup"),
+    (Page::Plugins, "Plugins"),
 ];
 
 /// Open the Preferences window, or bring it forward if it is open.
@@ -164,6 +185,11 @@ pub struct Preferences {
     workspace: WeakEntity<Workspace>,
     page: Page,
     fields: HashMap<&'static str, Entity<InputState>>,
+    /// The Appearance page's fields — a hex for each colour and the theme's
+    /// name — and the themes' version they show, after which they are made
+    /// again from the theme now in use.
+    theme_fields: HashMap<&'static str, Entity<InputState>>,
+    theme_version: u64,
     search: Entity<InputState>,
     focus: FocusHandle,
     _observing: Option<Subscription>,
@@ -200,6 +226,8 @@ impl Preferences {
             workspace,
             page: Page::Viewport,
             fields: HashMap::new(),
+            theme_fields: HashMap::new(),
+            theme_version: u64::MAX,
             search,
             focus,
             _observing: observing,
@@ -305,6 +333,7 @@ impl Render for Preferences {
             })
             .children(shown.into_iter().map(|(of, label)| {
                 let active = of == page;
+                let soon = of == Page::Plugins;
                 div()
                     .id(label)
                     .h(px(28.))
@@ -319,7 +348,16 @@ impl Render for Preferences {
                     })
                     .when(active, |this| this.bg(theme::raised()))
                     .when(!active, |this| this.hover(|this| this.bg(theme::raised())))
-                    .child(label)
+                    .when(soon && !active, |this| this.text_color(theme::faint()))
+                    .child(div().flex_1().child(label))
+                    .when(soon, |this| {
+                        this.child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(theme::faint())
+                                .child("Soon"),
+                        )
+                    })
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.page = of;
                         cx.notify();
@@ -327,6 +365,8 @@ impl Render for Preferences {
             }));
         let workspace = self.workspace.clone();
         let body = match page {
+            Page::Appearance => appearance(self, window, cx),
+            Page::Plugins => plugins(),
             Page::Viewport => viewport(&settings, &workspace),
             Page::Saving => saving(&settings, &workspace),
             Page::Display => display(&settings, &workspace),
@@ -997,5 +1037,333 @@ fn startup(
                 ),
             ],
         ),
+    ]
+}
+
+/// Tell the workspace the look changed: its panels are cached views, which
+/// draw again only when what they follow says so.
+fn restyle(workspace: &WeakEntity<Workspace>, cx: &mut App) {
+    let _ = workspace.update(cx, |_, cx| cx.notify());
+}
+
+/// Appearance: the themes as cards to pick from, what can be done with the
+/// one in use, and each of its colours by hex.
+fn appearance(
+    view: &mut Preferences,
+    window: &mut Window,
+    cx: &mut Context<Preferences>,
+) -> Vec<AnyElement> {
+    let (themes, current, version) =
+        theme::with_library(|library| (library.themes.clone(), library.current, library.version));
+    if view.theme_version != version {
+        view.theme_fields.clear();
+        view.theme_version = version;
+    }
+    let shown = themes[current].clone();
+    let workspace = view.workspace.clone();
+
+    let cards = h_flex()
+        .flex_wrap()
+        .gap_2()
+        .children(themes.iter().enumerate().map(|(ix, def)| {
+            let picked = ix == current;
+            let workspace = workspace.clone();
+            let swatch = |role: theme::Role| div().flex_1().h_full().bg(def.palette.get(role));
+            v_flex()
+                .id(("theme", ix))
+                .w(px(180.))
+                .p_1p5()
+                .gap_1p5()
+                .rounded(px(6.))
+                .bg(theme::raised())
+                .border_2()
+                .border_color(if picked {
+                    theme::accent()
+                } else {
+                    gpui_kit::transparent_black()
+                })
+                .cursor_pointer()
+                .hover(|this| this.bg(theme::pressed()))
+                .child(
+                    h_flex()
+                        .h(px(36.))
+                        .rounded(px(4.))
+                        .overflow_hidden()
+                        .child(swatch(theme::Role::Chrome))
+                        .child(swatch(theme::Role::Surface))
+                        .child(swatch(theme::Role::Raised))
+                        .child(swatch(theme::Role::Text))
+                        .child(swatch(theme::Role::Accent))
+                        .child(swatch(theme::Role::Success))
+                        .child(swatch(theme::Role::Danger)),
+                )
+                .child(
+                    h_flex()
+                        .gap_1()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(SharedString::from(def.name.clone())),
+                        )
+                        .when(def.builtin, |this| {
+                            this.child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(theme::faint())
+                                    .child("Built-in"),
+                            )
+                        }),
+                )
+                .on_click(move |_, _, cx| {
+                    theme::select(ix, cx);
+                    restyle(&workspace, cx);
+                })
+        }));
+
+    let name_field = if shown.builtin {
+        None
+    } else {
+        Some(theme_field(
+            view,
+            "theme-name",
+            shown.name.clone(),
+            window,
+            cx,
+            {
+                let workspace = workspace.clone();
+                move |text, cx| {
+                    theme::rename(current, &text, cx);
+                    restyle(&workspace, cx);
+                }
+            },
+        ))
+    };
+    let action =
+        |id: &'static str, label: &'static str| Button::new(id).label(label).outline().small();
+    let actions = h_flex()
+        .gap_1()
+        .flex_wrap()
+        .child(action("theme-duplicate", "Duplicate").on_click({
+            let workspace = workspace.clone();
+            move |_, _, cx| {
+                theme::duplicate(cx);
+                restyle(&workspace, cx);
+            }
+        }))
+        .child(
+            action("theme-import", "Import…").on_click(cx.listener(|this, _, window, cx| {
+                let picked = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+                    files: true,
+                    directories: false,
+                    multiple: false,
+                    prompt: Some("Import theme".into()),
+                });
+                let workspace = this.workspace.clone();
+                cx.spawn_in(window, async move |_, cx| {
+                    let Ok(Ok(Some(paths))) = picked.await else {
+                        return;
+                    };
+                    let Some(path) = paths.into_iter().next() else {
+                        return;
+                    };
+                    let _ = cx.update(|_, cx| {
+                        match theme::import(&path, cx) {
+                            Ok(name) => tracing::info!("imported the theme {name}"),
+                            Err(error) => {
+                                tracing::error!("cannot import {}: {error}", path.display())
+                            }
+                        }
+                        restyle(&workspace, cx);
+                    });
+                })
+                .detach();
+            })),
+        )
+        .child(action("theme-export", "Export…").on_click(cx.listener({
+            let name = shown.name.clone();
+            move |_, _, window, cx| {
+                let home = dirs_home();
+                let picked = cx.prompt_for_new_path(&home, Some(&format!("{name}.json")));
+                cx.spawn_in(window, async move |_, _| {
+                    let Ok(Ok(Some(path))) = picked.await else {
+                        return;
+                    };
+                    match theme::export(current, &path) {
+                        Ok(()) => tracing::info!("exported the theme to {}", path.display()),
+                        Err(error) => tracing::error!("cannot export the theme: {error}"),
+                    }
+                })
+                .detach();
+            }
+        })))
+        .child(action("theme-folder", "Show folder").on_click(|_, _, cx| {
+            if let Some(folder) = theme::folder() {
+                let _ = std::fs::create_dir_all(&folder);
+                cx.reveal_path(&folder);
+            }
+        }))
+        .child(div().flex_1())
+        .child(
+            Button::new("theme-delete")
+                .label("Delete")
+                .ghost()
+                .small()
+                .disabled(shown.builtin)
+                .when(!shown.builtin, |this| this.text_color(theme::danger()))
+                .on_click({
+                    let workspace = workspace.clone();
+                    move |_, _, cx| {
+                        theme::delete(current, cx);
+                        restyle(&workspace, cx);
+                    }
+                }),
+        );
+
+    let mut rows = vec![
+        v_flex()
+            .py_3()
+            .gap_3()
+            .child(cards)
+            .child(actions)
+            .into_any_element(),
+        row(
+            "Name",
+            Some(if shown.builtin {
+                "A built-in theme: changing a colour below makes your own copy to keep"
+            } else {
+                "Your theme, kept as a file in the themes folder"
+            }),
+            match name_field {
+                Some(field) => div()
+                    .w(px(200.))
+                    .child(Input::new(&field).small())
+                    .into_any_element(),
+                None => div()
+                    .text_color(theme::muted())
+                    .child(SharedString::from(shown.name.clone()))
+                    .into_any_element(),
+            },
+        ),
+    ];
+    for role in theme::Role::ALL {
+        let colour = shown.palette.get(role);
+        let field = theme_field(view, role.key(), theme::hex(colour), window, cx, {
+            let workspace = workspace.clone();
+            move |text, cx| {
+                let Some(parsed) = theme::parse_hex(&text) else {
+                    return;
+                };
+                if parsed
+                    != theme::with_library(|library| {
+                        library.themes[library.current].palette.get(role)
+                    })
+                {
+                    theme::set_colour(role, parsed, cx);
+                    restyle(&workspace, cx);
+                }
+            }
+        });
+        rows.push(row(
+            role.label(),
+            Some(role.what()),
+            h_flex()
+                .gap_2()
+                .items_center()
+                .child(
+                    div()
+                        .size(px(22.))
+                        .rounded(px(4.))
+                        .border_1()
+                        .border_color(theme::hairline())
+                        .bg(colour),
+                )
+                .child(
+                    div()
+                        .w(px(96.))
+                        .font_family(theme::MONO)
+                        .child(Input::new(&field).small()),
+                ),
+        ));
+    }
+    vec![group("Theme", rows)]
+}
+
+fn dirs_home() -> std::path::PathBuf {
+    std::env::var_os("HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+}
+
+/// A field of the Appearance page, made again whenever the themes change, so
+/// it always shows the theme in use; `commit` takes its text on Enter or when
+/// it loses the keys.
+fn theme_field(
+    view: &mut Preferences,
+    key: &'static str,
+    initial: String,
+    window: &mut Window,
+    cx: &mut Context<Preferences>,
+    commit: impl Fn(String, &mut App) + 'static,
+) -> Entity<InputState> {
+    if let Some(field) = view.theme_fields.get(key) {
+        return field.clone();
+    }
+    let field = cx.new(|cx| InputState::new(window, cx).default_value(initial));
+    cx.subscribe(&field, move |_, field, event: &InputEvent, cx| {
+        if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+            let text = field.read(cx).value().trim().to_owned();
+            commit(text, cx);
+        }
+    })
+    .detach();
+    view.theme_fields.insert(key, field.clone());
+    field
+}
+
+/// Plugins: nothing works here yet. The page holds the place of what is
+/// coming, greyed out, so the shape is there to build into.
+fn plugins() -> Vec<AnyElement> {
+    let dim = |element: AnyElement| div().opacity(0.45).child(element).into_any_element();
+    vec![
+        div()
+            .text_color(theme::muted())
+            .child(
+                "Plugins are coming: panels, importers and tools added to the editor, \
+                 installed per project or for every project.",
+            )
+            .into_any_element(),
+        dim(group(
+            "Installed",
+            vec![row(
+                "No plugins installed",
+                Some("What is installed will be listed here, each with its own switch"),
+                Switch::new("plugins-none").checked(false).disabled(true),
+            )],
+        )),
+        dim(group(
+            "Get plugins",
+            vec![
+                row(
+                    "Install from a folder",
+                    Some("A plugin on disk, for one being written"),
+                    Button::new("plugins-folder")
+                        .label("Choose folder…")
+                        .outline()
+                        .small()
+                        .disabled(true),
+                ),
+                row(
+                    "Browse plugins",
+                    Some("Plugins others have shared"),
+                    Button::new("plugins-browse")
+                        .label("Browse…")
+                        .outline()
+                        .small()
+                        .disabled(true),
+                ),
+            ],
+        )),
     ]
 }

@@ -66,6 +66,7 @@ fn main() {
         .with_assets(assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            theme::load(orrin_project::user::dir());
             theme::apply(cx);
             commands::install(cx);
             let bounds = Bounds::centered(None, size(px(1600.), px(960.)), cx);
