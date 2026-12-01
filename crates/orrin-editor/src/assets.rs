@@ -35,6 +35,8 @@ icon_assets!(
         Magnet,
         Lock,
         LockOpen,
+        Link,
+        Unlink,
     ]
 );
 

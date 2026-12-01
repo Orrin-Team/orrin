@@ -27,7 +27,7 @@
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::{Sizable, h_flex, v_flex};
+use gpui_kit::component::{Selectable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AppContext, Context, CursorStyle, FontWeight, Hsla, InteractiveElement,
@@ -65,6 +65,20 @@ pub struct Drag {
     speed: f64,
 }
 
+/// Make an edit of the primary selection reach every other selected entity
+/// that holds the component, as Unity's multi-object editing does: as the
+/// change it made, so a field nobody touched keeps each entity's own value
+/// (`editor::spread`). The name is the one thing never spread, and is posted
+/// elsewhere.
+fn all(
+    state: &mut orrin_core::editor::state::EditorState,
+    edit: impl FnOnce(&mut orrin_core::editor::state::EditorState),
+) {
+    let from = state.posted();
+    edit(state);
+    state.spread(from);
+}
+
 /// What a free drag does with the value it has reached.
 type Apply = std::rc::Rc<dyn Fn(&mut Workspace, f64)>;
 
@@ -90,6 +104,8 @@ pub struct Inspector {
     /// A component's values as Copy values took them, for Paste values.
     copied: Option<(ComponentId, Value)>,
     search: Option<gpui_kit::Entity<InputState>>,
+    /// The name field of the entity shown.
+    name: Option<(orrin_ecs::Entity, gpui_kit::Entity<InputState>)>,
     /// The asset slot whose list is open.
     picking: Option<material::Picking>,
     /// Add component's search while its list is open.
@@ -122,9 +138,33 @@ impl Inspector {
                 base,
             } => {
                 let mut value = base.clone();
+                let uniform = workspace.session.state.scale_linked
+                    && *component == orrin_core::scene::registry::TRANSFORM
+                    && path.first() == Some(&Step::Field("scale".to_owned()))
+                    && drag.start.abs() > f64::EPSILON;
+                if uniform {
+                    // The moved axis's ratio, carried to all three.
+                    let ratio = reached / drag.start;
+                    for axis in 0..3 {
+                        let lane = vec![Step::Field("scale".to_owned()), Step::Axis(axis)];
+                        if let Some(Value::Vec3(scale)) =
+                            leaf_mut(&mut base.clone(), &lane[..1]).cloned()
+                        {
+                            let start = f64::from(scale.to_array()[axis]);
+                            set_number(&mut value, &lane, start * ratio);
+                        }
+                    }
+                    let (entity, component) = (*entity, component.clone());
+                    all(&mut workspace.session.state, |state| {
+                        state.edit(entity, component, value)
+                    });
+                    return true;
+                }
                 if set_number(&mut value, path, reached) {
                     let (entity, component) = (*entity, component.clone());
-                    workspace.session.state.edit(entity, component, value);
+                    all(&mut workspace.session.state, |state| {
+                        state.edit(entity, component, value)
+                    });
                     return true;
                 }
                 false
@@ -196,34 +236,70 @@ pub fn render(
         })
         .clone();
     let query = search.read(cx).value().trim().to_lowercase();
-    let mut body = v_flex().child(
-        h_flex()
-            .px_3()
-            .pt_1()
-            .pb_2()
-            .gap_2()
-            .items_center()
-            .child(
-                gpui_kit::component::Icon::new(icon)
-                    .size(px(15.))
-                    .text_color(tint),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(theme::text())
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(name),
-            )
-            .child(
-                div()
-                    .w(px(130.))
-                    .flex_none()
-                    .child(Input::new(&search).xsmall().cleanable(true)),
-            ),
-    );
+    // Unity's header: the kind's tile, the name as a field, what it is, and
+    // what can be done to the entity as a whole.
+    let name_field = name_field(workspace, entity, &name, window, cx);
+    let kind = orrin_core::editor::kind::Kind::of(&workspace.runtime.world, entity);
+    let selected = workspace.session.state.selection.len();
+    let what = match selected {
+        0 | 1 => kind.label().to_owned(),
+        n => format!("{} · {n} selected, edits reach all of them", kind.label()),
+    };
+    let weak = cx.entity().downgrade();
+    let mut body = v_flex()
+        .child(
+            h_flex()
+                .px_3()
+                .pt_2()
+                .gap_2()
+                .items_center()
+                .child(
+                    div()
+                        .size(px(30.))
+                        .flex_none()
+                        .rounded(px(6.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(tint.opacity(0.16))
+                        .child(
+                            gpui_kit::component::Icon::new(icon)
+                                .size(px(16.))
+                                .text_color(tint),
+                        ),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(Input::new(&name_field).small())
+                        .child(
+                            div()
+                                .pl_1()
+                                .text_size(px(11.))
+                                .text_color(theme::faint())
+                                .truncate()
+                                .child(SharedString::from(what)),
+                        ),
+                )
+                .child(
+                    Button::new("entity-menu")
+                        .icon(gpui_kit::assets::IconName::EllipsisVertical)
+                        .ghost()
+                        .xsmall()
+                        .dropdown_menu_with_anchor(
+                            gpui_kit::Anchor::TopRight,
+                            move |menu, _, _| entity_menu(menu, weak.clone()),
+                        ),
+                ),
+        )
+        .child(
+            div()
+                .px_3()
+                .pt_2()
+                .pb_2()
+                .child(Input::new(&search).xsmall().cleanable(true)),
+        );
     let mut missing: Vec<(orrin_core::editor::catalog::Group, ComponentId, String)> = workspace
         .runtime
         .registry
@@ -260,7 +336,14 @@ pub fn render(
             _ => None,
         };
         let mut rows = Vec::new();
-        if !folded {
+        if folded {
+        } else if let Some(drawn) = light::drawn_here(&component)
+            .then(|| light::rows(workspace, entity, cx))
+            .flatten()
+        {
+            // Labelled with the card's title, so a search names the card.
+            rows.extend(drawn.into_iter().map(|row| (title.clone(), row)));
+        } else {
             fields(
                 &mut rows,
                 &title,
@@ -345,7 +428,9 @@ pub fn render(
                                     if let (Some(id), Some(entity)) =
                                         (first, this.session.state.selection.primary())
                                     {
-                                        this.session.state.request_add_component(entity, id);
+                                        all(&mut this.session.state, |state| {
+                                            state.request_add_component(entity, id)
+                                        });
                                     }
                                     this.inspector.adding = None;
                                     this.focus_root(window, cx);
@@ -396,7 +481,9 @@ pub fn render(
                         .hover(|this| this.bg(theme::raised()))
                         .child(SharedString::from(name.clone()))
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.session.state.request_add_component(entity, id.clone());
+                            all(&mut this.session.state, |state| {
+                                state.request_add_component(entity, id.clone())
+                            });
                             this.inspector.adding = None;
                             this.focus_root(window, cx);
                             cx.notify();
@@ -455,6 +542,98 @@ pub fn render(
         .into_any_element()
 }
 
+/// Unity's chain beside Scale: while it is closed, dragging one axis scales
+/// all three by the same ratio.
+fn scale_link(linked: bool, cx: &mut Context<Workspace>) -> AnyElement {
+    Button::new("scale-link")
+        .icon(if linked {
+            gpui_kit::assets::IconName::Link
+        } else {
+            gpui_kit::assets::IconName::Unlink
+        })
+        .ghost()
+        .xsmall()
+        .selected(linked)
+        .tooltip(if linked {
+            "Axes scale together"
+        } else {
+            "Axes scale apart"
+        })
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.session.state.scale_linked = !this.session.state.scale_linked;
+            cx.notify();
+        }))
+        .into_any_element()
+}
+
+/// The entity's name as a field, made when the entity is first shown and kept
+/// on Enter or when it loses the keys, as one undoable edit. A name is the
+/// entity's own, so it never reaches the rest of the selection.
+fn name_field(
+    workspace: &mut Workspace,
+    entity: orrin_ecs::Entity,
+    name: &SharedString,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> gpui_kit::Entity<InputState> {
+    if let Some((of, field)) = &workspace.inspector.name
+        && *of == entity
+    {
+        return field.clone();
+    }
+    let initial = name.to_string();
+    let field = cx.new(|cx| InputState::new(window, cx).default_value(initial));
+    cx.subscribe(
+        &field,
+        move |this: &mut Workspace, field, event: &InputEvent, cx| {
+            if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                return;
+            }
+            let typed = field.read(cx).value().trim().to_owned();
+            let current = this
+                .runtime
+                .world
+                .get::<orrin_core::scene::Name>(entity)
+                .map(|name| name.0.clone());
+            if !typed.is_empty() && current.as_deref() != Some(typed.as_str()) {
+                this.session.state.edit(
+                    entity,
+                    orrin_core::scene::registry::NAME,
+                    orrin_registry::Reflect::to_value(&orrin_core::scene::Name::new(typed)),
+                );
+                cx.notify();
+            }
+        },
+    )
+    .detach();
+    workspace.inspector.name = Some((entity, field.clone()));
+    field
+}
+
+/// What can be done to the entity as a whole, as a hierarchy row's menu has.
+fn entity_menu(
+    menu: gpui_kit::component::menu::PopupMenu,
+    workspace: gpui_kit::WeakEntity<Workspace>,
+) -> gpui_kit::component::menu::PopupMenu {
+    let run = |label: &'static str, act: fn(&mut orrin_core::editor::state::EditorState)| {
+        let workspace = workspace.clone();
+        PopupMenuItem::new(label).on_click(move |_, _, cx| {
+            let _ = workspace.update(cx, |this, cx| {
+                act(&mut this.session.state);
+                cx.notify();
+            });
+        })
+    };
+    menu.item(run("Duplicate", |state| state.request_duplicate()))
+        .item(run("Copy", |state| state.request_copy()))
+        .item(run("Paste", |state| state.request_paste()))
+        .item(run("Frame in the scene view", |state| {
+            state.request_frame()
+        }))
+        .item(PopupMenuItem::separator())
+        .item(run("Delete", |state| state.request_despawn_selection()))
+}
+
 /// A card's header: fold, switch, name and its ⋮ menu.
 #[allow(clippy::too_many_arguments)]
 fn card_header(
@@ -497,7 +676,9 @@ fn card_header(
                 }
                 let component = component.clone();
                 let _ = weak.update(cx, |this, cx| {
-                    this.session.state.edit(entity, component, value);
+                    all(&mut this.session.state, |state| {
+                        state.edit(entity, component, value)
+                    });
                     cx.notify();
                 });
             })
@@ -538,7 +719,9 @@ fn card_header(
                             .get(&reset)
                             .map(|vtable| vtable.default())
                         {
-                            this.session.state.edit(entity, reset.clone(), default);
+                            all(&mut this.session.state, |state| {
+                                state.edit(entity, reset.clone(), default)
+                            });
                         }
                     }),
                 ))
@@ -552,7 +735,9 @@ fn card_header(
                         "Paste values",
                         Box::new(move |this| {
                             if let Some((_, value)) = this.inspector.copied.clone() {
-                                this.session.state.edit(entity, paste.clone(), value);
+                                all(&mut this.session.state, |state| {
+                                    state.edit(entity, paste.clone(), value)
+                                });
                             }
                         }),
                     )
@@ -562,9 +747,9 @@ fn card_header(
                 .item(act(
                     "Remove component",
                     Box::new(move |this| {
-                        this.session
-                            .state
-                            .request_remove_component(entity, remove.clone())
+                        all(&mut this.session.state, |state| {
+                            state.request_remove_component(entity, remove.clone())
+                        })
                     }),
                 ))
             })
@@ -684,7 +869,15 @@ fn fields(
                 }
                 _ => leaf_editor(&workspace.runtime.world, entity, component, leaf, path, cx),
             };
-            rows.push(labelled(named(path, title), depth, editor));
+            let scale = *component == orrin_core::scene::registry::TRANSFORM
+                && *path == [Step::Field("scale".to_owned())];
+            if scale {
+                let label = named(path, title);
+                let link = scale_link(workspace.session.state.scale_linked, cx);
+                rows.push((label.clone(), row_with(label, Some(link), depth, editor)));
+            } else {
+                rows.push(labelled(named(path, title), depth, editor));
+            }
         }
     }
 }
@@ -811,7 +1004,9 @@ fn text_field(
                 && *stored != typed
             {
                 *stored = typed;
-                this.session.state.edit(entity, component.clone(), value);
+                all(&mut this.session.state, |state| {
+                    state.edit(entity, component.clone(), value)
+                });
                 cx.notify();
             }
         },
@@ -840,19 +1035,38 @@ fn labelled(label: SharedString, depth: usize, editor: AnyElement) -> (SharedStr
 }
 
 pub(super) fn row(label: SharedString, depth: usize, editor: AnyElement) -> AnyElement {
+    row_with(label, None, depth, editor)
+}
+
+/// A row with a control at the end of its label, inside the label column, so
+/// the value still starts where every other row's does.
+fn row_with(
+    label: SharedString,
+    trailing: Option<AnyElement>,
+    depth: usize,
+    editor: AnyElement,
+) -> AnyElement {
     h_flex()
         .min_h(px(ROW))
         .px_3()
         .gap_2()
         .items_center()
         .child(
-            div()
+            h_flex()
                 .w(px(LABEL))
                 .flex_none()
                 .pl(px(depth as f32 * 10.))
-                .truncate()
-                .text_color(theme::muted())
-                .child(label),
+                .gap_1()
+                .items_center()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(theme::muted())
+                        .child(label),
+                )
+                .children(trailing),
         )
         // A block, so whatever the editor is fills the column.
         .child(div().flex_1().min_w_0().child(editor))
@@ -920,7 +1134,7 @@ fn drag_number(
         .font_family(theme::MONO)
         .text_size(px(11.))
         .text_color(theme::text())
-        .child(SharedString::from(compact(shown)))
+        .child(SharedString::from(widgets::trimmed(shown as f32)))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, event: &MouseDownEvent, _, cx| {
@@ -982,7 +1196,9 @@ fn toggle(
             };
             if let Some(Value::Bool(flag)) = leaf_mut(&mut value, &path) {
                 *flag = !*flag;
-                this.session.state.edit(entity, component.clone(), value);
+                all(&mut this.session.state, |state| {
+                    state.edit(entity, component.clone(), value)
+                });
                 cx.notify();
             }
         }))
@@ -1063,20 +1279,8 @@ fn pretty(name: &str) -> SharedString {
     }
 }
 
-/// A number short enough for a field a third of a panel wide.
-fn compact(value: f64) -> String {
-    let text = format!("{value:.3}");
-    let text = text.trim_end_matches('0').trim_end_matches('.');
-    if text == "-0" {
-        "0".to_owned()
-    } else {
-        text.to_owned()
-    }
-}
-
-/// The scene's render settings: the one entity carrying `RenderSettings`,
-/// drawn and edited as the inspector draws any component, or the offer to give
-/// the scene some.
+mod light;
 mod material;
 mod render_tab;
+mod widgets;
 pub use render_tab::render_settings;

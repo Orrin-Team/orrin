@@ -25,9 +25,8 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{Icon, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, AppContext as _, ClickEvent, Context, CursorStyle, FontWeight, Hsla,
-    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, px, relative,
+    AnyElement, AppContext as _, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use orrin_core::asset_db::material::{MaterialFile, ShaderValue};
 use orrin_core::asset_db::{AssetDatabase, AssetKind};
@@ -37,7 +36,7 @@ use orrin_core::scene::registry::{MATERIAL, MESH};
 use orrin_core::scene::{AssetPreviews, Assets, MaterialHandle, MeshHandle};
 use orrin_registry::{AssetId, ComponentId, Value};
 
-use super::{Apply, Drag, Target, row};
+use super::{row, widgets};
 use crate::panels::assets::AssetDrag;
 use crate::previews::{self, Picture};
 use crate::theme;
@@ -242,7 +241,9 @@ fn mesh_slot(
     };
     let pick: Pick = Rc::new(move |workspace, id| {
         if let Some(id) = id {
-            workspace.session.state.edit(entity, MESH, Value::Asset(id));
+            super::all(&mut workspace.session.state, |state| {
+                state.edit(entity, MESH, Value::Asset(id))
+            });
         }
     });
     slot(
@@ -321,10 +322,9 @@ fn material_slot(
     };
     let pick: Pick = Rc::new(move |workspace, id| {
         if let Some(id) = id {
-            workspace
-                .session
-                .state
-                .edit(entity, MATERIAL, Value::Asset(id));
+            super::all(&mut workspace.session.state, |state| {
+                state.edit(entity, MATERIAL, Value::Asset(id))
+            });
         }
     });
     slot(
@@ -673,36 +673,45 @@ fn material_card(
     rows.push(row(
         "Base colour".into(),
         0,
-        colour(
-            "base",
-            material.base_color.to_array(),
-            owner,
-            |material, rgb| material.base_color = rgb.into(),
-            textured.then_some("Multiplied by the albedo map"),
-            cx,
-        ),
+        div()
+            .id("base-colour")
+            .when(textured, |this| {
+                this.tooltip(|window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new("Multiplied by the albedo map")
+                        .build(window, cx)
+                })
+            })
+            .child(widgets::colour(
+                "base",
+                material.base_color.to_array(),
+                move |workspace, rgb| change(workspace, owner, |m| m.base_color = rgb.into()),
+                cx,
+            ))
+            .into_any_element(),
     ));
     rows.push(row(
         "Metallic".into(),
         0,
-        fill(
+        widgets::slider(
             "metallic",
             material.metallic,
             (0., 1.),
-            owner,
-            |m, v| m.metallic = v,
+            false,
+            "",
+            move |workspace, v| change(workspace, owner, |m| m.metallic = v),
             cx,
         ),
     ));
     rows.push(row(
         "Roughness".into(),
         0,
-        fill(
+        widgets::slider(
             "roughness",
             material.roughness,
             (0., 1.),
-            owner,
-            |m, v| m.roughness = v,
+            false,
+            "",
+            move |workspace, v| change(workspace, owner, |m| m.roughness = v),
             cx,
         ),
     ));
@@ -772,184 +781,6 @@ fn change_file(workspace: &mut Workspace, id: AssetId, edit: impl FnOnce(&mut Ma
     workspace.session.state.edit_material(id, file);
 }
 
-/// A value dragged sideways across a bar that fills to it, Blender's slider.
-fn fill(
-    key: &'static str,
-    value: f32,
-    range: (f32, f32),
-    owner: Owner,
-    set: fn(&mut Material, f32),
-    cx: &mut Context<Workspace>,
-) -> AnyElement {
-    let share = ((value - range.0) / (range.1 - range.0)).clamp(0., 1.);
-    let apply: Apply =
-        Rc::new(move |workspace, reached| change(workspace, owner, |m| set(m, reached as f32)));
-    bar(key, value, share, range, apply, cx)
-}
-
-fn bar(
-    key: &str,
-    value: f32,
-    share: f32,
-    range: (f32, f32),
-    apply: Apply,
-    cx: &mut Context<Workspace>,
-) -> AnyElement {
-    div()
-        .id(SharedString::from(format!("bar:{key}")))
-        .relative()
-        .flex_1()
-        .h(px(20.))
-        .rounded(px(3.))
-        .bg(theme::raised())
-        .overflow_hidden()
-        .cursor(CursorStyle::ResizeLeftRight)
-        .hover(|this| this.bg(theme::pressed()))
-        .child(
-            div()
-                .absolute()
-                .left_0()
-                .top_0()
-                .bottom_0()
-                .w(relative(share))
-                .bg(theme::accent().opacity(0.35)),
-        )
-        .child(
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .font_family(theme::MONO)
-                .text_size(px(11.))
-                .text_color(theme::text())
-                .child(SharedString::from(format!("{value:.2}"))),
-        )
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                this.inspector.drag = Some(Drag {
-                    target: Target::Free {
-                        range: (f64::from(range.0), f64::from(range.1)),
-                        apply: apply.clone(),
-                    },
-                    start: f64::from(value),
-                    start_x: f32::from(event.position.x),
-                    // The bar's width is about 160 points: a sweep across it
-                    // is the whole range.
-                    speed: f64::from(range.1 - range.0) / 160.,
-                });
-                cx.stop_propagation();
-            }),
-        )
-        .into_any_element()
-}
-
-/// A number dragged sideways, with no bar: for what has no natural ceiling.
-fn number(
-    key: &str,
-    value: f32,
-    speed: f32,
-    range: (f32, f32),
-    axis: Option<Hsla>,
-    apply: Apply,
-    cx: &mut Context<Workspace>,
-) -> AnyElement {
-    div()
-        .id(SharedString::from(format!("number:{key}")))
-        .flex_1()
-        .min_w_0()
-        .h(px(20.))
-        .px_1p5()
-        .flex()
-        .items_center()
-        .rounded(px(3.))
-        .bg(theme::raised())
-        .when_some(axis, |this, axis| this.border_l_2().border_color(axis))
-        .hover(|this| this.bg(theme::pressed()))
-        .cursor(CursorStyle::ResizeLeftRight)
-        .font_family(theme::MONO)
-        .text_size(px(11.))
-        .text_color(theme::text())
-        .child(SharedString::from(format!("{value:.2}")))
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                this.inspector.drag = Some(Drag {
-                    target: Target::Free {
-                        range: (f64::from(range.0), f64::from(range.1)),
-                        apply: apply.clone(),
-                    },
-                    start: f64::from(value),
-                    start_x: f32::from(event.position.x),
-                    speed: f64::from(speed),
-                });
-                cx.stop_propagation();
-            }),
-        )
-        .into_any_element()
-}
-
-fn swatch(rgb: [f32; 3]) -> impl IntoElement {
-    div()
-        .size(px(18.))
-        .flex_none()
-        .rounded(px(3.))
-        .border_1()
-        .border_color(theme::hairline())
-        .bg(gpui_kit::Rgba {
-            r: rgb[0].clamp(0., 1.),
-            g: rgb[1].clamp(0., 1.),
-            b: rgb[2].clamp(0., 1.),
-            a: 1.,
-        })
-}
-
-/// A colour: its swatch and its three channels, each dragged.
-fn colour(
-    key: &'static str,
-    rgb: [f32; 3],
-    owner: Owner,
-    set: fn(&mut Material, [f32; 3]),
-    note: Option<&'static str>,
-    cx: &mut Context<Workspace>,
-) -> AnyElement {
-    let channels: Vec<AnyElement> = (0..3)
-        .map(|channel| {
-            let apply: Apply = Rc::new(move |workspace, reached| {
-                let mut next = rgb;
-                next[channel] = reached as f32;
-                change(workspace, owner, |m| set(m, next));
-            });
-            number(
-                &format!("{key}{channel}"),
-                rgb[channel],
-                0.005,
-                (0., 1.),
-                Some(theme::axis(channel)),
-                apply,
-                cx,
-            )
-        })
-        .collect();
-    h_flex()
-        .flex_1()
-        .gap_1()
-        .child(
-            div()
-                .id(SharedString::from(format!("swatch:{key}")))
-                .child(swatch(rgb))
-                .when_some(note, |this, note| {
-                    this.tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(note).build(window, cx)
-                    })
-                }),
-        )
-        .children(channels)
-        .into_any_element()
-}
-
 /// Emission as a hue and a luminance, the two things a person adjusts, rather
 /// than three unbounded channels.
 fn emission(emissive: glam::Vec3, owner: Owner, cx: &mut Context<Workspace>) -> AnyElement {
@@ -959,22 +790,21 @@ fn emission(emissive: glam::Vec3, owner: Owner, cx: &mut Context<Workspace>) -> 
     } else {
         [1.; 3]
     };
-    let apply: Apply = Rc::new(move |workspace, reached| {
-        change(workspace, owner, |m| {
-            m.emissive = glam::Vec3::from(tint) * reached as f32;
-        });
-    });
     h_flex()
-        .flex_1()
+        .w_full()
         .gap_1()
-        .child(swatch(tint))
-        .child(number(
+        .child(widgets::swatch(tint))
+        .child(widgets::number(
             "emission",
             nits,
             (nits * 0.01).max(1.),
             (0., 50_000.),
             None,
-            apply,
+            move |workspace, reached| {
+                change(workspace, owner, |m| {
+                    m.emissive = glam::Vec3::from(tint) * reached
+                });
+            },
             cx,
         ))
         .child(
@@ -1257,18 +1087,17 @@ fn param_row(
             ..
         } => {
             let param = name.clone();
-            let apply: Apply = Rc::new(move |workspace, reached| {
-                change_file(workspace, material, |file| {
-                    set_param(file, &param, Some(ShaderValue::Float(reached as f32)));
-                });
-            });
-            let share = ((current[0] - min) / (max - min)).clamp(0., 1.);
-            bar(
+            widgets::slider(
                 &format!("param:{name}"),
                 current[0],
-                share,
                 (min, max),
-                apply,
+                false,
+                "",
+                move |workspace, reached| {
+                    change_file(workspace, material, |file| {
+                        set_param(file, &param, Some(ShaderValue::Float(reached)));
+                    });
+                },
                 cx,
             )
         }
@@ -1279,21 +1108,20 @@ fn param_row(
             let fields: Vec<AnyElement> = (0..count)
                 .map(|channel| {
                     let (param, values) = (name.clone(), current.clone());
-                    let apply: Apply = Rc::new(move |workspace, reached| {
-                        let mut next = values.clone();
-                        next[channel] = reached as f32;
-                        let value = value_of(&next);
-                        change_file(workspace, material, |file| {
-                            set_param(file, &param, Some(value));
-                        });
-                    });
-                    number(
+                    widgets::number(
                         &format!("param:{name}:{channel}"),
                         current[channel],
                         0.01,
                         (f32::MIN, f32::MAX),
                         (count > 1).then(|| theme::axis(channel.min(2))),
-                        apply,
+                        move |workspace, reached| {
+                            let mut next = values.clone();
+                            next[channel] = reached;
+                            let value = value_of(&next);
+                            change_file(workspace, material, |file| {
+                                set_param(file, &param, Some(value));
+                            });
+                        },
                         cx,
                     )
                 })
@@ -1301,7 +1129,7 @@ fn param_row(
             h_flex()
                 .flex_1()
                 .gap_1()
-                .children(swatch_of.map(swatch))
+                .children(swatch_of.map(widgets::swatch))
                 .children(fields)
                 .into_any_element()
         }
