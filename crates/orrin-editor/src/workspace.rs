@@ -388,12 +388,22 @@ impl Workspace {
         session.state.outline.clear();
         overlay.wireframe = session.state.wireframe;
         overlay.material_previews = std::mem::take(&mut session.state.material_previews);
+        // The panels draw only when notified; the sphere is wanted every frame.
+        if let Some(doc) = &mut self.shader {
+            doc.resolve(&runtime.world);
+            overlay.material_previews
+                [orrin_core::gfx::vulkan::material_preview::Viewer::Shader as usize] = doc.subject;
+        }
         overlay.pixels_per_point = window.scale_factor();
         // With no viewport on screen there is no drawable to wait for.
         if self.placed.is_some() {
             runtime.render(renderer, Some(overlay));
         }
         let reading = Instant::now();
+        let pictured = self
+            .shader
+            .as_mut()
+            .is_some_and(|doc| doc.refresh_picture(renderer));
         if let Some(taken) = renderer.take_screenshot() {
             session.screenshot_taken(taken, reading.elapsed());
         }
@@ -443,7 +453,7 @@ impl Workspace {
         if turned {
             self.layouts.notify_viewport(cx);
         }
-        let requested = std::mem::take(&mut self.redraw_after_update);
+        let requested = std::mem::take(&mut self.redraw_after_update) || pictured;
         if readout_due
             || play_changed
             || commanded
@@ -952,7 +962,6 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
-        let none = || div().into_any_element();
         let body = match kind {
             Kind::Viewport => return self.viewport(cx).into_any_element(),
             Kind::Scene => {
@@ -968,7 +977,7 @@ impl Workspace {
             Kind::Console => console::render(self, window, cx),
             Kind::Assets => assets::render(self, window, cx),
             Kind::Profiler => profiler::render(self, cx),
-            Kind::Shader if self.shader.is_some() => shader::render(self, none(), cx),
+            Kind::Shader if self.shader.is_some() => shader::render(self, cx),
             Kind::Shader => v_flex()
                 .size_full()
                 .items_center()
