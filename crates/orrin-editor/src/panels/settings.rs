@@ -7,7 +7,9 @@
 //! is a row of them, and the slow ones say what they do. Every control writes
 //! straight into `EditorState::settings`, which the session's settle applies
 //! and keeps as it does every other change, so the window holds nothing of its
-//! own but which page is open and its text fields. Appearance is not here (the
+//! own but which page is open and its text fields. A search over the page
+//! list keeps only the pages that hold a matching setting, as Unity's
+//! Preferences search does, and opens the first of them. Appearance is not here (the
 //! editor has one look) and neither are the keys, which want an editor of
 //! their own.
 
@@ -43,6 +45,52 @@ enum Page {
     Blender,
     Agents,
     Startup,
+}
+
+/// What each page holds, for the search: its settings' names and the words
+/// someone looking for them would type.
+fn words(page: Page) -> &'static [&'static str] {
+    match page {
+        Page::Viewport => &[
+            "fly camera",
+            "speed",
+            "boost",
+            "look sensitivity",
+            "scroll",
+            "mouse",
+        ],
+        Page::Saving => &["autosave", "every", "crash", "backup", "copy"],
+        Page::Display => &[
+            "sync",
+            "vsync",
+            "drawables",
+            "present",
+            "latency",
+            "tearing",
+        ],
+        Page::Scripting => &[
+            "open scripts in",
+            "external editor",
+            "vs code",
+            "rider",
+            "zed",
+            "command",
+            "reload",
+            "rebuild",
+        ],
+        Page::Blender => &["blender", "executable", "live link", "port"],
+        Page::Agents => &["remote", "agents", "mcp", "access", "permissions"],
+        Page::Startup => &[
+            "graphics",
+            "backend",
+            "metal",
+            "vulkan",
+            "worker threads",
+            "validation",
+            "log level",
+            "restart",
+        ],
+    }
 }
 
 const PAGES: [(Page, &str); 7] = [
@@ -93,6 +141,7 @@ pub struct Preferences {
     workspace: WeakEntity<Workspace>,
     page: Page,
     fields: HashMap<&'static str, Entity<InputState>>,
+    search: Entity<InputState>,
     focus: FocusHandle,
     _observing: Option<Subscription>,
 }
@@ -106,10 +155,29 @@ impl Preferences {
             .map(|entity| cx.observe(&entity, |_, _, cx| cx.notify()));
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
+        cx.subscribe(
+            &search,
+            |this: &mut Self, search, event: &InputEvent, cx| {
+                if !matches!(event, InputEvent::Change) {
+                    return;
+                }
+                let query = search.read(cx).value().trim().to_lowercase();
+                if let Some(&(page, _)) = PAGES
+                    .iter()
+                    .find(|(page, title)| matches(*page, title, &query))
+                {
+                    this.page = page;
+                }
+                cx.notify();
+            },
+        )
+        .detach();
         Self {
             workspace,
             page: Page::Viewport,
             fields: HashMap::new(),
+            search,
             focus,
             _observing: observing,
         }
@@ -157,6 +225,12 @@ impl Preferences {
     }
 }
 
+fn matches(page: Page, title: &str, query: &str) -> bool {
+    query.is_empty()
+        || title.to_lowercase().contains(query)
+        || words(page).iter().any(|word| word.contains(query))
+}
+
 impl Focusable for Preferences {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
@@ -177,17 +251,36 @@ impl Render for Preferences {
             return div().into_any_element();
         };
         let page = self.page;
+        let query = self.search.read(cx).value().trim().to_lowercase();
+        let shown: Vec<(Page, &str)> = PAGES
+            .iter()
+            .copied()
+            .filter(|(of, label)| matches(*of, label, &query))
+            .collect();
         let nav = v_flex()
             .w(px(176.))
             .h_full()
             .flex_none()
-            .pt(px(44.))
+            .pt(px(40.))
             .px_2()
             .gap_0p5()
             .bg(theme::chrome())
             .border_r_1()
             .border_color(theme::hairline())
-            .children(PAGES.iter().map(|&(of, label)| {
+            .child(
+                div()
+                    .pb_2()
+                    .child(Input::new(&self.search).small().cleanable(true)),
+            )
+            .when(shown.is_empty(), |this| {
+                this.child(
+                    div()
+                        .px_2()
+                        .text_color(theme::faint())
+                        .child("No setting matches"),
+                )
+            })
+            .children(shown.into_iter().map(|(of, label)| {
                 let active = of == page;
                 div()
                     .id(label)

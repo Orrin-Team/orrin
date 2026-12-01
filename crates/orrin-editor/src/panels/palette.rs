@@ -313,6 +313,14 @@ fn preview(workspace: &Workspace, hit: &Hit, window: &Window) -> AnyElement {
         .into_any_element()
 }
 
+fn hint(keys: &[&'static str], what: &'static str) -> impl IntoElement {
+    h_flex()
+        .gap_1()
+        .items_center()
+        .children(keys.iter().map(|key| Kbd::label(*key)))
+        .child(what)
+}
+
 pub fn render(
     workspace: &Workspace,
     window: &mut Window,
@@ -448,7 +456,7 @@ pub fn render(
                             .border_color(theme::hairline())
                             .child(Input::new(&palette.field)),
                     )
-                    .child(if count == 0 {
+                    .child(div().flex_1().min_h_0().child(if count == 0 {
                         div()
                             .p_3()
                             .text_color(theme::faint())
@@ -462,7 +470,23 @@ pub fn render(
                             .child(list.h_full().border_r_1().border_color(theme::hairline()))
                             .children(shown)
                             .into_any_element()
-                    }),
+                    }))
+                    // Raycast's and Linear's foot: the keys the list answers to.
+                    .child(
+                        h_flex()
+                            .h(px(30.))
+                            .flex_none()
+                            .px_3()
+                            .gap_4()
+                            .items_center()
+                            .border_t_1()
+                            .border_color(theme::hairline())
+                            .text_size(px(11.))
+                            .text_color(theme::faint())
+                            .child(hint(&["↑", "↓"], "to move"))
+                            .child(hint(&["↵"], "to choose"))
+                            .child(hint(&["esc"], "to close")),
+                    ),
             )
             .into_any_element(),
     )
