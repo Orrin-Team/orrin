@@ -718,6 +718,9 @@ impl Render for Workspace {
                     cx.notify();
                 }
             }))
+            .on_action(cx.listener(|this, _: &commands::Rename, window, cx| {
+                hierarchy::begin_rename(this, window, cx);
+            }))
             .on_action(cx.listener(|this, _: &commands::Save, _, _| {
                 this.session.state.request_scene(SceneRequest::Save);
             }))

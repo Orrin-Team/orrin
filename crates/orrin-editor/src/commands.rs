@@ -33,6 +33,7 @@ actions!(
         Pause,
         Step,
         ReloadScripts,
+        Rename,
     ]
 );
 
@@ -57,6 +58,8 @@ pub fn install(cx: &mut App) {
         KeyBinding::new("cmd-shift-p", Pause, Some(CONTEXT)),
         KeyBinding::new("cmd-alt-p", Step, Some(CONTEXT)),
         KeyBinding::new("cmd-r", ReloadScripts, Some(CONTEXT)),
+        KeyBinding::new("enter", Rename, Some(SCENE)),
+        KeyBinding::new("f2", Rename, Some(SCENE)),
     ]);
     cx.set_menus([
         Menu::new("Orrin").items([MenuItem::action("Quit Orrin", Quit)]),
@@ -68,6 +71,7 @@ pub fn install(cx: &mut App) {
             MenuItem::action("Copy", Copy),
             MenuItem::action("Paste", Paste),
             MenuItem::action("Duplicate", Duplicate),
+            MenuItem::action("Rename", Rename),
             MenuItem::action("Delete", Delete),
             MenuItem::separator(),
             MenuItem::action("Select all", SelectAll),
