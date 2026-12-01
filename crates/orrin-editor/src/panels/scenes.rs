@@ -1,7 +1,7 @@
 //! The Scene manager, as the egui editor had it and Unity's Project window
-//! lists scenes: which scene is open and whether it is saved, with Save, Save
-//! as, Open and New as buttons beside it; what the game has loaded while it
-//! plays; and every scene there is, to open one.
+//! lists scenes: which scene is open and whether it is saved, with Save and
+//! Save as beside it; what the game has loaded while it plays; and every scene
+//! there is, under Open and New, to open one.
 //!
 //! "Every scene" is the project's, from its asset database. With no project
 //! the editor saves beside where it was started, so it is the `.orrin` files
@@ -127,90 +127,83 @@ pub fn render(workspace: &mut Workspace, cx: &mut Context<Workspace>) -> AnyElem
     let dirty = state.scene_dirty();
     let playing = state.playing();
 
-    let header = v_flex()
+    let header = h_flex()
         .px_3()
         .py_2()
         .gap_2()
+        .items_center()
         .border_b_1()
         .border_color(theme::hairline())
         .child(
-            h_flex()
-                .gap_2()
-                .items_center()
+            Icon::new(IconName::Clapperboard)
+                .small()
+                .text_color(theme::muted()),
+        )
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(div().truncate().font_weight(FontWeight::MEDIUM).child(name))
                 .child(
-                    Icon::new(IconName::Clapperboard)
-                        .small()
-                        .text_color(theme::muted()),
-                )
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .child(div().truncate().font_weight(FontWeight::MEDIUM).child(name))
-                        .child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(if dirty {
-                                    theme::warning()
-                                } else {
-                                    theme::faint()
-                                })
-                                .child(if dirty { "Unsaved changes" } else { "Saved" }),
-                        ),
+                    div()
+                        .text_size(px(11.))
+                        .text_color(if dirty {
+                            theme::warning()
+                        } else {
+                            theme::faint()
+                        })
+                        .child(if dirty { "Unsaved changes" } else { "Saved" }),
                 ),
         )
         .child(
-            h_flex()
-                .gap_1()
-                .child(
-                    Button::new("scene-save")
-                        .label("Save")
-                        .icon(IconName::Save)
-                        .small()
-                        .when(dirty, |this| this.primary())
-                        .when(!dirty, |this| this.outline())
-                        .disabled(!dirty || playing)
-                        .tooltip(if playing {
-                            "Stop playing to save"
-                        } else {
-                            "Save the scene (⌘S)"
-                        })
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.session.state.request_scene(SceneRequest::Save);
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    Button::new("scene-save-as")
-                        .label("Save as…")
-                        .small()
-                        .outline()
-                        .disabled(playing)
-                        .on_click(cx.listener(|_, _, window, cx| {
-                            window.dispatch_action(Box::new(crate::commands::SaveSceneAs), cx);
-                        })),
-                )
-                .child(div().flex_1())
-                .child(
-                    Button::new("scene-open")
-                        .icon(IconName::FolderOpen)
-                        .small()
-                        .ghost()
-                        .tooltip("Open a scene… (⌘O)")
-                        .on_click(cx.listener(|_, _, window, cx| {
-                            window.dispatch_action(Box::new(crate::commands::OpenScene), cx);
-                        })),
-                )
-                .child(
-                    Button::new("scene-new")
-                        .icon(IconName::Plus)
-                        .small()
-                        .ghost()
-                        .tooltip("New scene")
-                        .on_click(cx.listener(|_, _, window, cx| {
-                            window.dispatch_action(Box::new(crate::commands::NewScene), cx);
-                        })),
-                ),
+            Button::new("scene-save")
+                .label("Save")
+                .icon(IconName::Save)
+                .small()
+                .when(dirty, |this| this.primary())
+                .when(!dirty, |this| this.outline())
+                .disabled(!dirty || playing)
+                .tooltip(if playing {
+                    "Stop playing to save"
+                } else {
+                    "Save the scene (⌘S)"
+                })
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.session.state.request_scene(SceneRequest::Save);
+                    cx.notify();
+                })),
+        )
+        .child(
+            Button::new("scene-save-as")
+                .label("Save as…")
+                .small()
+                .outline()
+                .disabled(playing)
+                .on_click(cx.listener(|_, _, window, cx| {
+                    window.dispatch_action(Box::new(crate::commands::SaveSceneAs), cx);
+                })),
+        );
+    let list_actions = h_flex()
+        .gap_0p5()
+        .child(
+            Button::new("scene-open")
+                .icon(IconName::FolderOpen)
+                .xsmall()
+                .ghost()
+                .tooltip("Open a scene… (⌘O)")
+                .on_click(cx.listener(|_, _, window, cx| {
+                    window.dispatch_action(Box::new(crate::commands::OpenScene), cx);
+                })),
+        )
+        .child(
+            Button::new("scene-new")
+                .icon(IconName::Plus)
+                .xsmall()
+                .ghost()
+                .tooltip("New scene")
+                .on_click(cx.listener(|_, _, window, cx| {
+                    window.dispatch_action(Box::new(crate::commands::NewScene), cx);
+                })),
         );
 
     let loaded: Vec<(String, bool, bool)> = world
@@ -257,7 +250,17 @@ pub fn render(workspace: &mut Workspace, cx: &mut Context<Workspace>) -> AnyElem
                         })
                 }))
         })
-        .child(heading(format!("{heading_label} · {count}").into()))
+        .child(
+            h_flex()
+                .pr_2()
+                .items_end()
+                .child(
+                    div()
+                        .flex_1()
+                        .child(heading(format!("{heading_label} · {count}").into())),
+                )
+                .child(list_actions),
+        )
         .when(scenes.is_empty(), |this| {
             this.child(
                 div()
