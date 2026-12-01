@@ -25,9 +25,10 @@
 //! place freely. Rotation does not exist in Phase 1's UI, which is what lets
 //! every one of these be an axis-aligned comparison.
 
-use glam::Vec2;
+use glam::{Vec2, vec2};
 use orrin_ecs::Entity;
 
+use crate::editor::flat;
 use crate::editor::gizmo::{fill_quad, stroke};
 use crate::gfx::vulkan::GizmoVertex;
 use crate::scene::Rect;
@@ -51,25 +52,25 @@ const FILL: [u8; 4] = [240, 242, 246, 255];
 
 /// The rect tool on one element, in points.
 pub struct Frame {
-    rect: egui::Rect,
-    pivot: egui::Pos2,
+    rect: flat::Rect,
+    pivot: Vec2,
 }
 
 impl Frame {
     pub fn of(element: &Element, transform: &RectTransform, pixels_per_point: f32) -> Self {
         let rect = points(element.rect, pixels_per_point);
-        let pivot = rect.min + rect.size() * egui::vec2(transform.pivot.x, transform.pivot.y);
+        let pivot = rect.min + rect.size() * vec2(transform.pivot.x, transform.pivot.y);
         Self { rect, pivot }
     }
 
     /// Each corner and edge handle and where it stands.
-    fn handles(&self) -> impl Iterator<Item = (Grip, egui::Pos2)> + '_ {
+    fn handles(&self) -> impl Iterator<Item = (Grip, Vec2)> + '_ {
         (-1..=1).flat_map(move |y: i8| {
             (-1..=1)
                 .filter(move |&x| (x, y) != (0, 0))
                 .map(move |x: i8| {
                     let along = |side: i8| (f32::from(side) + 1.0) / 2.0;
-                    let at = self.rect.min + self.rect.size() * egui::vec2(along(x), along(y));
+                    let at = self.rect.min + self.rect.size() * vec2(along(x), along(y));
                     (Grip::Edge { x, y }, at)
                 })
         })
@@ -77,11 +78,11 @@ impl Frame {
 
     /// What the pointer at `pointer` would grab: the pivot over a handle over
     /// the body.
-    pub fn hit(&self, pointer: egui::Pos2) -> Option<Grip> {
+    pub fn hit(&self, pointer: Vec2) -> Option<Grip> {
         if pointer.distance(self.pivot) <= REACH {
             return Some(Grip::Pivot);
         }
-        let near = |at: egui::Pos2| (pointer.x - at.x).abs().max((pointer.y - at.y).abs()) <= REACH;
+        let near = |at: Vec2| (pointer.x - at.x).abs().max((pointer.y - at.y).abs()) <= REACH;
         if let Some((grip, _)) = self.handles().find(|&(_, at)| near(at)) {
             return Some(grip);
         }
@@ -97,8 +98,8 @@ impl Frame {
         };
         outline(out, self.rect, colour, pixels_per_point);
         for (grip, at) in self.handles() {
-            let d = egui::vec2(HANDLE, HANDLE);
-            let e = egui::vec2(HANDLE, -HANDLE);
+            let d = vec2(HANDLE, HANDLE);
+            let e = vec2(HANDLE, -HANDLE);
             let corners = [at - d, at + e, at + d, at - e];
             let fill = if hot == Some(grip) { HOT } else { FILL };
             fill_quad(out, &corners, fill, pixels_per_point);
@@ -119,10 +120,10 @@ impl Frame {
         } else {
             OUTLINE
         };
-        let points: Vec<egui::Pos2> = (0..=16)
+        let points: Vec<Vec2> = (0..=16)
             .map(|step| {
                 let angle = step as f32 / 16.0 * std::f32::consts::TAU;
-                self.pivot + egui::vec2(angle.cos(), angle.sin()) * HANDLE
+                self.pivot + vec2(angle.cos(), angle.sin()) * HANDLE
             })
             .collect();
         for pair in points.windows(2) {
@@ -147,26 +148,20 @@ pub fn guides(out: &mut Vec<GizmoVertex>, guides: &[Guide], parent: Rect, pixels
     for guide in guides {
         let at = guide.at / pixels_per_point;
         let (a, b) = if guide.vertical {
-            (
-                egui::pos2(at, parent.top()),
-                egui::pos2(at, parent.bottom()),
-            )
+            (vec2(at, parent.min.y), vec2(at, parent.max.y))
         } else {
-            (
-                egui::pos2(parent.left(), at),
-                egui::pos2(parent.right(), at),
-            )
+            (vec2(parent.min.x, at), vec2(parent.max.x, at))
         };
         stroke(out, a, b, 0.75, 0.75, GUIDE, pixels_per_point);
     }
 }
 
-fn outline(out: &mut Vec<GizmoVertex>, rect: egui::Rect, colour: [u8; 4], pixels_per_point: f32) {
+fn outline(out: &mut Vec<GizmoVertex>, rect: flat::Rect, colour: [u8; 4], pixels_per_point: f32) {
     let corners = [
-        rect.left_top(),
-        rect.right_top(),
-        rect.right_bottom(),
-        rect.left_bottom(),
+        rect.min,
+        vec2(rect.max.x, rect.min.y),
+        rect.max,
+        vec2(rect.min.x, rect.max.y),
     ];
     for i in 0..4 {
         stroke(
@@ -181,11 +176,11 @@ fn outline(out: &mut Vec<GizmoVertex>, rect: egui::Rect, colour: [u8; 4], pixels
     }
 }
 
-/// `rect`, in physical pixels, as an egui rectangle in points.
-pub fn points(rect: Rect, pixels_per_point: f32) -> egui::Rect {
-    egui::Rect::from_min_size(
-        egui::pos2(rect.x, rect.y) / pixels_per_point,
-        egui::vec2(rect.width, rect.height) / pixels_per_point,
+/// `rect`, in physical pixels, as a rectangle in points.
+pub fn points(rect: Rect, pixels_per_point: f32) -> flat::Rect {
+    flat::Rect::from_min_size(
+        vec2(rect.x, rect.y) / pixels_per_point,
+        vec2(rect.width, rect.height) / pixels_per_point,
     )
 }
 

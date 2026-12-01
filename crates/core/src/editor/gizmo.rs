@@ -33,10 +33,11 @@
 //! turned as the primary is, and a drag moves each selected entity about that
 //! centre (see [`Drag`]).
 
-use glam::{Mat4, Quat, Vec3};
+use glam::{Mat4, Quat, Vec2, Vec3, vec2};
 
 use orrin_ecs::Entity;
 
+use crate::editor::flat::{Colour, Rect};
 use crate::editor::pick::{LightKind, Marker, to_screen};
 use crate::editor::state::{GizmoMode, GizmoSpace};
 use crate::gfx::vulkan::GizmoVertex;
@@ -51,17 +52,17 @@ pub const LENGTH: f32 = 90.0;
 const REACH: f32 = 7.0;
 
 /// The colour of the handle under the pointer, or being dragged.
-const HOT: egui::Color32 = egui::Color32::from_rgb(255, 214, 64);
+const HOT: Colour = Colour::from_rgb(255, 214, 64);
 
 /// Where a plane's square sits, as fractions of [`LENGTH`] out along each of
 /// its two axes: clear of the centre, inside the arrowheads.
 const PLANE: (f32, f32) = (0.3, 0.5);
 
 /// The edge drawn under every handle, so it reads against whatever is behind.
-const OUTLINE: egui::Color32 = egui::Color32::from_rgb(12, 13, 16);
+const OUTLINE: Colour = Colour::from_rgb(12, 13, 16);
 
 /// The colour of the centre handle, which belongs to no axis.
-const CENTRE: egui::Color32 = egui::Color32::from_rgb(220, 222, 228);
+const CENTRE: Colour = Colour::from_rgb(220, 222, 228);
 
 /// Half the width of a shaft or ring, and of an arrowhead's base, in points.
 const SHAFT: f32 = 1.75;
@@ -103,18 +104,13 @@ pub struct Gizmo {
     length: f32,
     view_proj: Mat4,
     camera: Vec3,
-    screen: egui::Rect,
+    screen: Rect,
 }
 
 impl Gizmo {
     /// Placed on an entity whose world matrix is `world`. `None` when the
     /// entity is behind the camera, where there is nothing to draw or grab.
-    pub fn new(
-        camera: &Camera,
-        screen: egui::Rect,
-        world: Mat4,
-        space: GizmoSpace,
-    ) -> Option<Self> {
+    pub fn new(camera: &Camera, screen: Rect, world: Mat4, space: GizmoSpace) -> Option<Self> {
         let (_, rotation, origin) = world.to_scale_rotation_translation();
         let forward = (camera.target - camera.position).normalize();
         let depth = forward.dot(origin - camera.position);
@@ -154,13 +150,13 @@ impl Gizmo {
     }
 
     /// Where a world point lands on screen, in points.
-    fn project(&self, point: Vec3) -> egui::Pos2 {
+    fn project(&self, point: Vec3) -> Vec2 {
         to_screen(self.view_proj, self.screen, point)
     }
 
     /// The handle `pointer` is on, nearest first, and a filled shape the
     /// pointer is inside before anything merely near it.
-    pub fn hit(&self, mode: GizmoMode, pointer: egui::Pos2) -> Option<Handle> {
+    pub fn hit(&self, mode: GizmoMode, pointer: Vec2) -> Option<Handle> {
         let mut nearest: Option<(f32, Handle)> = None;
         self.each_shape(mode, |handle, shape| {
             let distance = match shape {
@@ -305,8 +301,7 @@ impl Gizmo {
         // How far an axis's screen length is from nothing, as an opacity: an
         // axis pointing at the camera is a dot, which can be neither read nor
         // dragged along, so it fades out instead.
-        let shown =
-            |tip: egui::Pos2| (((tip - origin).length() / LENGTH - 0.2) / 0.15).clamp(0.0, 1.0);
+        let shown = |tip: Vec2| (((tip - origin).length() / LENGTH - 0.2) / 0.15).clamp(0.0, 1.0);
         match mode {
             GizmoMode::Move => {
                 for normal in 0..3 {
@@ -414,10 +409,10 @@ const MITRE_LIMIT: f32 = 2.0;
 
 /// A piece of a marker's glyph, in points from its centre, y down.
 enum Part {
-    Line(Vec<egui::Vec2>),
-    Loop(Vec<egui::Vec2>),
+    Line(Vec<Vec2>),
+    Loop(Vec<Vec2>),
     /// Filled; convex.
-    Body(Vec<egui::Vec2>),
+    Body(Vec<Vec2>),
 }
 
 /// Append a marker for an entity standing at `at` on screen, in `rest` until
@@ -430,9 +425,9 @@ enum Part {
 /// it, the line mitred at its corners so a translucent one has no seams.
 pub fn marker(
     out: &mut Vec<GizmoVertex>,
-    at: egui::Pos2,
+    at: Vec2,
     kind: Marker,
-    rest: egui::Color32,
+    rest: Colour,
     emphasis: Emphasis,
     pixels_per_point: f32,
 ) {
@@ -441,16 +436,13 @@ pub fn marker(
     let [r, g, b, _] = OUTLINE.to_array();
     let edge = [r, g, b, (alpha as f32 * 0.6).round() as u8];
     let body = {
-        let [r, g, b, _] = egui::Color32::from_rgb(r, g, b)
-            .lerp_to_gamma(
-                egui::Color32::from_rgb(colour[0], colour[1], colour[2]),
-                ICON_BODY,
-            )
+        let [r, g, b, _] = Colour::from_rgb(r, g, b)
+            .lerp(Colour::from_rgb(colour[0], colour[1], colour[2]), ICON_BODY)
             .to_array();
         [r, g, b, alpha]
     };
     let parts = glyph(kind);
-    let placed = |points: &[egui::Vec2]| points.iter().map(|&p| at + p).collect::<Vec<_>>();
+    let placed = |points: &[Vec2]| points.iter().map(|&p| at + p).collect::<Vec<_>>();
     let lines = || {
         parts.iter().filter_map(|part| match part {
             Part::Line(points) => Some((points, false)),
@@ -484,17 +476,17 @@ pub fn marker(
 
 /// Points round an arc about `centre`, from `from` to `to` degrees clockwise
 /// on screen (y down, so 90 is straight down).
-fn arc(centre: (f32, f32), radius: f32, from: f32, to: f32, steps: usize) -> Vec<egui::Vec2> {
+fn arc(centre: (f32, f32), radius: f32, from: f32, to: f32, steps: usize) -> Vec<Vec2> {
     (0..=steps)
         .map(|step| {
             let angle = (from + (to - from) * step as f32 / steps as f32).to_radians();
-            egui::vec2(centre.0, centre.1) + egui::vec2(angle.cos(), angle.sin()) * radius
+            vec2(centre.0, centre.1) + vec2(angle.cos(), angle.sin()) * radius
         })
         .collect()
 }
 
-fn points(corners: &[(f32, f32)]) -> Vec<egui::Vec2> {
-    corners.iter().map(|&(x, y)| egui::vec2(x, y)).collect()
+fn points(corners: &[(f32, f32)]) -> Vec<Vec2> {
+    corners.iter().map(|&(x, y)| vec2(x, y)).collect()
 }
 
 /// What `kind` looks like, about 18 points across.
@@ -516,9 +508,9 @@ fn glyph(kind: Marker) -> Vec<Part> {
             let mut beam = points(&[(-5.0, -2.5)]);
             beam.extend((0..=12).map(|step| {
                 let x = -8.5 + 17.0 * step as f32 / 12.0;
-                egui::vec2(x, 7.0 + 1.5 * (1.0 - (x / 8.5).powi(2)))
+                vec2(x, 7.0 + 1.5 * (1.0 - (x / 8.5).powi(2)))
             }));
-            beam.push(egui::vec2(5.0, -2.5));
+            beam.push(vec2(5.0, -2.5));
             vec![
                 Part::Body(housing.clone()),
                 Part::Loop(housing),
@@ -529,7 +521,7 @@ fn glyph(kind: Marker) -> Vec<Part> {
             let mut disc = arc((0.0, 0.0), 4.0, 0.0, 360.0, 20);
             disc.pop();
             let rays = (0..8).map(|ray| {
-                let direction = egui::Vec2::angled(ray as f32 * std::f32::consts::FRAC_PI_4);
+                let direction = Vec2::from_angle(ray as f32 * std::f32::consts::FRAC_PI_4);
                 Part::Line(vec![direction * 6.5, direction * 9.0])
             });
             [Part::Body(disc.clone()), Part::Loop(disc)]
@@ -593,7 +585,7 @@ fn glyph(kind: Marker) -> Vec<Part> {
 /// each segment the shader antialiases from is still exact at it.
 pub(crate) fn polyline(
     out: &mut Vec<GizmoVertex>,
-    points: &[egui::Pos2],
+    points: &[Vec2],
     closed: bool,
     half: f32,
     color: [u8; 4],
@@ -603,10 +595,10 @@ pub(crate) fn polyline(
     if count < 2 {
         return;
     }
-    let at = |i: usize| points[i % count].to_vec2() * pixels_per_point;
+    let at = |i: usize| points[i % count] * pixels_per_point;
     let normal = |i: usize| {
         let along = at(i + 1) - at(i);
-        egui::vec2(-along.y, along.x) / along.length().max(1e-6)
+        vec2(-along.y, along.x) / along.length().max(1e-6)
     };
     // Out to the corner of the edges at point `i`, per unit of half width.
     let mitre = |i: usize| {
@@ -618,11 +610,11 @@ pub(crate) fn polyline(
                 if between.length() < 1e-3 {
                     return after;
                 }
-                let between = between.normalized();
+                let between = between.normalize();
                 between / between.dot(after).max(1.0 / MITRE_LIMIT)
             }
             (Some(normal), None) | (None, Some(normal)) => normal,
-            (None, None) => egui::Vec2::ZERO,
+            (None, None) => Vec2::ZERO,
         }
     };
     let reach = half * pixels_per_point + 1.0;
@@ -836,8 +828,8 @@ pub fn camera(
     out: &mut Vec<GizmoVertex>,
     shape: &CameraShape,
     view: &Camera,
-    screen: egui::Rect,
-    rest: egui::Color32,
+    screen: Rect,
+    rest: Colour,
     emphasis: Emphasis,
     active: bool,
     pixels_per_point: f32,
@@ -879,8 +871,8 @@ pub fn world_lines(
     out: &mut Vec<GizmoVertex>,
     lines: &[(Vec3, Vec3, bool)],
     camera: &Camera,
-    screen: egui::Rect,
-    colour: egui::Color32,
+    screen: Rect,
+    colour: Colour,
     pixels_per_point: f32,
 ) {
     let view_proj = camera.view_projection(screen.aspect_ratio());
@@ -913,22 +905,22 @@ pub fn world_lines(
 enum Shape {
     /// `from` points half wide at `a`, `to` at `b`.
     Line {
-        a: egui::Pos2,
-        b: egui::Pos2,
+        a: Vec2,
+        b: Vec2,
         from: f32,
         to: f32,
         alpha: f32,
     },
     /// A convex quad, filled at `fill` of `alpha` and edged at `alpha`.
     Fill {
-        corners: [egui::Pos2; 4],
+        corners: [Vec2; 4],
         fill: f32,
         alpha: f32,
     },
 }
 
 impl Shape {
-    fn line(a: egui::Pos2, b: egui::Pos2, half: f32, alpha: f32) -> Self {
+    fn line(a: Vec2, b: Vec2, half: f32, alpha: f32) -> Self {
         Shape::Line {
             a,
             b,
@@ -939,7 +931,7 @@ impl Shape {
     }
 
     /// An arrowhead: `half` wide at `a`, a point at `b`.
-    fn taper(a: egui::Pos2, b: egui::Pos2, half: f32, alpha: f32) -> Self {
+    fn taper(a: Vec2, b: Vec2, half: f32, alpha: f32) -> Self {
         Shape::Line {
             a,
             b,
@@ -950,9 +942,9 @@ impl Shape {
     }
 
     /// A box square to the screen, solid.
-    fn square(centre: egui::Pos2, half: f32, alpha: f32) -> Self {
-        let d = egui::vec2(half, half);
-        let e = egui::vec2(half, -half);
+    fn square(centre: Vec2, half: f32, alpha: f32) -> Self {
+        let d = vec2(half, half);
+        let e = vec2(half, -half);
         Shape::Fill {
             corners: [centre - d, centre + e, centre + d, centre - e],
             fill: 1.0,
@@ -967,9 +959,9 @@ fn others(normal: usize) -> [usize; 2] {
 }
 
 /// What a handle is drawn in when it is not hot.
-fn colour_of(handle: Handle) -> egui::Color32 {
+fn colour_of(handle: Handle) -> Colour {
     match handle {
-        Handle::Axis(index) | Handle::Plane(index) => orrin_registry::inspect::AXIS[index],
+        Handle::Axis(index) | Handle::Plane(index) => orrin_registry::inspect::AXIS[index].into(),
         Handle::Centre => CENTRE,
     }
 }
@@ -1020,9 +1012,9 @@ enum Grip {
     /// tangent there, scaled to radians per point of travel.
     Tangent {
         view_proj: Mat4,
-        screen: egui::Rect,
-        from: egui::Pos2,
-        tangent: egui::Vec2,
+        screen: Rect,
+        from: Vec2,
+        tangent: Vec2,
         /// From the origin to the point of the rim grabbed.
         grabbed: Vec3,
     },
@@ -1032,8 +1024,8 @@ enum Grip {
     /// to the right doubles the size.
     Even {
         view_proj: Mat4,
-        screen: egui::Rect,
-        from: egui::Pos2,
+        screen: Rect,
+        from: Vec2,
     },
 }
 
@@ -1090,7 +1082,8 @@ impl Drag {
                             .map(|step| gizmo.rim(axis, step))
                             .filter(|point| (*point - origin).dot(toward) >= 0.0)
                             .min_by(|a, b| {
-                                let away = |p: &Vec3| (gizmo.project(*p) - on_screen).length_sq();
+                                let away =
+                                    |p: &Vec3| (gizmo.project(*p) - on_screen).length_squared();
                                 away(a).total_cmp(&away(b))
                             })
                             .expect("a ring has points");
@@ -1102,7 +1095,7 @@ impl Drag {
                             from: on_screen,
                             // A ring's screen radius is `LENGTH`, so this many
                             // points round it is one radian.
-                            tangent: along.normalized() / LENGTH,
+                            tangent: along.normalize_or_zero() / LENGTH,
                             grabbed: grabbed - origin,
                         }
                     }
@@ -1306,14 +1299,14 @@ fn plane_hit((start, direction): (Vec3, Vec3), origin: Vec3, normal: Vec3) -> Op
 }
 
 /// How far `point` is from the segment `a`–`b`.
-pub(crate) fn segment_distance(point: egui::Pos2, a: egui::Pos2, b: egui::Pos2) -> f32 {
+pub(crate) fn segment_distance(point: Vec2, a: Vec2, b: Vec2) -> f32 {
     let along = b - a;
-    let t = ((point - a).dot(along) / along.length_sq().max(f32::EPSILON)).clamp(0.0, 1.0);
+    let t = ((point - a).dot(along) / along.length_squared().max(f32::EPSILON)).clamp(0.0, 1.0);
     (point - (a + along * t)).length()
 }
 
 /// Whether `point` is inside the convex quad `corners`, wound either way.
-fn inside(point: egui::Pos2, corners: &[egui::Pos2; 4]) -> bool {
+fn inside(point: Vec2, corners: &[Vec2; 4]) -> bool {
     let side = |i: usize| {
         let (a, b) = (corners[i], corners[(i + 1) % 4]);
         (b - a).x * (point - a).y - (b - a).y * (point - a).x
@@ -1327,24 +1320,21 @@ fn inside(point: egui::Pos2, corners: &[egui::Pos2; 4]) -> bool {
 /// the fragment shader fades over.
 pub(crate) fn stroke(
     out: &mut Vec<GizmoVertex>,
-    a: egui::Pos2,
-    b: egui::Pos2,
+    a: Vec2,
+    b: Vec2,
     from: f32,
     to: f32,
     color: [u8; 4],
     pixels_per_point: f32,
 ) {
-    let (a, b) = (
-        a.to_vec2() * pixels_per_point,
-        b.to_vec2() * pixels_per_point,
-    );
+    let (a, b) = (a * pixels_per_point, b * pixels_per_point);
     let along = b - a;
     let length = along.length();
     if length < 1e-3 {
         return;
     }
-    let normal = egui::vec2(-along.y, along.x) / length;
-    let corner = |at: egui::Vec2, half: f32, side: f32| {
+    let normal = vec2(-along.y, along.x) / length;
+    let corner = |at: Vec2, half: f32, side: f32| {
         let half = half * pixels_per_point;
         let reach = (half + 1.0) * side;
         GizmoVertex {
@@ -1361,12 +1351,12 @@ pub(crate) fn stroke(
 /// A triangle, solid, as [`fill_quad`] fills.
 fn fill_triangle(
     out: &mut Vec<GizmoVertex>,
-    corners: [egui::Pos2; 3],
+    corners: [Vec2; 3],
     color: [u8; 4],
     pixels_per_point: f32,
 ) {
     out.extend(corners.map(|corner| GizmoVertex {
-        position: (corner.to_vec2() * pixels_per_point).into(),
+        position: (corner * pixels_per_point).into(),
         edge: [0.0, 1.0e4],
         color,
     }));
@@ -1390,12 +1380,12 @@ fn signed_angle(turn: Quat, axis: Vec3) -> f32 {
 /// shader covers it fully, and [`stroke`]d edges supply the antialiasing.
 pub(crate) fn fill_quad(
     out: &mut Vec<GizmoVertex>,
-    corners: &[egui::Pos2; 4],
+    corners: &[Vec2; 4],
     color: [u8; 4],
     pixels_per_point: f32,
 ) {
-    let vertex = |corner: egui::Pos2| GizmoVertex {
-        position: (corner.to_vec2() * pixels_per_point).into(),
+    let vertex = |corner: Vec2| GizmoVertex {
+        position: (corner * pixels_per_point).into(),
         edge: [0.0, 1.0e4],
         color,
     };
@@ -1434,14 +1424,14 @@ mod tests {
         }
     }
 
-    fn screen() -> egui::Rect {
-        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 900.0))
+    fn screen() -> Rect {
+        Rect::from_min_size(Vec2::ZERO, vec2(1600.0, 900.0))
     }
 
     /// The pointer's ray at a screen point, as the viewport casts it.
-    fn ray_at(camera: &Camera, at: egui::Pos2) -> (Vec3, Vec3) {
+    fn ray_at(camera: &Camera, at: Vec2) -> (Vec3, Vec3) {
         let screen = screen();
-        let ndc = (at - screen.min) / screen.size() * 2.0 - egui::Vec2::splat(1.0);
+        let ndc = (at - screen.min) / screen.size() * 2.0 - Vec2::splat(1.0);
         pick::ray(camera, screen.aspect_ratio(), ndc)
     }
 
@@ -1487,7 +1477,7 @@ mod tests {
         assert_eq!(gizmo.hit(GizmoMode::Move, middle), Some(Handle::Axis(0)));
         let up = gizmo.project(Vec3::Y * gizmo.length * 0.6);
         assert_eq!(gizmo.hit(GizmoMode::Move, up), Some(Handle::Axis(1)));
-        let beside = middle + egui::vec2(0.0, 30.0);
+        let beside = middle + vec2(0.0, 30.0);
         assert_eq!(gizmo.hit(GizmoMode::Move, beside), None);
         assert_eq!(gizmo.hit(GizmoMode::Select, middle), None);
     }
@@ -1687,7 +1677,7 @@ mod tests {
             Mat4::IDENTITY,
         )
         .expect("the ring was grabbed");
-        let to = from + egui::vec2(0.0, -20.0);
+        let to = from + vec2(0.0, -20.0);
         let turned = drag.update_one(ray_at(&camera, to), None);
 
         let (axis, angle) = turned.rotation.to_axis_angle();
@@ -1776,7 +1766,7 @@ mod tests {
             local.matrix(),
         )
         .expect("the centre was grabbed");
-        let moved = drag.update_one(ray_at(&camera, middle + egui::vec2(40.0, -25.0)), None);
+        let moved = drag.update_one(ray_at(&camera, middle + vec2(40.0, -25.0)), None);
         let forward = (camera.target - camera.position).normalize();
         assert!(moved.translation.length() > 0.1, "{}", moved.translation);
         assert!(
@@ -1857,10 +1847,7 @@ mod tests {
             local.matrix(),
         )
         .expect("the centre was grabbed");
-        let scaled = drag.update_one(
-            ray_at(&camera, middle + egui::vec2(LENGTH * 0.5, 0.0)),
-            None,
-        );
+        let scaled = drag.update_one(ray_at(&camera, middle + vec2(LENGTH * 0.5, 0.0)), None);
         assert!(close(scaled.scale, Vec3::splat(1.5)), "{}", scaled.scale);
     }
 
@@ -1895,7 +1882,7 @@ mod tests {
         gizmo: &Gizmo,
         mode: GizmoMode,
         handle: Handle,
-        (from, to): (egui::Pos2, egui::Pos2),
+        (from, to): (Vec2, Vec2),
         targets: Vec<Target>,
     ) -> Vec<LocalTransform> {
         Drag::begin(gizmo, mode, handle, ray_at(camera, from), targets)
@@ -1970,7 +1957,7 @@ mod tests {
             &gizmo,
             GizmoMode::Scale,
             Handle::Centre,
-            (middle, middle + egui::vec2(LENGTH * 0.5, 0.0)),
+            (middle, middle + vec2(LENGTH * 0.5, 0.0)),
             pair(),
         );
         assert!(

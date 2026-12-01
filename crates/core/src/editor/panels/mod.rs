@@ -1961,7 +1961,8 @@ mod tests {
         let screen = editor.ctx.screen_rect();
         let ndc = (at - screen.min) / screen.size() * 2.0 - egui::Vec2::splat(1.0);
         let camera = *editor.world.resource::<crate::scene::Camera>();
-        let (origin, direction) = crate::editor::pick::ray(&camera, screen.aspect_ratio(), ndc);
+        let (origin, direction) =
+            crate::editor::pick::ray(&camera, screen.aspect_ratio(), glam::vec2(ndc.x, ndc.y));
 
         let entity = editor.spawn("Cube");
         editor.world.insert(entity, crate::scene::MeshHandle(0));

@@ -37,6 +37,13 @@ pub const GPU: Color32 = Color32::from_rgb(255, 170, 80);
 /// never heard of, and repeated here under the theme's name for the panels.
 pub const AXIS: [Color32; 3] = orrin_registry::inspect::AXIS;
 
+impl From<Color32> for super::flat::Colour {
+    fn from(colour: Color32) -> Self {
+        let [r, g, b, a] = colour.to_srgba_unmultiplied();
+        Self::from_rgba_unmultiplied(r, g, b, a)
+    }
+}
+
 /// One tint per kind of entity, on its icon and nowhere else: the row's text
 /// stays neutral, so a tree of a thousand lights does not read as a warning.
 pub const KIND_MESH: Color32 = Color32::from_rgb(0x7F, 0xA7, 0xE8);

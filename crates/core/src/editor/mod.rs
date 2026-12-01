@@ -12,6 +12,7 @@ pub(crate) mod catalog;
 mod commands;
 mod dock;
 mod export;
+pub mod flat;
 mod gizmo;
 mod glsl;
 mod icons;

@@ -144,7 +144,7 @@ impl Default for IconTints {
 }
 
 impl IconTints {
-    pub fn of(&self, marker: super::pick::Marker) -> egui::Color32 {
+    pub fn of(&self, marker: super::pick::Marker) -> super::flat::Colour {
         use super::pick::Marker;
         let [r, g, b] = match marker {
             Marker::Light(_) => self.light,
@@ -152,12 +152,12 @@ impl IconTints {
             Marker::Listener => self.listener,
             Marker::Empty => self.empty,
         };
-        egui::Color32::from_rgb(r, g, b)
+        super::flat::Colour::from_rgb(r, g, b)
     }
 
-    pub fn camera(&self) -> egui::Color32 {
+    pub fn camera(&self) -> super::flat::Colour {
         let [r, g, b] = self.camera;
-        egui::Color32::from_rgb(r, g, b)
+        super::flat::Colour::from_rgb(r, g, b)
     }
 }
 

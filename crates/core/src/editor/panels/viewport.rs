@@ -32,7 +32,7 @@ use crate::editor::gizmo::{Drag, Emphasis, Gizmo, LENGTH, Target};
 use crate::editor::state::{EditorState, GizmoMode, GizmoSpace};
 use crate::editor::theme::{self, ThemeSet};
 use crate::editor::widgets;
-use crate::editor::{icons, pick};
+use crate::editor::{flat, icons, pick};
 use crate::gfx::vulkan::OutlineItem;
 use crate::scene::{
     Camera, Hierarchy, Light, LocalTransform, MeshHandle, Parent, Play, PlayState, WorldTransform,
@@ -439,7 +439,7 @@ pub fn accept_prefab(
     // The scene is drawn across the whole window, behind the tools.
     let screen = ctx.screen_rect();
     let ndc = (pos - screen.min) / screen.size() * 2.0 - egui::Vec2::splat(1.0);
-    let at = pick::surface_at(world, &camera, screen, pos)
+    let at = pick::surface_at(world, &camera, flat_rect(screen), flat_point(pos))
         .or_else(|| ground_point(&camera, screen.aspect_ratio(), ndc))
         .unwrap_or(camera.target);
     state.request_instantiate_at(*prefab, at);
@@ -466,7 +466,12 @@ pub fn hover(
         return;
     }
     if let Some(camera) = world.get_resource::<Camera>().map(|camera| *camera) {
-        state.hovered = pick::pick_at(world, &camera, ctx.screen_rect(), pos);
+        state.hovered = pick::pick_at(
+            world,
+            &camera,
+            flat_rect(ctx.screen_rect()),
+            flat_point(pos),
+        );
     }
 }
 
@@ -490,7 +495,7 @@ pub fn gizmo(
     let primary = state.selection.primary().filter(|&e| world.is_alive(e));
     let camera = world.get_resource::<Camera>().map(|camera| *camera);
     let targets = targets(world, state.selection.entities());
-    let screen = ctx.screen_rect();
+    let screen = flat_rect(ctx.screen_rect());
     outline(world, state);
     // Under the handles: drawn first.
     if let Some(camera) = camera {
@@ -529,7 +534,7 @@ pub fn gizmo(
                 return;
             }
             let rise = BADGE_RISE * (slot + 1) as f32;
-            let on_screen = pick::to_screen(view_proj, screen, at) - egui::vec2(0.0, rise);
+            let on_screen = pick::to_screen(view_proj, screen, at) - glam::vec2(0.0, rise);
             crate::editor::gizmo::marker(
                 &mut state.gizmo_strokes,
                 on_screen,
@@ -618,7 +623,7 @@ pub fn gizmo(
         )
     });
     let ray = |pos: egui::Pos2| {
-        let ndc = (pos - screen.min) / screen.size() * 2.0 - egui::Vec2::splat(1.0);
+        let ndc = (flat_point(pos) - screen.min) / screen.size() * 2.0 - glam::Vec2::splat(1.0);
         pick::ray(&camera, screen.aspect_ratio(), ndc)
     };
 
@@ -646,7 +651,7 @@ pub fn gizmo(
                 && viewport.contains(pos)
                 && dock.over_scene(ctx, pos)
             {
-                state.gizmo_hot = handles.hit(state.gizmo_mode, pos);
+                state.gizmo_hot = handles.hit(state.gizmo_mode, flat_point(pos));
                 if pressed && let Some(handle) = state.gizmo_hot {
                     state.gizmo_drag =
                         Drag::begin(&handles, state.gizmo_mode, handle, ray(pos), targets)
@@ -823,7 +828,8 @@ pub fn marquee(
     if !drawn {
         return;
     }
-    let screen = ctx.screen_rect();
+    let screen = flat_rect(ctx.screen_rect());
+    let rect = flat_rect(rect);
     let view_proj = camera.view_projection(screen.aspect_ratio());
     let forward = (camera.target - camera.position).normalize();
     // By where each entity stands, not by any part of it: a floor reaching
@@ -876,7 +882,12 @@ pub fn select_on_click(
     };
     // The scene is drawn across the whole window, behind the tools.
     match (
-        pick::pick_at(world, &camera, ctx.screen_rect(), pos),
+        pick::pick_at(
+            world,
+            &camera,
+            flat_rect(ctx.screen_rect()),
+            flat_point(pos),
+        ),
         toggle,
     ) {
         (Some(entity), true) => state.selection.toggle(entity),
@@ -975,7 +986,7 @@ pub fn rect_tool(
         }
         _ => {
             if let Some(pos) = over {
-                state.rect_hot = frame.hit(pos);
+                state.rect_hot = frame.hit(flat_point(pos));
                 if pressed && let Some(grip) = state.rect_hot {
                     let parent = layout.parent_rect(index);
                     state.rect_drag = Some(RectDrag::begin(
@@ -1030,10 +1041,21 @@ pub fn select_ui_on_click(
     }
 }
 
+fn flat_point(pos: egui::Pos2) -> glam::Vec2 {
+    glam::vec2(pos.x, pos.y)
+}
+
+fn flat_rect(rect: egui::Rect) -> flat::Rect {
+    flat::Rect {
+        min: flat_point(rect.min),
+        max: flat_point(rect.max),
+    }
+}
+
 /// Where the ray through `ndc` meets the ground plane `y = 0`, if it does in
 /// front of the camera.
 pub fn ground_point(camera: &Camera, aspect: f32, ndc: egui::Vec2) -> Option<Vec3> {
-    let (near, direction) = pick::ray(camera, aspect, ndc);
+    let (near, direction) = pick::ray(camera, aspect, glam::vec2(ndc.x, ndc.y));
     if direction.y.abs() < 1e-6 {
         return None;
     }
