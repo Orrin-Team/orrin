@@ -365,19 +365,19 @@ fn scene_menu(menu: PopupMenu, workspace: gpui_kit::WeakEntity<Workspace>) -> Po
 fn create_menu(menu: PopupMenu, workspace: gpui_kit::WeakEntity<Workspace>) -> PopupMenu {
     let spawn = |label: &'static str, kind: SpawnKind| {
         let workspace = workspace.clone();
-        let icon = match kind {
-            SpawnKind::Folder => IconName::Folder,
-            SpawnKind::Cube => IconName::Box,
-            SpawnKind::Sphere => IconName::Circle,
-            SpawnKind::Plane => IconName::Square,
-            SpawnKind::PointLight => IconName::Lightbulb,
-            SpawnKind::SpotLight => IconName::Flashlight,
-            SpawnKind::DirectionalLight => IconName::Sun,
-            SpawnKind::Camera => IconName::Video,
-            SpawnKind::Ui(_) => IconName::LayoutTemplate,
+        let (icon, tint) = match kind {
+            SpawnKind::Folder => (IconName::Folder, theme::muted()),
+            SpawnKind::Cube => (IconName::Box, theme::tint::mesh()),
+            SpawnKind::Sphere => (IconName::Circle, theme::tint::mesh()),
+            SpawnKind::Plane => (IconName::Square, theme::tint::mesh()),
+            SpawnKind::PointLight => (IconName::Lightbulb, theme::tint::light()),
+            SpawnKind::SpotLight => (IconName::Flashlight, theme::tint::light()),
+            SpawnKind::DirectionalLight => (IconName::Sun, theme::tint::light()),
+            SpawnKind::Camera => (IconName::Video, theme::tint::camera()),
+            SpawnKind::Ui(_) => (IconName::LayoutTemplate, theme::tint::ui()),
         };
         PopupMenuItem::new(label)
-            .icon(icon)
+            .icon(gpui_kit::component::Icon::new(icon).text_color(tint))
             .on_click(move |_, _, cx| {
                 let _ = workspace.update(cx, |this, _| this.session.state.request_spawn(kind));
             })

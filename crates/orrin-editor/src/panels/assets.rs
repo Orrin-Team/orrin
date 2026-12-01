@@ -724,18 +724,23 @@ fn background_menu(
     workspace: gpui_kit::WeakEntity<Workspace>,
     folder: String,
 ) -> PopupMenu {
-    let make = |label: &'static str, act: fn(&mut AssetDatabase, &str) -> Result<(), String>| {
+    let make = |label: &'static str,
+                kind: AssetKind,
+                act: fn(&mut AssetDatabase, &str) -> Result<(), String>| {
         let (workspace, folder) = (workspace.clone(), folder.clone());
-        PopupMenuItem::new(label).on_click(move |_, _, cx| {
-            let _ = workspace.update(cx, |this, cx| {
-                if let Some(mut db) = this.runtime.world.get_resource_mut::<AssetDatabase>()
-                    && let Err(error) = act(&mut db, &folder)
-                {
-                    tracing::error!("{error}");
-                }
-                cx.notify();
-            });
-        })
+        let (icon, tint) = kind_icon(kind);
+        PopupMenuItem::new(label)
+            .icon(gpui_kit::component::Icon::new(icon).text_color(tint))
+            .on_click(move |_, _, cx| {
+                let _ = workspace.update(cx, |this, cx| {
+                    if let Some(mut db) = this.runtime.world.get_resource_mut::<AssetDatabase>()
+                        && let Err(error) = act(&mut db, &folder)
+                    {
+                        tracing::error!("{error}");
+                    }
+                    cx.notify();
+                });
+            })
     };
     let import = {
         let workspace = workspace.clone();
@@ -756,15 +761,17 @@ fn background_menu(
             }
         })
     };
-    menu.item(make("New folder", |db, folder| {
+    menu.item(make("New folder", AssetKind::Folder, |db, folder| {
         db.create_folder(folder).map(drop)
     }))
-    .item(make("New material", |db, folder| {
+    .item(make("New material", AssetKind::Material, |db, folder| {
         db.create_material(folder).map(drop)
     }))
-    .item(make("New surface shader", |db, folder| {
-        db.create_shader(folder).map(drop)
-    }))
+    .item(make(
+        "New surface shader",
+        AssetKind::Shader,
+        |db, folder| db.create_shader(folder).map(drop),
+    ))
     .item(PopupMenuItem::separator())
     .item(import)
     .item(reveal)

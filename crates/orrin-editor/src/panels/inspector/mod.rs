@@ -529,6 +529,7 @@ fn add_row(
                 );
             }
             let icon = theme::component_icon(id, *group);
+            let tint = theme::component_tint(id, *group);
             let id = id.clone();
             list = list.child(
                 h_flex()
@@ -545,7 +546,7 @@ fn add_row(
                     .child(
                         gpui_kit::component::Icon::new(icon)
                             .small()
-                            .text_color(theme::muted()),
+                            .text_color(tint),
                     )
                     .child(SharedString::from(name.clone()))
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -714,16 +715,15 @@ fn card_header(
     workspace: &Workspace,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
-    let icon = theme::component_icon(
-        component,
-        workspace
-            .runtime
-            .registry
-            .get(component)
-            .map_or(orrin_core::editor::catalog::Group::General, |vtable| {
-                orrin_core::editor::catalog::group(vtable)
-            }),
-    );
+    let group = workspace
+        .runtime
+        .registry
+        .get(component)
+        .map_or(orrin_core::editor::catalog::Group::General, |vtable| {
+            orrin_core::editor::catalog::group(vtable)
+        });
+    let icon = theme::component_icon(component, group);
+    let tint = theme::component_tint(component, group);
     let fold = {
         let component = component.clone();
         cx.listener(
@@ -860,7 +860,7 @@ fn card_header(
                 .child(
                     gpui_kit::component::Icon::new(icon)
                         .xsmall()
-                        .text_color(theme::muted()),
+                        .text_color(tint),
                 )
                 .child(
                     div()

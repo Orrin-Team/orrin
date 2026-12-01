@@ -205,14 +205,44 @@ pub fn apply(cx: &mut App) {
 /// One icon and one tint per kind of entity, on the icon and nowhere else: a
 /// row's text stays neutral, so a tree of a thousand lights does not read as a
 /// warning.
+/// One colour per kind of thing, shared by the scene tree, the create menu
+/// and Add component, so a light reads as a light wherever it is offered.
+pub mod tint {
+    use gpui_kit::{Hsla, rgb};
+
+    pub fn mesh() -> Hsla {
+        rgb(0x7fa7e8).into()
+    }
+    pub fn light() -> Hsla {
+        rgb(0xe2b655).into()
+    }
+    pub fn camera() -> Hsla {
+        rgb(0x6cc4b8).into()
+    }
+    pub fn script() -> Hsla {
+        rgb(0xb193f0).into()
+    }
+    pub fn ui() -> Hsla {
+        rgb(0xe88f9c).into()
+    }
+    pub fn physics() -> Hsla {
+        rgb(0x8cc97a).into()
+    }
+    pub fn audio() -> Hsla {
+        rgb(0xe89c5c).into()
+    }
+}
+
 pub fn kind(kind: orrin_core::editor::kind::Kind) -> (gpui_kit::assets::IconName, Hsla) {
     use gpui_kit::assets::IconName as I;
     use orrin_core::editor::kind::Kind as K;
-    let mesh = hsla(rgb(0x7fa7e8));
-    let light = hsla(rgb(0xe2b655));
-    let camera = hsla(rgb(0x6cc4b8));
-    let script = hsla(rgb(0xb193f0));
-    let ui = hsla(rgb(0xe88f9c));
+    let (mesh, light, camera, script, ui) = (
+        tint::mesh(),
+        tint::light(),
+        tint::camera(),
+        tint::script(),
+        tint::ui(),
+    );
     match kind {
         K::Folder => (I::Folder, muted()),
         K::Group => (I::CircleDot, muted()),
@@ -280,4 +310,28 @@ pub fn component_icon(
             Group::Ui => IconName::LayoutTemplate,
             Group::Scripts => IconName::FileCode,
         })
+}
+
+/// A component's colour, by what it is: a light's is a light's in the tree
+/// too. What has no colour of its own — a transform, a name — stays muted.
+pub fn component_tint(
+    id: &orrin_registry::ComponentId,
+    group: orrin_core::editor::catalog::Group,
+) -> Hsla {
+    use orrin_core::editor::catalog::Group;
+    use orrin_core::scene::registry as id;
+    if [id::LIGHT, id::MESH_LIGHTING].contains(id) {
+        return tint::light();
+    }
+    if *id == id::CAMERA {
+        return tint::camera();
+    }
+    match group {
+        Group::General => muted(),
+        Group::Rendering => tint::mesh(),
+        Group::Physics => tint::physics(),
+        Group::Audio => tint::audio(),
+        Group::Ui => tint::ui(),
+        Group::Scripts => tint::script(),
+    }
 }
