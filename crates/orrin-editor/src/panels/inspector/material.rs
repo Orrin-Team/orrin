@@ -651,6 +651,15 @@ pub(in crate::panels) enum Sphere {
 }
 
 impl Sphere {
+    /// What sets this view's fields apart from the other's, where both show
+    /// one material.
+    fn key(self) -> &'static str {
+        match self {
+            Sphere::Inspector => "inspector",
+            Sphere::Browser => "browser",
+        }
+    }
+
     fn of(self, workspace: &mut Workspace) -> &mut crate::sphere::Sphere {
         match self {
             Sphere::Inspector => &mut workspace.inspector_sphere,
@@ -736,8 +745,10 @@ pub(in crate::panels) fn material_card(
                 })
             })
             .child(widgets::colour(
-                "base",
+                workspace.inspector.colour.as_ref(),
+                &format!("{}:base", on.key()),
                 material.base_color.to_array(),
+                super::picker::Space::Linear,
                 move |workspace, rgb| change(workspace, owner, |m| m.base_color = rgb.into()),
                 cx,
             ))
@@ -772,7 +783,13 @@ pub(in crate::panels) fn material_card(
     rows.push(row(
         "Emission".into(),
         0,
-        emission(material.emissive, owner, cx),
+        emission(
+            workspace.inspector.colour.as_ref(),
+            &format!("{}:emission", on.key()),
+            material.emissive,
+            owner,
+            cx,
+        ),
     ));
     rows.push(row(
         "Blend".into(),
@@ -794,7 +811,7 @@ pub(in crate::panels) fn material_card(
                 workspace, id, label, slot_name, held, window, cx,
             ));
         }
-        rows.extend(shader_rows(workspace, id, &file, window, cx));
+        rows.extend(shader_rows(workspace, id, &file, on, window, cx));
     }
     card(
         "Material",
@@ -837,7 +854,13 @@ fn change_file(workspace: &mut Workspace, id: AssetId, edit: impl FnOnce(&mut Ma
 
 /// Emission as a hue and a luminance, the two things a person adjusts, rather
 /// than three unbounded channels.
-fn emission(emissive: glam::Vec3, owner: Owner, cx: &mut Context<Workspace>) -> AnyElement {
+fn emission(
+    open: Option<&super::picker::Picking>,
+    key: &str,
+    emissive: glam::Vec3,
+    owner: Owner,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
     let nits = emissive.max_element();
     let tint = if nits > 0. {
         (emissive / nits).to_array()
@@ -847,7 +870,25 @@ fn emission(emissive: glam::Vec3, owner: Owner, cx: &mut Context<Workspace>) -> 
     h_flex()
         .w_full()
         .gap_1()
-        .child(widgets::swatch(tint))
+        .child(super::picker::swatch(
+            open,
+            key,
+            tint,
+            super::picker::Space::Linear,
+            move |workspace, picked| {
+                change(workspace, owner, |m| {
+                    // The tint is the brightest channel's share; the
+                    // luminance stays where it was.
+                    let peak = picked.into_iter().fold(0., f32::max);
+                    m.emissive = if peak > 0. {
+                        glam::Vec3::from(picked) / peak * nits.max(1.)
+                    } else {
+                        glam::Vec3::ZERO
+                    };
+                });
+            },
+            cx,
+        ))
         .child(widgets::number(
             "emission",
             nits,
@@ -948,6 +989,7 @@ fn shader_rows(
     workspace: &mut Workspace,
     material: AssetId,
     file: &MaterialFile,
+    on: Sphere,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> Vec<AnyElement> {
@@ -1036,7 +1078,9 @@ fn shader_rows(
             .iter()
             .find(|(name, _)| *name == param)
             .map(|(_, value)| *value);
-        rows.extend(param_row(workspace, material, param, kind, set, window, cx));
+        rows.extend(param_row(
+            workspace, material, param, kind, set, on, window, cx,
+        ));
     }
     rows
 }
@@ -1060,6 +1104,7 @@ fn param_row(
     name: String,
     kind: ParamKind,
     set: Option<ShaderValue>,
+    on: Sphere,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> Vec<AnyElement> {
@@ -1160,8 +1205,24 @@ fn param_row(
         }
         _ => {
             let count = current.len();
-            let swatch_of = matches!(kind, ParamKind::Color { .. })
-                .then(|| [current[0], current[1], current[2]]);
+            let swatch_of = matches!(kind, ParamKind::Color { .. }).then(|| {
+                let (param, values) = (name.clone(), current.clone());
+                super::picker::swatch(
+                    workspace.inspector.colour.as_ref(),
+                    &format!("{}:param:{name}", on.key()),
+                    [current[0], current[1], current[2]],
+                    super::picker::Space::Linear,
+                    move |workspace, picked| {
+                        let mut next = values.clone();
+                        next[..3].copy_from_slice(&picked);
+                        let value = value_of(&next);
+                        change_file(workspace, material, |file| {
+                            set_param(file, &param, Some(value));
+                        });
+                    },
+                    cx,
+                )
+            });
             let fields: Vec<AnyElement> = (0..count)
                 .map(|channel| {
                     let (param, values) = (name.clone(), current.clone());
@@ -1186,7 +1247,7 @@ fn param_row(
             h_flex()
                 .flex_1()
                 .gap_1()
-                .children(swatch_of.map(widgets::swatch))
+                .children(swatch_of)
                 .children(fields)
                 .into_any_element()
         }

@@ -82,8 +82,10 @@ pub(super) fn rows(
         "Colour".into(),
         0,
         colour(
+            workspace.inspector.colour.as_ref(),
             "light-colour",
             color.to_array(),
+            super::picker::Space::Linear,
             move |workspace, rgb| {
                 let mut next = light;
                 let (Light::Directional { color, .. }

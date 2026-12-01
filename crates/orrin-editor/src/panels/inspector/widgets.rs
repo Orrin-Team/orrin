@@ -176,29 +176,28 @@ pub fn trimmed(value: f32) -> String {
     }
 }
 
-pub fn swatch(rgb: [f32; 3]) -> impl IntoElement {
-    div()
-        .size(px(18.))
-        .flex_none()
-        .rounded(px(3.))
-        .border_1()
-        .border_color(theme::hairline())
-        .bg(gpui_kit::Rgba {
-            r: rgb[0].clamp(0., 1.),
-            g: rgb[1].clamp(0., 1.),
-            b: rgb[2].clamp(0., 1.),
-            a: 1.,
-        })
-}
-
-/// A colour as its swatch and its three channels, each dragged within 0–1.
+/// A colour as its swatch, which opens the picker, and its three stored
+/// channels, each dragged within 0–1.
 pub fn colour(
+    open: Option<&super::picker::Picking>,
     key: &str,
     rgb: [f32; 3],
+    space: super::picker::Space,
     apply: impl Fn(&mut Workspace, [f32; 3]) + 'static,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
     let apply = Rc::new(apply);
+    let picked = {
+        let apply = apply.clone();
+        super::picker::swatch(
+            open,
+            key,
+            rgb,
+            space,
+            move |workspace, rgb| apply(workspace, rgb),
+            cx,
+        )
+    };
     let channels: Vec<AnyElement> = (0..3)
         .map(|channel| {
             let apply = apply.clone();
@@ -220,7 +219,7 @@ pub fn colour(
     h_flex()
         .w_full()
         .gap_1()
-        .child(swatch(rgb))
+        .child(picked)
         .children(channels)
         .into_any_element()
 }

@@ -49,8 +49,10 @@ pub(super) fn rows(
         .child(switch)
         .when_some(folder.tint, |this, tint| {
             this.child(div().flex_1().child(colour(
+                workspace.inspector.colour.as_ref(),
                 "folder-colour",
                 tint.to_array(),
+                super::picker::Space::Srgb,
                 move |workspace, rgb| {
                     post(
                         workspace,

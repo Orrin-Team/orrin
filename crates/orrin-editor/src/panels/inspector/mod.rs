@@ -117,6 +117,8 @@ pub struct Inspector {
     picking: Option<material::Picking>,
     /// What a press outside put away, so its trigger does not reopen it.
     closed: crate::panels::popout::Closed,
+    /// The colour picker that is open.
+    colour: Option<picker::Picking>,
     /// Add component's search while its list is open.
     adding: Option<gpui_kit::Entity<InputState>>,
     /// What Add component offers the entity shown, for Enter to take.
@@ -939,7 +941,15 @@ fn fields(
                 Value::String(text) => {
                     text_field(workspace, entity, component, text, path, window, cx)
                 }
-                _ => leaf_editor(&workspace.runtime.world, entity, component, leaf, path, cx),
+                _ => leaf_editor(
+                    &workspace.runtime.world,
+                    workspace.inspector.colour.as_ref(),
+                    entity,
+                    component,
+                    leaf,
+                    path,
+                    cx,
+                ),
             };
             let scale = *component == orrin_core::scene::registry::TRANSFORM
                 && *path == [Step::Field("scale".to_owned())];
@@ -1002,6 +1012,7 @@ fn is_group(value: &Value) -> bool {
 
 fn leaf_editor(
     world: &orrin_ecs::World,
+    open: Option<&picker::Picking>,
     entity: orrin_ecs::Entity,
     component: &ComponentId,
     value: &Value,
@@ -1049,26 +1060,40 @@ fn leaf_editor(
             h_flex().gap_1().children(elements).into_any_element()
         }
         Value::Color(rgba) => {
-            let swatch = gpui_kit::Rgba {
-                r: rgba[0].clamp(0., 1.),
-                g: rgba[1].clamp(0., 1.),
-                b: rgba[2].clamp(0., 1.),
-                a: 1.,
-            };
             let channels: Vec<AnyElement> = (0..3)
                 .map(|i| number(Some(Step::Axis(i)), f64::from(rgba[i]), None, cx))
                 .collect();
+            let (component, path) = (component.clone(), path.to_vec());
+            let key = format!("{}:{:?}", component.as_str(), path);
+            let swatch = picker::swatch(
+                open,
+                &key,
+                [rgba[0], rgba[1], rgba[2]],
+                picker::Space::Linear,
+                move |workspace, picked| {
+                    let Some(mut value) = workspace
+                        .runtime
+                        .registry
+                        .get(&component)
+                        .and_then(|vtable| vtable.read(&workspace.runtime.world, entity))
+                    else {
+                        return;
+                    };
+                    for (axis, channel) in picked.into_iter().enumerate() {
+                        let mut lane = path.clone();
+                        lane.push(Step::Axis(axis));
+                        set_number(&mut value, &lane, f64::from(channel));
+                    }
+                    let component = component.clone();
+                    all(&mut workspace.session.state, |state| {
+                        state.edit(entity, component, value)
+                    });
+                },
+                cx,
+            );
             h_flex()
                 .gap_1()
-                .child(
-                    div()
-                        .size(px(16.))
-                        .flex_none()
-                        .rounded(px(3.))
-                        .border_1()
-                        .border_color(theme::hairline())
-                        .bg(swatch),
-                )
+                .child(swatch)
                 .children(channels)
                 .into_any_element()
         }
@@ -1411,6 +1436,7 @@ mod folder;
 mod light;
 mod material;
 mod physics;
+mod picker;
 mod prefab;
 mod render_tab;
 mod scripts;
