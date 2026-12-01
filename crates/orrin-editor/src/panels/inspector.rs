@@ -12,9 +12,14 @@
 //! default — is not offered: an enum shows its variant and a list its
 //! elements, and neither changes shape here.
 //!
-//! A component is added from every registered one the entity lacks, grouped
-//! as `editor::catalog` files them, and removed from its section's header;
-//! both are the session's requests. A text value is a field that keeps its
+//! Each component is a card, as Unity's Inspector draws them: it folds, its
+//! header carries a switch where the component has a top-level `enabled`, and
+//! its ⋮ menu resets it to the registry's default, copies its values, pastes
+//! values copied from the same component, or removes it. A field search above
+//! the cards narrows them to the rows whose label matches, or to whole cards
+//! whose name does — Unreal's Details search. A component is added from every
+//! registered one the entity lacks, grouped as `editor::catalog` files them.
+//! All of it is the session's requests and edits. A text value is a field that keeps its
 //! text on Enter or when it loses the keys.
 
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -60,6 +65,11 @@ pub struct Drag {
 #[derive(Default)]
 pub struct Inspector {
     pub drag: Option<Drag>,
+    /// The cards folded shut, kept across selections as Unity keeps them.
+    folded: std::collections::HashSet<ComponentId>,
+    /// A component's values as Copy values took them, for Paste values.
+    copied: Option<(ComponentId, Value)>,
+    search: Option<gpui_kit::Entity<InputState>>,
     /// The text fields of the entity shown, by component and path, made the
     /// first time each is drawn and let go when the entity changes.
     fields: std::collections::HashMap<String, gpui_kit::Entity<InputState>>,
@@ -129,9 +139,25 @@ pub fn render(
         })
         .collect();
 
+    let search = workspace
+        .inspector
+        .search
+        .get_or_insert_with(|| {
+            let field = cx.new(|cx| InputState::new(window, cx).placeholder("Find field"));
+            cx.subscribe(&field, |_, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            })
+            .detach();
+            field
+        })
+        .clone();
+    let query = search.read(cx).value().trim().to_lowercase();
     let mut body = v_flex().child(
         h_flex()
             .px_3()
+            .pt_1()
             .pb_2()
             .gap_2()
             .items_center()
@@ -142,10 +168,18 @@ pub fn render(
             )
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .truncate()
                     .text_color(theme::text())
                     .font_weight(FontWeight::MEDIUM)
                     .child(name),
+            )
+            .child(
+                div()
+                    .w(px(130.))
+                    .flex_none()
+                    .child(Input::new(&search).xsmall().cleanable(true)),
             ),
     );
     let mut missing: Vec<(orrin_core::editor::catalog::Group, ComponentId, String)> = workspace
@@ -163,64 +197,66 @@ pub fn render(
         .collect();
     missing.sort_by(|a, b| (a.0, &a.2).cmp(&(b.0, &b.2)));
 
+    let weak = cx.entity().downgrade();
     for (index, (component, title, value)) in sections.into_iter().enumerate() {
+        let folded = workspace.inspector.folded.contains(&component) && query.is_empty();
+        let enabled = match &value {
+            Value::Struct(members) => members.iter().find_map(|(name, member)| match member {
+                Value::Bool(on) if name == "enabled" => Some(*on),
+                _ => None,
+            }),
+            _ => None,
+        };
         let mut rows = Vec::new();
-        fields(
-            &mut rows,
-            workspace,
-            entity,
-            &component,
-            &value,
-            &mut Vec::new(),
-            0,
-            window,
-            cx,
-        );
-        let group = SharedString::from(format!("section-{index}"));
-        let removed = component.clone();
+        if !folded {
+            fields(
+                &mut rows,
+                workspace,
+                entity,
+                &component,
+                &value,
+                &mut Vec::new(),
+                0,
+                window,
+                cx,
+            );
+        }
+        // The switch in the header is the `enabled` row.
+        if enabled.is_some()
+            && let Some(at) = rows
+                .iter()
+                .position(|(label, _)| label.as_ref() == "Enabled")
+        {
+            rows.remove(at);
+        }
+        let title_matches = title.to_lowercase().contains(&query);
+        if !query.is_empty() && !title_matches {
+            rows.retain(|(label, _)| label.to_lowercase().contains(&query));
+            if rows.is_empty() {
+                continue;
+            }
+        }
         body = body.child(
             v_flex()
                 .border_t_1()
                 .border_color(theme::hairline())
-                .pt_2()
-                .pb_2()
-                .child(
-                    h_flex()
-                        .group(group.clone())
-                        .px_3()
-                        .h(px(24.))
-                        .items_center()
-                        .child(
-                            div()
-                                .flex_1()
-                                .text_color(theme::muted())
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(title),
-                        )
-                        .child(
-                            div()
-                                .invisible()
-                                .group_hover(group, |this| this.visible())
-                                .child(
-                                    Button::new(SharedString::from(format!("remove-{index}")))
-                                        .icon(gpui_kit::assets::IconName::Minus)
-                                        .ghost()
-                                        .xsmall()
-                                        .tooltip("Remove component")
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.session
-                                                .state
-                                                .request_remove_component(entity, removed.clone());
-                                            cx.notify();
-                                        })),
-                                ),
-                        ),
-                )
-                .children(rows),
+                .pb_1()
+                .child(card_header(
+                    index,
+                    entity,
+                    &component,
+                    &title,
+                    &value,
+                    folded,
+                    enabled,
+                    weak.clone(),
+                    workspace,
+                    cx,
+                ))
+                .children(rows.into_iter().map(|(_, row)| row)),
         );
     }
 
-    let weak = cx.entity().downgrade();
     body = body.child(
         div()
             .border_t_1()
@@ -265,10 +301,163 @@ pub fn render(
         .into_any_element()
 }
 
+/// A card's header: fold, switch, name and its ⋮ menu.
+#[allow(clippy::too_many_arguments)]
+fn card_header(
+    index: usize,
+    entity: orrin_ecs::Entity,
+    component: &ComponentId,
+    title: &SharedString,
+    value: &Value,
+    folded: bool,
+    enabled: Option<bool>,
+    weak: gpui_kit::WeakEntity<Workspace>,
+    workspace: &Workspace,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
+    let fold = {
+        let component = component.clone();
+        cx.listener(
+            move |this: &mut Workspace, _: &gpui_kit::ClickEvent, _, cx| {
+                let folded = &mut this.inspector.folded;
+                if !folded.remove(&component) {
+                    folded.insert(component.clone());
+                }
+                cx.notify();
+            },
+        )
+    };
+    let switch = enabled.map(|on| {
+        let (component, value) = (component.clone(), value.clone());
+        let weak = weak.clone();
+        gpui_kit::component::switch::Switch::new(("enabled", index))
+            .checked(on)
+            .xsmall()
+            .on_click(move |checked, _, cx| {
+                let mut value = value.clone();
+                if let Value::Struct(members) = &mut value
+                    && let Some((_, Value::Bool(on))) =
+                        members.iter_mut().find(|(name, _)| name == "enabled")
+                {
+                    *on = *checked;
+                }
+                let component = component.clone();
+                let _ = weak.update(cx, |this, cx| {
+                    this.session.state.edit(entity, component, value);
+                    cx.notify();
+                });
+            })
+    });
+    let can_paste = workspace
+        .inspector
+        .copied
+        .as_ref()
+        .is_some_and(|(copied, _)| copied == component);
+    let menu = {
+        let (component, value) = (component.clone(), value.clone());
+        Button::new(SharedString::from(format!("card-menu-{index}")))
+            .icon(gpui_kit::assets::IconName::EllipsisVertical)
+            .ghost()
+            .xsmall()
+            .dropdown_menu(move |menu, _, _| {
+                let act = |label: &'static str, f: Box<dyn Fn(&mut Workspace)>| {
+                    let weak = weak.clone();
+                    PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            f(this);
+                            cx.notify();
+                        });
+                    })
+                };
+                let (reset, copy, paste, remove) = (
+                    component.clone(),
+                    (component.clone(), value.clone()),
+                    component.clone(),
+                    component.clone(),
+                );
+                menu.item(act(
+                    "Reset",
+                    Box::new(move |this| {
+                        if let Some(default) = this
+                            .runtime
+                            .registry
+                            .get(&reset)
+                            .map(|vtable| vtable.default())
+                        {
+                            this.session.state.edit(entity, reset.clone(), default);
+                        }
+                    }),
+                ))
+                .item(PopupMenuItem::separator())
+                .item(act(
+                    "Copy values",
+                    Box::new(move |this| this.inspector.copied = Some(copy.clone())),
+                ))
+                .item(
+                    act(
+                        "Paste values",
+                        Box::new(move |this| {
+                            if let Some((_, value)) = this.inspector.copied.clone() {
+                                this.session.state.edit(entity, paste.clone(), value);
+                            }
+                        }),
+                    )
+                    .disabled(!can_paste),
+                )
+                .item(PopupMenuItem::separator())
+                .item(act(
+                    "Remove component",
+                    Box::new(move |this| {
+                        this.session
+                            .state
+                            .request_remove_component(entity, remove.clone())
+                    }),
+                ))
+            })
+    };
+    h_flex()
+        .id(SharedString::from(format!("card-{index}")))
+        .h(px(28.))
+        .pl_2()
+        .pr_1()
+        .gap_1p5()
+        .items_center()
+        .child(
+            div()
+                .id(SharedString::from(format!("fold-{index}")))
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .flex_1()
+                .min_w_0()
+                .cursor_pointer()
+                .on_click(fold)
+                .child(
+                    gpui_kit::component::Icon::new(if folded {
+                        gpui_kit::assets::IconName::ChevronRight
+                    } else {
+                        gpui_kit::assets::IconName::ChevronDown
+                    })
+                    .xsmall()
+                    .text_color(theme::faint()),
+                )
+                .children(switch)
+                .child(
+                    div()
+                        .truncate()
+                        .text_color(theme::text())
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(title.clone()),
+                ),
+        )
+        .child(menu)
+        .into_any_element()
+}
+
 /// The rows of `value`, which sits at `path` inside `component`.
 #[allow(clippy::too_many_arguments)]
 fn fields(
-    rows: &mut Vec<AnyElement>,
+    rows: &mut Vec<(SharedString, AnyElement)>,
     workspace: &mut Workspace,
     entity: orrin_ecs::Entity,
     component: &ComponentId,
@@ -284,12 +473,12 @@ fn fields(
             fields: members, ..
         } => {
             if let Value::Enum { variant, .. } = value {
-                rows.push(row(label_of(path), depth, text(variant)));
+                rows.push(labelled(label_of(path), depth, text(variant)));
             }
             for (name, member) in members {
                 path.push(Step::Field(name.clone()));
                 if is_group(member) {
-                    rows.push(row(pretty(name), depth, div().into_any_element()));
+                    rows.push(labelled(pretty(name), depth, div().into_any_element()));
                     fields(
                         rows,
                         workspace,
@@ -310,7 +499,7 @@ fn fields(
             }
         }
         Value::List(items) => {
-            rows.push(row(
+            rows.push(labelled(
                 label_of(path),
                 depth,
                 text(&format!("{} items", items.len())),
@@ -338,7 +527,7 @@ fn fields(
                 }
                 _ => leaf_editor(&workspace.runtime.world, entity, component, leaf, path, cx),
             };
-            rows.push(row(label_of(path), depth, editor));
+            rows.push(labelled(label_of(path), depth, editor));
         }
     }
 }
@@ -489,6 +678,10 @@ fn axes(
 
 /// A label and its editor; a component whose whole value is one field has no
 /// label to give it, and its editor takes the row.
+fn labelled(label: SharedString, depth: usize, editor: AnyElement) -> (SharedString, AnyElement) {
+    (label.clone(), row(label, depth, editor))
+}
+
 fn row(label: SharedString, depth: usize, editor: AnyElement) -> AnyElement {
     h_flex()
         .h(theme::ROW)
@@ -767,6 +960,10 @@ pub fn render_settings(
         .flex_1()
         .min_h_0()
         .overflow_y_scroll()
-        .child(v_flex().pb_3().children(rows))
+        .child(
+            v_flex()
+                .pb_3()
+                .children(rows.into_iter().map(|(_, row)| row)),
+        )
         .into_any_element()
 }
