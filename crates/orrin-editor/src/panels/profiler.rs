@@ -10,7 +10,11 @@
 //!
 //! As in Insights, a ruler in milliseconds runs over the lanes, each span says
 //! its name and length when the pointer rests on it, and the frame strip has a
-//! line at a 60 Hz frame's budget.
+//! line at a 60 Hz frame's budget. The wheel zooms the lanes about the pointer
+//! and a drag pans them, a double-click on a span zooms to it, and Fit shows
+//! the whole frame again. The search is Unity's and Insights' filter: it keeps
+//! the tables to the names that match, dims every other span, and totals what
+//! matched in the frame shown, nested matches counted once.
 //!
 //! The monitors are Godot's: a card a number, each with its recent history, for
 //! what is watched rather than investigated.
@@ -22,21 +26,29 @@
 //! width.
 //!
 //! It redraws every frame the panel is on show, as Unity's Profiler window
-//! does, and alone: the frame redraws this panel and no other. Pause is
-//! Unity's Record switched off — the engine's profiler stops recording, so the
-//! timeline holds the frames it had, and the monitors hold what they showed. Timing every GPU pass is a switch because the timestamps
-//! around each pass make adjacent passes drain in sequence: per-pass numbers
-//! can each be right and sum to more than the frame (see
-//! `profile::gpu_passes_enabled`).
+//! does, and alone: the frame redraws this panel and no other. Pause holds a
+//! copy of the engine's frames, the summary and the monitors for as long as it
+//! stays paused, while the engine goes on recording: the ring is a few seconds
+//! deep, and switching the engine's profiler off instead still closed a frame
+//! each tick, so the held frames were replaced by empty ones within seconds —
+//! and it took the GPU frame time off the title bar with them. Timing every GPU
+//! pass is a switch because the timestamps around each pass make adjacent
+//! passes drain in sequence: per-pass numbers can each be right and sum to more
+//! than the frame (see `profile::gpu_passes_enabled`).
 
+use std::cell::Cell;
 use std::collections::VecDeque;
+use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{Selectable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, ClickEvent, Context, FontWeight, Hsla, InteractiveElement, IntoElement,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, div, px, relative,
+    AnyElement, AppContext as _, Bounds, ClickEvent, Context, DispatchPhase, Entity, FontWeight,
+    Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement, Pixels, ScrollEvent, SharedString, StatefulInteractiveElement,
+    Styled, Window, canvas, div, px, relative,
 };
 use orrin_core::profile::{Frame, Lane, Profiler, Row, Span};
 use orrin_core::stats::FrameStats;
@@ -52,6 +64,9 @@ const CEILING_MS: f32 = 33.3;
 const ROWS: usize = 14;
 /// Samples a monitor keeps of what the engine keeps no history of.
 const KEPT: usize = 60;
+/// The narrowest view, as a share of the frame: a 10 ms frame at a thousandth
+/// is ten microseconds across the lane.
+const NARROWEST: f32 = 0.001;
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum Mode {
@@ -70,8 +85,23 @@ pub struct ProfilerPanel {
     /// When `entities` and `memory` last took a sample, so drawing every
     /// frame does not squeeze their history into a second.
     sampled: Option<std::time::Instant>,
-    /// While paused, the summary and the monitors as pausing found them.
-    frozen: Option<(String, Vec<Card>)>,
+    /// While paused, what pausing found.
+    frozen: Option<Frozen>,
+    /// The part of the shown frame on screen, as shares of it; `None` is all
+    /// of it.
+    view: Option<(f32, f32)>,
+    /// Where the lanes' spans were laid out, to turn the pointer into a time.
+    lanes_at: Rc<Cell<Bounds<Pixels>>>,
+    /// A pan in progress: where the pointer went down and the view then.
+    panning: Option<(f32, (f32, f32))>,
+    search: Option<Entity<InputState>>,
+    query: String,
+}
+
+struct Frozen {
+    summary: String,
+    cards: Vec<Card>,
+    frames: Profiler,
 }
 
 /// A monitor: its title, its value now and its recent history.
@@ -80,6 +110,16 @@ type Card = (&'static str, String, Vec<f32>);
 impl ProfilerPanel {
     pub fn paused(&self) -> bool {
         self.frozen.is_some()
+    }
+
+    fn view(&self) -> (f32, f32) {
+        self.view.unwrap_or((0., 1.))
+    }
+
+    fn set_view(&mut self, (start, end): (f32, f32)) {
+        let width = (end - start).clamp(NARROWEST, 1.);
+        let start = start.clamp(0., 1. - width);
+        self.view = (width < 1.).then_some((start, start + width));
     }
 }
 
@@ -90,20 +130,15 @@ fn keep(ring: &mut VecDeque<f32>, value: f32) {
     ring.push_back(value);
 }
 
-pub fn render(workspace: &mut Workspace, cx: &mut Context<Workspace>) -> AnyElement {
+pub fn render(
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
     let world = &workspace.runtime.world;
     let entities = world.entities().count() as f32;
-    let stats = world.resource::<FrameStats>();
-    let memory = stats.memory_bytes() as f32 / 1_048_576.;
-    let summary = format!(
-        "{:.0} fps · cpu {:.2} ms · gpu {}",
-        stats.fps(),
-        stats.frame_ms(),
-        stats
-            .gpu_ms()
-            .map_or_else(|| "—".to_owned(), |ms| format!("{ms:.2} ms"))
-    );
-    drop(stats);
+    let memory = world.resource::<FrameStats>().memory_bytes() as f32 / 1_048_576.;
+    let summary = summary_now(workspace);
     let panel = &mut workspace.profiler;
     let due = panel
         .sampled
@@ -113,10 +148,21 @@ pub fn render(workspace: &mut Workspace, cx: &mut Context<Workspace>) -> AnyElem
         keep(&mut panel.entities, entities);
         keep(&mut panel.memory, memory);
     }
+    if panel.search.is_none() {
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Find a scope or pass"));
+        cx.subscribe(&search, |this, search, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.profiler.query = search.read(cx).value().trim().to_lowercase();
+                cx.notify();
+            }
+        })
+        .detach();
+        panel.search = Some(search);
+    }
     let summary = panel
         .frozen
         .as_ref()
-        .map_or(summary, |(summary, _)| summary.clone());
+        .map_or(summary, |frozen| frozen.summary.clone());
     let paused = panel.frozen.is_some();
     let mode = panel.mode;
     let timing_passes = orrin_core::profile::gpu_passes_enabled();
@@ -133,10 +179,13 @@ pub fn render(workspace: &mut Workspace, cx: &mut Context<Workspace>) -> AnyElem
             }))
     };
     let header = h_flex()
-        .h(px(34.))
+        .min_h(px(34.))
         .flex_none()
+        .flex_wrap()
         .px_2()
-        .gap_3()
+        .py_1()
+        .gap_x_3()
+        .gap_y_1()
         .items_center()
         .child(
             h_flex()
@@ -156,18 +205,30 @@ pub fn render(workspace: &mut Workspace, cx: &mut Context<Workspace>) -> AnyElem
                 .when(paused, |this| this.primary())
                 .when(!paused, |this| this.outline())
                 .tooltip(if paused {
-                    "Record frames again"
+                    "Show live frames again"
                 } else {
-                    "Stop recording and hold what is shown"
+                    "Hold these frames to inspect them"
                 })
                 .on_click(cx.listener(|this, _, _, cx| {
                     if this.profiler.frozen.take().is_none() {
-                        let summary = summary_now(this);
-                        let cards = cards(this);
-                        this.profiler.frozen = Some((summary, cards));
-                        orrin_core::profile::set_enabled(false);
+                        let frames = this.runtime.world.resource::<Profiler>().clone();
+                        // Hold the frame being shown, which following the
+                        // newest would otherwise move off.
+                        this.profiler.pinned = this.profiler.pinned.or_else(|| {
+                            frames
+                                .frames()
+                                .rev()
+                                .find(|frame| !frame.gpu.is_empty())
+                                .map(|frame| frame.index)
+                        });
+                        this.profiler.frozen = Some(Frozen {
+                            summary: summary_now(this),
+                            cards: cards(this),
+                            frames,
+                        });
                     } else {
-                        orrin_core::profile::set_enabled(true);
+                        this.profiler.pinned = None;
+                        this.profiler.view = None;
                     }
                     cx.notify();
                 })),
@@ -178,7 +239,7 @@ pub fn render(workspace: &mut Workspace, cx: &mut Context<Workspace>) -> AnyElem
                 .font_family(theme::MONO)
                 .text_size(px(11.))
                 .text_color(theme::muted())
-                .child(summary),
+                .child(SharedString::from(summary)),
         )
         .child(
             h_flex()
@@ -206,24 +267,33 @@ pub fn render(workspace: &mut Workspace, cx: &mut Context<Workspace>) -> AnyElem
 }
 
 fn timeline(workspace: &Workspace, cx: &mut Context<Workspace>) -> AnyElement {
-    let profiler = workspace.runtime.world.resource::<Profiler>();
+    let live;
+    let profiler: &Profiler = match &workspace.profiler.frozen {
+        Some(frozen) => &frozen.frames,
+        None => {
+            live = workspace.runtime.world.resource::<Profiler>();
+            &live
+        }
+    };
+    let panel = &workspace.profiler;
+    let query = panel.query.as_str();
     let frames: Vec<(u64, f32)> = profiler
         .frames()
         .map(|frame| (frame.index, frame.root_ms(Lane::Cpu)))
         .collect();
-    let shown = workspace
-        .profiler
+    let shown = panel
         .pinned
         .and_then(|index| profiler.frame(index))
         .or_else(|| profiler.frames().rev().find(|frame| !frame.gpu.is_empty()))
         .or_else(|| profiler.latest());
     let shown_index = shown.map(|frame| frame.index);
-    let lanes = shown.map(lanes);
-    let cpu = top(profiler.aggregate(Lane::Cpu));
-    let gpu = top(profiler.aggregate(Lane::Gpu));
-    drop(profiler);
+    let found = shown.map(|frame| (matched_ms(&frame.cpu, query), matched_ms(&frame.gpu, query)));
+    let lanes = shown.map(|frame| lanes(frame, panel, cx));
+    let cpu = top(profiler.aggregate(Lane::Cpu), query);
+    let gpu = top(profiler.aggregate(Lane::Gpu), query);
 
-    let pinned = workspace.profiler.pinned.is_some();
+    let pinned = panel.pinned.is_some();
+    let zoomed = panel.view.is_some();
     let strip = h_flex()
         .h(px(STRIP))
         .w_full()
@@ -257,11 +327,12 @@ fn timeline(workspace: &Workspace, cx: &mut Context<Workspace>) -> AnyElement {
                 .hover(|this| this.bg(theme::muted()))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.profiler.pinned = (this.profiler.pinned != Some(index)).then_some(index);
+                    this.profiler.view = None;
                     cx.notify();
                 }))
         }));
     let follow = h_flex()
-        .h(px(20.))
+        .h(px(24.))
         .gap_2()
         .items_center()
         .text_size(px(11.))
@@ -270,10 +341,50 @@ fn timeline(workspace: &Workspace, cx: &mut Context<Workspace>) -> AnyElement {
             Some(index) => format!("Frame {index}"),
             None => "No frames yet".to_owned(),
         }))
-        .child(if pinned {
+        .child(div().flex_1().min_w_0().truncate().child(if pinned {
             "picked — click it again to follow the newest"
         } else {
             "following the newest the GPU has reported"
+        }))
+        .when(zoomed, |this| {
+            this.child(
+                Button::new("profiler-fit")
+                    .label("Fit")
+                    .icon(gpui_kit::assets::IconName::Maximize)
+                    .ghost()
+                    .xsmall()
+                    .tooltip("Show the whole frame")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.profiler.view = None;
+                        cx.notify();
+                    })),
+            )
+        });
+
+    let search = h_flex()
+        .pt_2()
+        .flex_wrap()
+        .gap_x_3()
+        .gap_y_1()
+        .items_center()
+        .children(panel.search.as_ref().map(|search| {
+            div()
+                .w(px(220.))
+                .max_w_full()
+                .child(Input::new(search).small().cleanable(true))
+        }))
+        .when_some(found.filter(|_| !query.is_empty()), |this, (cpu, gpu)| {
+            this.child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(theme::MONO)
+                    .text_size(px(11.))
+                    .text_color(theme::muted())
+                    .child(SharedString::from(format!(
+                        "this frame: cpu {cpu:.3} ms · gpu {gpu:.3} ms"
+                    ))),
+            )
         });
 
     v_flex()
@@ -287,19 +398,48 @@ fn timeline(workspace: &Workspace, cx: &mut Context<Workspace>) -> AnyElement {
         .child(strip)
         .child(follow)
         .children(lanes)
+        .child(search)
         .child(
             h_flex()
-                .pt_2()
-                .gap_6()
+                .pt_1()
+                .flex_wrap()
+                .gap_x_6()
+                .gap_y_3()
                 .items_start()
-                .child(table("CPU", cpu))
-                .child(table("GPU", gpu)),
+                .child(table("CPU", cpu, query))
+                .child(table("GPU", gpu, query)),
         )
         .into_any_element()
 }
 
-/// A frame's two lanes on one scale.
-fn lanes(frame: &Frame) -> AnyElement {
+/// What the spans whose names hold `query` cost, a span inside another match
+/// counted as part of it rather than again.
+fn matched_ms(spans: &[Span], query: &str) -> f32 {
+    if query.is_empty() {
+        return 0.;
+    }
+    let hits: Vec<&Span> = spans
+        .iter()
+        .filter(|span| matches(span.name, query))
+        .collect();
+    hits.iter()
+        .filter(|span| {
+            !hits.iter().any(|outer| {
+                outer.depth < span.depth
+                    && outer.start_ns <= span.start_ns
+                    && outer.end_ns >= span.end_ns
+            })
+        })
+        // From 0: a float `sum` starts at -0, which prints as "-0.000".
+        .fold(0., |total, span| total + span.duration_ms())
+}
+
+fn matches(name: &str, query: &str) -> bool {
+    query.is_empty() || name.to_lowercase().contains(query)
+}
+
+/// A frame's two lanes on one scale, through the panel's view of it.
+fn lanes(frame: &Frame, panel: &ProfilerPanel, cx: &mut Context<Workspace>) -> AnyElement {
     let extent = |spans: &[Span]| {
         let start = spans.iter().map(|span| span.start_ns).min()?;
         let end = spans.iter().map(|span| span.end_ns).max()?;
@@ -308,33 +448,159 @@ fn lanes(frame: &Frame) -> AnyElement {
     let cpu = extent(&frame.cpu);
     let gpu = extent(&frame.gpu);
     let scale = cpu.map_or(0, |c| c.1).max(gpu.map_or(0, |g| g.1)).max(1) as f32;
-    v_flex()
+    let view = panel.view();
+    let at = panel.lanes_at.clone();
+    let weak = cx.entity().downgrade();
+    let panning = panel.panning.is_some();
+
+    // While a pan holds the lanes it follows the pointer anywhere in the
+    // window and ends on any release.
+    let follow = canvas(
+        move |area, _, _| at.set(area),
+        move |_, _, window, _| {
+            if !panning {
+                return;
+            }
+            let moved = weak.clone();
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                if phase != DispatchPhase::Capture {
+                    return;
+                }
+                let _ = moved.update(cx, |this, cx| {
+                    let panel = &mut this.profiler;
+                    let Some((from, (start, end))) = panel.panning else {
+                        return;
+                    };
+                    let width = f32::from(panel.lanes_at.get().size.width).max(1.);
+                    let shift = (from - f32::from(event.position.x)) / width * (end - start);
+                    panel.set_view((start + shift, end + shift));
+                    cx.notify();
+                });
+            });
+            let released = weak.clone();
+            window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                if phase == DispatchPhase::Capture {
+                    let _ = released.update(cx, |this, _| this.profiler.panning = None);
+                }
+            });
+        },
+    )
+    .absolute()
+    .inset_0();
+
+    let spans = v_flex()
+        .id("profiler-lanes")
+        .flex_1()
+        .min_w_0()
+        .relative()
         .gap_1()
-        .child(ruler(scale / 1.0e6))
+        .cursor_grab()
+        .child(follow)
         .child(lane(
             "CPU",
             &frame.cpu,
-            cpu.map_or(0, |c| c.0),
-            scale,
+            (cpu.map_or(0, |c| c.0), scale),
+            panel,
             theme::accent(),
+            cx,
         ))
         .child(lane(
             "GPU",
             &frame.gpu,
-            gpu.map_or(0, |g| g.0),
-            scale,
+            (gpu.map_or(0, |c| c.0), scale),
+            panel,
             theme::warning(),
+            cx,
         ))
+        .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
+            let delta = event.delta.pixel_delta(window.line_height());
+            let (dx, dy) = (f32::from(delta.x), f32::from(delta.y));
+            let panel = &mut this.profiler;
+            let bounds = panel.lanes_at.get();
+            let width = f32::from(bounds.size.width).max(1.);
+            let (start, end) = panel.view();
+            if dx.abs() > dy.abs() {
+                let shift = -dx / width * (end - start);
+                panel.set_view((start + shift, end + shift));
+            } else {
+                let share = ((f32::from(event.position.x - bounds.origin.x)) / width).clamp(0., 1.);
+                let anchor = start + share * (end - start);
+                let next = ((end - start) * (dy / 240.).exp()).clamp(NARROWEST, 1.);
+                panel.set_view((anchor - share * next, anchor - share * next + next));
+            }
+            cx.stop_propagation();
+            cx.notify();
+        }))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                let view = this.profiler.view();
+                this.profiler.panning = Some((f32::from(event.position.x), view));
+                // A paused panel is not redrawn by the frame, and the pan
+                // follows the pointer from the next draw.
+                cx.notify();
+            }),
+        );
+
+    v_flex()
+        .gap_1()
+        .child(ruler(
+            scale / 1.0e6,
+            view,
+            f32::from(panel.lanes_at.get().size.width),
+        ))
+        .child(
+            h_flex()
+                .w_full()
+                .gap_2()
+                .items_start()
+                .child(
+                    v_flex()
+                        .w(px(32.))
+                        .flex_none()
+                        .gap_1()
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme::faint())
+                        .child(div().h(px(lane_height(&frame.cpu))).child("CPU"))
+                        .child(div().h(px(lane_height(&frame.gpu))).child("GPU")),
+                )
+                .child(spans),
+        )
         .into_any_element()
 }
 
-/// Ticks every round number of milliseconds across `span_ms`, Insights' ruler.
-fn ruler(span_ms: f32) -> AnyElement {
-    let step = [0.05f32, 0.1, 0.25, 0.5, 1., 2., 5., 10., 20., 50.]
-        .into_iter()
-        .find(|step| span_ms / step <= 8.)
-        .unwrap_or(100.);
-    let ticks = (span_ms / step).floor() as usize;
+fn lane_height(spans: &[Span]) -> f32 {
+    let depth = spans
+        .iter()
+        .map(|span| span.depth)
+        .max()
+        .map_or(0, |d| d + 1);
+    f32::from(depth.max(1)) * LANE_ROW
+}
+
+/// Ticks every round number of milliseconds across the part of `span_ms` in
+/// `view`, Insights' ruler, no closer than a label's width apart across
+/// `width` points.
+fn ruler(span_ms: f32, (start, end): (f32, f32), width: f32) -> AnyElement {
+    let most = (width / 48.).clamp(2., 10.);
+    let shown = span_ms * (end - start);
+    let offset = span_ms * start;
+    let step = [
+        0.001f32, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.25, 0.5, 1., 2., 5., 10., 20., 50.,
+    ]
+    .into_iter()
+    .find(|step| shown / step <= most)
+    .unwrap_or(100.);
+    let first = (offset / step).ceil() as i64;
+    let last = ((offset + shown) / step).floor() as i64;
+    let digits = if step >= 1. {
+        0
+    } else if step >= 0.1 {
+        2
+    } else {
+        3
+    };
     h_flex()
         .w_full()
         .gap_2()
@@ -344,13 +610,14 @@ fn ruler(span_ms: f32) -> AnyElement {
                 .flex_1()
                 .h(px(14.))
                 .relative()
+                .overflow_hidden()
                 .border_b_1()
                 .border_color(theme::hairline())
-                .children((0..=ticks).map(|tick| {
+                .children((first..=last).map(|tick| {
                     let at = tick as f32 * step;
                     div()
                         .absolute()
-                        .left(relative(at / span_ms))
+                        .left(relative((at - offset) / shown.max(f32::EPSILON)))
                         .top_0()
                         .h_full()
                         .border_l_1()
@@ -359,75 +626,85 @@ fn ruler(span_ms: f32) -> AnyElement {
                         .text_size(px(9.5))
                         .font_family(theme::MONO)
                         .text_color(theme::faint())
-                        .child(SharedString::from(if step < 1. {
-                            format!("{at:.2}")
-                        } else {
+                        .whitespace_nowrap()
+                        .child(SharedString::from(if digits == 0 {
                             format!("{at:.0} ms")
+                        } else {
+                            format!("{at:.digits$}")
                         }))
                 })),
         )
         .into_any_element()
 }
 
-fn lane(title: &'static str, spans: &[Span], origin: u64, scale: f32, tint: Hsla) -> AnyElement {
-    let depth = spans
-        .iter()
-        .map(|span| span.depth)
-        .max()
-        .map_or(0, |d| d + 1);
-    let height = f32::from(depth.max(1)) * LANE_ROW;
-    let blocks = spans.iter().enumerate().map(|(ix, span)| {
-        let left = (span.start_ns.saturating_sub(origin)) as f32 / scale;
-        let width = (span.end_ns.saturating_sub(span.start_ns)) as f32 / scale;
+fn lane(
+    title: &'static str,
+    spans: &[Span],
+    (origin, scale): (u64, f32),
+    panel: &ProfilerPanel,
+    tint: Hsla,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
+    let (start, end) = panel.view();
+    let query = panel.query.as_str();
+    let shown = (end - start).max(f32::EPSILON);
+    let blocks = spans.iter().enumerate().filter_map(|(ix, span)| {
+        let from = (span.start_ns.saturating_sub(origin)) as f32 / scale;
+        let to = (span.end_ns.saturating_sub(origin)) as f32 / scale;
+        if to < start || from > end {
+            return None;
+        }
+        let left = (from - start) / shown;
+        let width = ((to - from) / shown).max(0.002);
+        let hit = matches(span.name, query);
         let label = format!("{} {:.2}", span.name, span.duration_ms());
         let tip = format!("{} — {:.3} ms", span.name, span.duration_ms());
-        div()
-            .id((title, ix))
-            .tooltip(move |window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
-            })
-            .absolute()
-            .left(relative(left))
-            .w(relative(width.max(0.002)))
-            .top(px(f32::from(span.depth) * LANE_ROW))
-            .h(px(LANE_ROW - 2.))
-            .px_1()
-            .rounded(px(2.))
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .bg(tint.opacity(0.18 + 0.12 * f32::from(span.depth.min(3))))
-            .border_l_1()
-            .border_color(tint)
-            .text_size(px(10.5))
-            .text_color(theme::text())
-            .child(SharedString::from(label))
-    });
-    h_flex()
-        .w_full()
-        .gap_2()
-        .items_start()
-        .child(
+        Some(
             div()
-                .w(px(32.))
-                .flex_none()
-                .text_size(px(11.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme::faint())
-                .child(title),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .h(px(height))
-                .relative()
-                .when(spans.is_empty(), |this| {
-                    this.text_size(px(11.))
-                        .text_color(theme::faint())
-                        .child("Nothing recorded for this frame")
+                .id((title, ix))
+                .tooltip(move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
                 })
-                .children(blocks),
+                .absolute()
+                .left(relative(left))
+                .w(relative(width))
+                .top(px(f32::from(span.depth) * LANE_ROW))
+                .h(px(LANE_ROW - 2.))
+                .px_1()
+                .rounded(px(2.))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .bg(tint.opacity(0.18 + 0.12 * f32::from(span.depth.min(3))))
+                .border_l_1()
+                .border_color(tint)
+                .text_size(px(10.5))
+                .text_color(theme::text())
+                .when(!hit, |this| this.opacity(0.25))
+                .when(hit && !query.is_empty(), |this| {
+                    this.border_1().border_color(theme::text())
+                })
+                .child(SharedString::from(label))
+                .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                    if event.click_count() >= 2 {
+                        // A little either side, so the span's edges show.
+                        let margin = (to - from) * 0.05;
+                        this.profiler.set_view((from - margin, to + margin));
+                        cx.notify();
+                    }
+                })),
         )
+    });
+    div()
+        .w_full()
+        .h(px(lane_height(spans)))
+        .relative()
+        .overflow_hidden()
+        .when(spans.is_empty(), |this| {
+            this.text_size(px(11.))
+                .text_color(theme::faint())
+                .child("Nothing recorded for this frame")
+        })
+        .children(blocks)
         .into_any_element()
 }
 
@@ -445,7 +722,7 @@ fn summary_now(workspace: &Workspace) -> String {
 
 fn monitors(workspace: &Workspace) -> AnyElement {
     let cards = match &workspace.profiler.frozen {
-        Some((_, frozen)) => frozen.clone(),
+        Some(frozen) => frozen.cards.clone(),
         None => cards(workspace),
     };
     div()
@@ -548,27 +825,33 @@ fn card(title: &'static str, value: String, history: Vec<f32>) -> AnyElement {
         .into_any_element()
 }
 
-fn top(mut rows: Vec<Row>) -> Vec<Row> {
+/// The costliest rows, or with a search every row that matches it.
+fn top(mut rows: Vec<Row>, query: &str) -> Vec<Row> {
+    rows.retain(|row| matches(row.name, query));
     rows.sort_by(|a, b| b.avg_ms.total_cmp(&a.avg_ms));
-    rows.truncate(ROWS);
+    rows.truncate(if query.is_empty() { ROWS } else { 64 });
     rows
 }
 
-fn table(title: &'static str, rows: Vec<Row>) -> AnyElement {
+fn table(title: &'static str, rows: Vec<Row>, query: &str) -> AnyElement {
     let empty = rows.is_empty();
     v_flex()
         .flex_1()
-        .min_w_0()
+        .min_w(px(160.))
         .child(
             h_flex()
                 .h(theme::ROW)
                 .text_color(theme::faint())
                 .child(div().flex_1().font_weight(FontWeight::MEDIUM).child(title))
-                .child(div().w(px(64.)).text_right().child("avg"))
-                .child(div().w(px(64.)).text_right().child("max")),
+                .child(div().w(px(52.)).text_right().child("avg"))
+                .child(div().w(px(52.)).text_right().child("max")),
         )
         .when(empty, |this| {
-            this.child(div().text_color(theme::faint()).child("No spans yet"))
+            this.child(div().text_color(theme::faint()).child(if query.is_empty() {
+                "No spans yet"
+            } else {
+                "Nothing matches"
+            }))
         })
         .children(rows.into_iter().map(|row| {
             h_flex()
@@ -590,7 +873,7 @@ fn table(title: &'static str, rows: Vec<Row>) -> AnyElement {
 
 fn ms(value: f32) -> impl IntoElement {
     div()
-        .w(px(64.))
+        .w(px(52.))
         .text_right()
         .font_family(theme::MONO)
         .text_size(px(11.))

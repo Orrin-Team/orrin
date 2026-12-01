@@ -1126,7 +1126,7 @@ impl Workspace {
             Kind::Scripts => crate::panels::scripts::render(self, cx),
             Kind::Console => console::render(self, window, cx),
             Kind::Assets => assets::render(self, window, cx),
-            Kind::Profiler => profiler::render(self, cx),
+            Kind::Profiler => profiler::render(self, window, cx),
             Kind::Shader if self.shader.is_some() => shader::render(self, cx),
             Kind::Shader => v_flex()
                 .size_full()
