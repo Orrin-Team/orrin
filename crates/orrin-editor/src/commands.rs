@@ -40,6 +40,7 @@ actions!(
         ClosePalette,
         OpenSettings,
         CloseSettings,
+        SaveShader,
     ]
 );
 
@@ -56,6 +57,7 @@ pub fn install(cx: &mut App) {
         KeyBinding::new("escape", ClosePalette, Some("Palette")),
         KeyBinding::new("cmd-,", OpenSettings, Some(CONTEXT)),
         KeyBinding::new("escape", CloseSettings, Some("Settings")),
+        KeyBinding::new("cmd-s", SaveShader, Some("ShaderEditor")),
         KeyBinding::new("cmd-z", Undo, Some(CONTEXT)),
         KeyBinding::new("cmd-shift-z", Redo, Some(CONTEXT)),
         KeyBinding::new("backspace", Delete, Some(SCENE)),

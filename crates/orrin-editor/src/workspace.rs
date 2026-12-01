@@ -40,6 +40,7 @@ use crate::panels::inspector::{self, Inspector};
 use crate::panels::palette::{self, Palette};
 use crate::panels::profiler;
 use crate::panels::settings::{self, SettingsDialog};
+use crate::panels::shader::{self, ShaderDoc};
 use crate::panels::{tools, unsaved};
 use crate::{commands, keys, theme};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -94,6 +95,7 @@ pub struct Workspace {
     side: Side,
     pub(crate) palette: Option<Palette>,
     pub(crate) settings_dialog: Option<SettingsDialog>,
+    pub(crate) shader: Option<ShaderDoc>,
 }
 
 /// Which tool the region right of the viewport shows.
@@ -109,6 +111,7 @@ enum Bottom {
     Console,
     Assets,
     Profiler,
+    Shader,
 }
 
 #[derive(Default)]
@@ -226,6 +229,7 @@ impl Workspace {
             side: Side::Inspector,
             palette: None,
             settings_dialog: None,
+            shader: None,
         }
     }
 
@@ -432,6 +436,9 @@ impl Workspace {
             .child(tab("tab-console", "Console", Bottom::Console))
             .child(tab("tab-assets", "Assets", Bottom::Assets))
             .child(tab("tab-profiler", "Profiler", Bottom::Profiler))
+            .when(self.shader.is_some(), |this| {
+                this.child(tab("tab-shader", "Shader", Bottom::Shader))
+            })
             .into_any_element()
     }
 
@@ -505,6 +512,20 @@ impl Workspace {
     /// Give the keys back to the window, so the commands reach the workspace.
     pub(crate) fn focus_root(&self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
+    }
+
+    /// Open a shader for editing and show it.
+    pub(crate) fn open_shader(
+        &mut self,
+        id: orrin_registry::AssetId,
+        name: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        shader::open(self, id, name, window, cx);
+        if self.shader.is_some() {
+            self.bottom = Bottom::Shader;
+        }
     }
 
     /// The tools floating on the scene have the pointer, so the scene does not.
@@ -873,6 +894,7 @@ impl Render for Workspace {
             Bottom::Console => console::render(self, tabs, cx),
             Bottom::Assets => assets::render(self, tabs, cx),
             Bottom::Profiler => profiler::render(self, tabs, cx),
+            Bottom::Shader => shader::render(self, tabs, cx),
         };
         let console = div().size_full().bg(theme::surface()).child(bottom);
         // The viewport's slot paints nothing: the engine's frame shows through.

@@ -8,5 +8,6 @@ pub mod inspector;
 pub mod palette;
 pub mod profiler;
 pub mod settings;
+pub mod shader;
 pub mod tools;
 pub mod unsaved;

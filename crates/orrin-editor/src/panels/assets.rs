@@ -27,6 +27,7 @@ pub struct Assets {
 }
 
 struct Tile {
+    id: Option<orrin_registry::AssetId>,
     path: String,
     name: SharedString,
     icon: IconName,
@@ -93,6 +94,7 @@ pub fn render(
         .iter()
         .filter(|folder| parent(&folder.path) == here && !folder.path.is_empty())
         .map(|folder| Tile {
+            id: None,
             path: folder.path.clone(),
             name: name(&folder.path).to_owned().into(),
             icon: IconName::Folder,
@@ -108,6 +110,7 @@ pub fn render(
         .map(|entry| {
             let (icon, tint) = kind_icon(entry.kind);
             Tile {
+                id: Some(entry.id),
                 path: entry.path.clone(),
                 name: name(&entry.path).to_owned().into(),
                 icon,
@@ -196,6 +199,7 @@ fn tile_element(
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
     let Tile {
+        id,
         path,
         name,
         icon,
@@ -203,6 +207,7 @@ fn tile_element(
         folder,
         kind,
     } = tile;
+    let name_for_open = name.clone();
     v_flex()
         .id(("asset", ix))
         .w(px(84.))
@@ -230,9 +235,13 @@ fn tile_element(
                 })
                 .child(name),
         )
-        .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
             if event.click_count() >= 2 {
-                if folder {
+                if kind == Some(AssetKind::Shader)
+                    && let Some(id) = id
+                {
+                    this.open_shader(id, name_for_open.clone(), window, cx);
+                } else if folder {
                     this.assets.folder = path.clone();
                     this.assets.selected = None;
                 } else if kind == Some(AssetKind::Scene) {
