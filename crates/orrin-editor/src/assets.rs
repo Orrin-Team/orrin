@@ -33,6 +33,8 @@ icon_assets!(
         Scale3d,
         Globe,
         Magnet,
+        Lock,
+        LockOpen,
     ]
 );
 

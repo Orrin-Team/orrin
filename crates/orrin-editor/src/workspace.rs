@@ -89,6 +89,9 @@ pub struct Workspace {
     pub(crate) console: Console,
     pub(crate) assets: Assets,
     pub(crate) layouts: Layouts,
+    /// A control raised a request whose effect shows only once the session
+    /// has applied it, so the frame that applies it redraws.
+    pub(crate) redraw_after_update: bool,
     /// Where the engine's view was last put, so it moves only on a change.
     placed: Option<Bounds<Pixels>>,
     pub(crate) palette: Option<Palette>,
@@ -230,6 +233,7 @@ impl Workspace {
             console: Console::default(),
             assets: Assets::default(),
             layouts,
+            redraw_after_update: false,
             placed: None,
             palette: None,
             settings_dialog: None,
@@ -410,7 +414,15 @@ impl Workspace {
             .resource::<orrin_core::scene::LogBuffer>()
             .next_number()
             != self.console.seen;
-        if readout_due || play_changed || commanded || logged || feedback_changed || edited {
+        let requested = std::mem::take(&mut self.redraw_after_update);
+        if readout_due
+            || play_changed
+            || commanded
+            || logged
+            || feedback_changed
+            || edited
+            || requested
+        {
             cx.notify();
         }
     }

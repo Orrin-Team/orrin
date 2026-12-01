@@ -7,6 +7,15 @@
 //! only the rows on screen, so a stress scene of thousands costs the snapshot
 //! and nothing per row off screen.
 //!
+//! The scene file heads the tree, with a dot while it has unsaved changes, as
+//! Unity's Hierarchy names the open scene. Each row has a gutter on its left,
+//! as Unity's has: an eye that hides the entity from the editor's own view of
+//! the scene and a lock that keeps the viewport's clicks off it. Both show on
+//! hover, and stay shown where they are on — faintly where the state comes
+//! from an ancestor. Hiding is the editor's view and is never saved or undone
+//! (`scene::editor_hidden`); a lock is the `Locked` component, saved with the
+//! scene and undone like any edit.
+//!
 //! A match keeps its ancestors visible: dropping them would collapse the tree
 //! out from under the match. A closed row hides its subtree unless a filter is
 //! active, which opens everything it matched.
@@ -21,7 +30,10 @@
 
 use std::collections::HashSet;
 
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Icon, Sizable, h_flex, v_flex};
 use gpui_kit::{
@@ -29,6 +41,7 @@ use gpui_kit::{
     ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px, uniform_list,
 };
 use orrin_core::editor::kind::Kind;
+use orrin_core::editor::pick;
 use orrin_core::editor::state::SpawnKind;
 use orrin_core::scene::{Hierarchy as Tree, Name};
 use orrin_ecs::World;
@@ -38,6 +51,8 @@ use crate::theme;
 use crate::workspace::Workspace;
 
 const INDENT: f32 = 14.;
+/// The eye and the lock, each a square this wide.
+const TOGGLE: f32 = 18.;
 
 pub struct Hierarchy {
     pub filter: Entity<InputState>,
@@ -51,6 +66,24 @@ pub struct Hierarchy {
     order: Vec<orrin_ecs::Entity>,
 }
 
+/// Whether a row's eye or lock is on, and whose doing that is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Held {
+    Off,
+    Own,
+    Inherited,
+}
+
+impl Held {
+    fn of(own: bool, any: bool) -> Self {
+        match (own, any) {
+            (true, _) => Held::Own,
+            (false, true) => Held::Inherited,
+            _ => Held::Off,
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Row {
     entity: orrin_ecs::Entity,
@@ -59,6 +92,8 @@ struct Row {
     depth: usize,
     has_children: bool,
     open: bool,
+    hidden: Held,
+    locked: Held,
 }
 
 impl Hierarchy {
@@ -113,7 +148,15 @@ impl Hierarchy {
             }
             let children = tree.children_of(entity);
             let open = !query.is_empty() || !self.closed.contains(&entity);
+            let own_hidden = world
+                .get_resource::<orrin_core::scene::EditorHidden>()
+                .is_some_and(|hidden| hidden.contains(entity));
             self.rows.push(Row {
+                hidden: Held::of(own_hidden, pick::is_hidden(world, entity)),
+                locked: Held::of(
+                    world.has::<orrin_core::scene::Locked>(entity),
+                    pick::is_locked(world, entity),
+                ),
                 entity,
                 label: label(entity).into(),
                 kind: Kind::of(world, entity),
@@ -261,12 +304,29 @@ pub fn render(workspace: &mut Workspace, cx: &mut Context<Workspace>) -> impl In
         .flex_1()
         .min_h_0()
         .child(
-            div().px_2().pb_2().child(
-                Input::new(&workspace.hierarchy.filter)
-                    .small()
-                    .cleanable(true),
-            ),
+            h_flex()
+                .px_2()
+                .pt_1()
+                .pb_1()
+                .gap_1()
+                .child(
+                    div().flex_1().child(
+                        Input::new(&workspace.hierarchy.filter)
+                            .small()
+                            .cleanable(true),
+                    ),
+                )
+                .child({
+                    let weak = weak.clone();
+                    Button::new("create")
+                        .icon(IconName::Plus)
+                        .ghost()
+                        .small()
+                        .tooltip("Create")
+                        .dropdown_menu(move |menu, _, _| create_menu(menu, weak.clone()))
+                }),
         )
+        .child(scene_row(workspace))
         .child(
             uniform_list(
                 "hierarchy",
@@ -296,6 +356,89 @@ pub fn render(workspace: &mut Workspace, cx: &mut Context<Workspace>) -> impl In
             cx.notify();
         }));
     tree.context_menu(move |menu, _, _| create_menu(menu, weak.clone()))
+}
+
+/// The open scene, heading the tree.
+fn scene_row(workspace: &Workspace) -> impl IntoElement {
+    let state = &workspace.session.state;
+    let name: SharedString = std::path::Path::new(&state.scene_path)
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .filter(|stem| !stem.is_empty())
+        .unwrap_or_else(|| "Untitled scene".to_owned())
+        .into();
+    h_flex()
+        .h(theme::ROW)
+        .pl(px(6. + 2. * TOGGLE))
+        .pr_2()
+        .gap_1p5()
+        .items_center()
+        .text_color(theme::text())
+        .font_weight(gpui_kit::FontWeight::MEDIUM)
+        .child(
+            Icon::new(IconName::Clapperboard)
+                .small()
+                .text_color(theme::muted()),
+        )
+        .child(div().truncate().child(name))
+        .when(state.scene_dirty(), |this| {
+            this.child(
+                div()
+                    .id("unsaved")
+                    .size(px(6.))
+                    .flex_none()
+                    .rounded_full()
+                    .bg(theme::warning())
+                    .tooltip(|window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new("Unsaved changes")
+                            .build(window, cx)
+                    }),
+            )
+        })
+}
+
+/// One square of a row's gutter: shown while the row is hovered, and kept
+/// where it is on.
+fn toggle(
+    id: (&'static str, usize),
+    held: Held,
+    on: IconName,
+    off: IconName,
+    tip: &'static str,
+    flip: impl Fn(&mut Workspace) + 'static,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
+    let icon = Icon::new(if held == Held::Off { off } else { on })
+        .xsmall()
+        .text_color(match held {
+            Held::Own => theme::text(),
+            Held::Inherited => theme::faint(),
+            Held::Off => theme::muted(),
+        });
+    div()
+        .id(id)
+        .w(px(TOGGLE))
+        .h_full()
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(3.))
+        .when(held == Held::Off, |this| {
+            this.invisible().group_hover("row", |this| this.visible())
+        })
+        .hover(|this| this.bg(theme::pressed()))
+        .child(icon)
+        .tooltip(move |window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
+        })
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            cx.stop_propagation();
+            flip(this);
+            this.redraw_after_update = true;
+            cx.notify();
+        }))
+        .into_any_element()
 }
 
 fn row_element(
@@ -335,14 +478,45 @@ fn row_element(
             }))
         });
 
+    let eye = toggle(
+        ("eye", ix),
+        row.hidden,
+        IconName::EyeOff,
+        IconName::Eye,
+        "Hide in the scene view",
+        move |this| this.session.state.request_toggle_hidden(entity),
+        cx,
+    );
+    let own_lock = row.locked == Held::Own;
+    let lock = toggle(
+        ("lock", ix),
+        row.locked,
+        IconName::Lock,
+        IconName::LockOpen,
+        "Lock against picking in the scene view",
+        move |this| {
+            let state = &mut this.session.state;
+            if own_lock {
+                state.request_remove_component(entity, orrin_core::scene::registry::LOCKED);
+            } else {
+                state.request_add_component(entity, orrin_core::scene::registry::LOCKED);
+            }
+        },
+        cx,
+    );
+
     h_flex()
         .id(("row", ix))
+        .group("row")
         .w_full()
         .h(theme::ROW)
-        .pl(px(6. + row.depth as f32 * INDENT))
+        .pl(px(2.))
         .pr_2()
         .gap_1()
         .items_center()
+        .child(eye)
+        .child(lock)
+        .child(div().w(px(row.depth as f32 * INDENT)).flex_none())
         .text_color(if selected {
             theme::text()
         } else {
@@ -378,6 +552,7 @@ fn row_element(
         }))
         .child(disclosure)
         .child(Icon::new(icon).small().text_color(tint))
+        .when(row.hidden != Held::Off, |this| this.opacity(0.55))
         .child(match renaming {
             Some(field) => div()
                 .flex_1()
