@@ -493,11 +493,8 @@ fn default(
             dock(area, DockPlacement::Left, left, px(260.), window, cx);
             let right = tabs(&[Kind::Inspector, Kind::Render], workspace, cx);
             dock(area, DockPlacement::Right, right, px(300.), window, cx);
-            let bottom = tabs(
-                &[Kind::Console, Kind::Assets, Kind::Profiler],
-                workspace,
-                cx,
-            );
+            // Assets are the content drawer here, out of the way until asked.
+            let bottom = tabs(&[Kind::Console, Kind::Profiler], workspace, cx);
             dock(area, DockPlacement::Bottom, bottom, px(240.), window, cx);
         }
         Layout::Shading => {

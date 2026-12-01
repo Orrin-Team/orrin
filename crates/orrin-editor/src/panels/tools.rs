@@ -115,6 +115,37 @@ pub fn render(workspace: &Workspace, cx: &mut Context<Workspace>) -> AnyElement 
         .into_any_element()
 }
 
+/// Unreal's Content Drawer button, at the scene's foot.
+pub fn content_button(workspace: &Workspace, cx: &mut Context<Workspace>) -> AnyElement {
+    let open = workspace.assets.drawer;
+    div()
+        .id("content-button")
+        .absolute()
+        .bottom(px(8.))
+        .left(px(8.))
+        .occlude()
+        .on_hover(cx.listener(|this, hovered: &bool, _, _| this.set_over_tools(*hovered)))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(
+            Button::new("content")
+                .icon(IconName::Folder)
+                .label("Content")
+                .xsmall()
+                .ghost()
+                .selected(open)
+                .tooltip("Content drawer (Ctrl+Space)")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.assets.toggle_drawer(window, cx);
+                })),
+        )
+        .rounded(px(7.))
+        .p(px(3.))
+        .bg(theme::chrome())
+        .border_1()
+        .border_color(theme::hairline())
+        .into_any_element()
+}
+
 /// Shading and gizmo menus, at the scene's top right.
 pub fn view_menus(workspace: &Workspace, cx: &mut Context<Workspace>) -> AnyElement {
     let state = &workspace.session.state;

@@ -49,6 +49,8 @@ actions!(
         ShowProfiler,
         ShowAssets,
         ShowShader,
+        ToggleContentDrawer,
+        CloseContentDrawer,
     ]
 );
 
@@ -66,6 +68,8 @@ pub fn install(cx: &mut App) {
         KeyBinding::new("cmd-,", OpenSettings, Some(CONTEXT)),
         KeyBinding::new("escape", CloseSettings, Some("Settings")),
         KeyBinding::new("cmd-s", SaveShader, Some("ShaderEditor")),
+        KeyBinding::new("ctrl-space", ToggleContentDrawer, Some(CONTEXT)),
+        KeyBinding::new("escape", CloseContentDrawer, Some("ContentDrawer")),
         KeyBinding::new("cmd-z", Undo, Some(CONTEXT)),
         KeyBinding::new("cmd-shift-z", Redo, Some(CONTEXT)),
         KeyBinding::new("backspace", Delete, Some(SCENE)),
@@ -118,6 +122,7 @@ pub fn install(cx: &mut App) {
         Menu::new("View").items([
             MenuItem::action("Command palette", OpenPalette),
             MenuItem::action("Frame selection", Frame),
+            MenuItem::action("Content drawer", ToggleContentDrawer),
             MenuItem::separator(),
             MenuItem::action("Scene", ShowScene),
             MenuItem::action("Inspector", ShowInspector),
