@@ -8,6 +8,10 @@
 //! logged, as Unity's Error Pause does; it is the workspace's frame that
 //! notices, because a log line can arrive while this panel is not drawn.
 //!
+//! Clear carries Unity's dropdown: Clear on Play, on by default as Unity has
+//! it, and Clear on Recompile, which here is a script reload landing. Both are
+//! the workspace frame's to act on, for the same reason as Pause on error.
+//!
 //! The list follows new lines while it is scrolled to the foot and stays put
 //! once it is scrolled up to read something. The workspace redraws it when a
 //! line arrives, which it learns by comparing the buffer's next line number
@@ -18,6 +22,7 @@ use std::path::PathBuf;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::resizable::{resizable_panel, v_resizable};
 use gpui_kit::component::{Selectable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -42,6 +47,8 @@ pub struct Console {
     scroll: UniformListScrollHandle,
     collapse: bool,
     pub pause_on_error: bool,
+    pub clear_on_play: bool,
+    pub clear_on_reload: bool,
     /// The selected line, by its number in the buffer, which survives lines
     /// arriving and leaving.
     selected: Option<u64>,
@@ -57,6 +64,8 @@ impl Default for Console {
             scroll: UniformListScrollHandle::new(),
             collapse: true,
             pause_on_error: false,
+            clear_on_play: true,
+            clear_on_reload: false,
             selected: None,
             search: None,
         }
@@ -77,6 +86,15 @@ fn frame_source(line: &str) -> Option<(PathBuf, u32)> {
     let (_, place) = line.rsplit_once(" in ")?;
     let (file, number) = place.rsplit_once(":line ")?;
     Some((PathBuf::from(file.trim()), number.trim().parse().ok()?))
+}
+
+impl Console {
+    /// Empty the log for a fresh start, as Clear on Play and Clear on
+    /// Recompile do.
+    pub fn clear(&mut self, log: &mut LogBuffer) {
+        log.clear();
+        self.selected = None;
+    }
 }
 
 pub fn render(
@@ -200,6 +218,33 @@ pub fn render(
                     cx.notify();
                 })),
         )
+        .child({
+            let weak = cx.entity().downgrade();
+            let (on_play, on_reload) = (console.clear_on_play, console.clear_on_reload);
+            Button::new("clear-when")
+                .icon(gpui_kit::assets::IconName::ChevronDown)
+                .ghost()
+                .xsmall()
+                .dropdown_menu(move |menu, _, _| {
+                    let flip = |label: &'static str, on: bool, f: fn(&mut Console)| {
+                        let weak = weak.clone();
+                        PopupMenuItem::new(label)
+                            .checked(on)
+                            .on_click(move |_, _, cx| {
+                                let _ = weak.update(cx, |this, cx| {
+                                    f(&mut this.console);
+                                    cx.notify();
+                                });
+                            })
+                    };
+                    menu.item(flip("Clear on play", on_play, |c| {
+                        c.clear_on_play = !c.clear_on_play
+                    }))
+                    .item(flip("Clear on script reload", on_reload, |c| {
+                        c.clear_on_reload = !c.clear_on_reload
+                    }))
+                })
+        })
         .child(switch(
             "collapse",
             "Collapse",

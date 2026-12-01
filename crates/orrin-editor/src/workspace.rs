@@ -312,6 +312,10 @@ impl Workspace {
 
         let reload_requested = session.take_script_reload_request();
         if let Some(reload) = runtime.simulate(&frame, extent, false, reload_requested) {
+            if reload.swapped && self.console.clear_on_reload {
+                self.console
+                    .clear(&mut runtime.world.resource_mut::<orrin_core::scene::LogBuffer>());
+            }
             session.script_reloaded(reload.swapped, reload.message);
         }
         let commanded = session.serve_remote(&mut runtime.world, &runtime.registry);
@@ -422,7 +426,15 @@ impl Workspace {
 
         // The title bar shows the transport, so a change to it from anywhere
         // — a button, a remote, a script — redraws it.
-        let play_changed = runtime.world.resource::<Play>().state() != play_before;
+        let play_now = runtime.world.resource::<Play>().state();
+        let play_changed = play_now != play_before;
+        if play_before == PlayState::Editing
+            && play_now != PlayState::Editing
+            && self.console.clear_on_play
+        {
+            self.console
+                .clear(&mut runtime.world.resource_mut::<orrin_core::scene::LogBuffer>());
+        }
         let selection_moved = session.state.selection.entities() != selection_before.as_slice();
         if selection_moved {
             self.inspecting_asset = None;
