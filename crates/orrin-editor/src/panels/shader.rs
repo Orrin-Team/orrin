@@ -11,14 +11,18 @@
 //! once after a drag or a change of material, which is what a 320² image
 //! costs to show in GPUI.
 //!
+//! The last save's errors are Godot's: each is underlined at its line in the
+//! code, and a click on one in the list puts the cursor there.
+//!
 //! The text is the tab's until it is saved; a save writes the file through
 //! `AssetDatabase::write_shader`, which queues the import, and the errors
 //! describe the last save rather than the screen, which the list says once the
 //! text has moved on. Cmd+S saves the shader rather than the scene while the
 //! code has the keys.
 
+use gpui_kit::base::input::{Diagnostic, DiagnosticSeverity};
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::input::{Editor, EditorState};
+use gpui_kit::component::input::{Editor, EditorState, Position};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -57,6 +61,9 @@ pub struct ShaderDoc {
     /// When the picture was last read, and a read wanted sooner.
     pub(crate) read_at: Option<std::time::Instant>,
     pub(crate) read_now: bool,
+    /// The errors the code is marked with, so it is marked again only when
+    /// they change.
+    marked: Vec<(Option<u32>, String)>,
 }
 
 impl ShaderDoc {
@@ -146,6 +153,7 @@ pub fn open(
         picture: None,
         read_at: None,
         read_now: true,
+        marked: Vec::new(),
     });
     cx.notify();
 }
@@ -164,6 +172,35 @@ pub fn save(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
         Err(error) => tracing::error!("{error}"),
     }
     cx.notify();
+}
+
+/// Underline each error at its line, as Godot marks a shader's errors.
+fn mark(
+    editor: &Entity<EditorState>,
+    errors: &[(Option<u32>, String)],
+    cx: &mut Context<Workspace>,
+) {
+    editor.update(cx, |editor, cx| {
+        let text = editor.value().to_string();
+        let Some(set) = editor.diagnostics_mut() else {
+            return;
+        };
+        set.clear();
+        for (line, message) in errors {
+            let Some(line) = line.map(|line| line.saturating_sub(1)) else {
+                continue;
+            };
+            let length = text.lines().nth(line as usize).map_or(0, |row| row.len()) as u32;
+            set.push(
+                Diagnostic::new(
+                    Position::new(line, 0)..Position::new(line, length.max(1)),
+                    message.clone(),
+                )
+                .with_severity(DiagnosticSeverity::Error),
+            );
+        }
+        cx.notify();
+    });
 }
 
 /// The project's materials that draw through shader `id`.
@@ -417,6 +454,16 @@ pub fn render(workspace: &mut Workspace, cx: &mut Context<Workspace>) -> AnyElem
                 .collect()
         })
         .unwrap_or_default();
+    let editor = doc.editor.clone();
+    if let Some(doc) = &mut workspace.shader
+        && doc.marked != errors
+    {
+        doc.marked = errors.clone();
+        mark(&editor, &errors, cx);
+    }
+    let Some(doc) = &workspace.shader else {
+        return div().into_any_element();
+    };
     let status: (gpui_kit::Hsla, String) = if dirty {
         (theme::muted(), "Unsaved".to_owned())
     } else if errors.is_empty() {
@@ -461,9 +508,26 @@ pub fn render(workspace: &mut Workspace, cx: &mut Context<Workspace>) -> AnyElem
                     .child("From the last save; the text has changed since"),
             )
         })
-        .children(errors.into_iter().map(|(line, message)| {
+        .children(errors.into_iter().enumerate().map(|(ix, (line, message))| {
+            let editor = editor.clone();
             h_flex()
+                .id(("shader-error", ix))
                 .gap_2()
+                .rounded(px(3.))
+                .when(line.is_some(), |this| {
+                    this.cursor_pointer()
+                        .hover(|this| this.bg(theme::raised()))
+                        .on_click(move |_, window, cx| {
+                            let Some(line) = line else { return };
+                            editor.update(cx, |editor, cx| {
+                                editor.set_cursor_position(
+                                    Position::new(line.saturating_sub(1), 0),
+                                    window,
+                                    cx,
+                                );
+                            });
+                        })
+                })
                 .child(
                     div()
                         .w(px(52.))
