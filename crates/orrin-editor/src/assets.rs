@@ -21,6 +21,7 @@ icon_assets!(
         Type,
         MousePointerClick,
         ScrollText,
+        Trash,
     ]
 );
 

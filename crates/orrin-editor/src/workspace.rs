@@ -29,6 +29,7 @@ use orrin_core::scene::{Camera, Diagnostics, InputState, Play, PlayState, Presen
 use orrin_core::stats::FrameStats;
 
 use crate::host::EngineView;
+use crate::panels::console::{self, Console};
 use crate::panels::hierarchy::{self, Hierarchy};
 use crate::panels::inspector::{self, Inspector};
 use crate::{commands, keys, theme};
@@ -36,6 +37,7 @@ use orrin_core::editor::state::SceneRequest;
 
 const LEFT_PANEL: Pixels = px(260.);
 const RIGHT_PANEL: Pixels = px(300.);
+const BOTTOM_PANEL: Pixels = px(200.);
 /// The macOS traffic lights sit in the title bar's first stretch.
 const TRAFFIC_LIGHTS: Pixels = px(78.);
 
@@ -62,6 +64,7 @@ pub struct Workspace {
     stats: Readout,
     pub(crate) hierarchy: Hierarchy,
     pub(crate) inspector: Inspector,
+    pub(crate) console: Console,
 }
 
 /// What the title bar says about the frame, refreshed twice a second rather
@@ -134,6 +137,7 @@ impl Workspace {
             stats: Readout::default(),
             hierarchy: Hierarchy::new(window, cx),
             inspector: Inspector::default(),
+            console: Console::default(),
         }
     }
 
@@ -214,7 +218,13 @@ impl Workspace {
             self.stats.shown = Some(Instant::now());
             self.stats.text = readout(&self.runtime.world.resource::<FrameStats>()).into();
         }
-        if readout_due || play_changed || commanded {
+        let logged = self
+            .runtime
+            .world
+            .resource::<orrin_core::scene::LogBuffer>()
+            .next_number()
+            != self.console.seen;
+        if readout_due || play_changed || commanded || logged {
             cx.notify();
         }
         schedule(window, cx);
@@ -406,7 +416,7 @@ impl Workspace {
             .id("viewport")
             .track_focus(&self.viewport_focus)
             .flex_1()
-            .h_full()
+            .w_full()
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::mouse_down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::mouse_down))
@@ -431,6 +441,19 @@ impl Render for Workspace {
         let scene = panel("Scene", LEFT_PANEL)
             .border_r_1()
             .child(hierarchy::render(self, cx));
+        let console = div()
+            .h(BOTTOM_PANEL)
+            .flex_none()
+            .bg(theme::surface())
+            .border_t_1()
+            .border_color(theme::hairline())
+            .child(console::render(self, cx));
+        let centre = v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .child(self.viewport(cx))
+            .child(console);
         let inspector = panel("Inspector", RIGHT_PANEL)
             .border_l_1()
             .child(inspector::render(self, cx));
@@ -512,7 +535,7 @@ impl Render for Workspace {
                     .flex_1()
                     .min_h_0()
                     .child(scene)
-                    .child(self.viewport(cx))
+                    .child(centre)
                     .child(inspector),
             )
     }
