@@ -32,7 +32,7 @@ use orrin_core::runtime::Runtime;
 use orrin_core::scene::{Camera, Diagnostics, InputState, Play, PlayState, PresentSettings};
 use orrin_core::stats::FrameStats;
 
-use crate::host::EngineView;
+use crate::host::{EngineView, RawMotion};
 use crate::panels::assets::{self, Assets};
 use crate::panels::console::{self, Console};
 use crate::panels::hierarchy::{self, Hierarchy};
@@ -76,6 +76,10 @@ pub struct Workspace {
     /// The marquee and the drag readout the scene's tools asked to show.
     feedback: Feedback,
     shift: bool,
+    /// The mouse's raw motion, which a look turns by.
+    motion: RawMotion,
+    /// Whether the cursor is held now, so a change is applied once.
+    cursor_held: bool,
     /// When the frame last ran, by either driver.
     last_tick: Instant,
     stats: Readout,
@@ -191,6 +195,8 @@ impl Workspace {
             overlay: OverlayFrame::default(),
             feedback: Feedback::default(),
             shift: false,
+            motion: RawMotion::install(),
+            cursor_held: false,
             last_tick: Instant::now(),
             stats: Readout::default(),
             hierarchy: Hierarchy::new(window, cx),
@@ -228,13 +234,24 @@ impl Workspace {
         } = self;
 
         let extent = renderer.extent();
+        let (dx, dy) = self.motion.take();
+        camera.mouse_motion(dx, dy);
+        let focused = window.is_window_active();
         let frame = runtime.begin_frame(renderer, |world| {
+            {
+                let mut input = world.resource_mut::<InputState>();
+                input.add_mouse_motion((dx, dy));
+                if input.focused() != focused {
+                    input.set_focused(focused);
+                }
+            }
             session.feed_game_input(world, extent);
         });
         if frame.scene_landed {
             camera.sync_from(&runtime.world.resource::<Camera>());
         }
-        camera.set_game_cursor(false);
+        let game_cursor = hold_cursor_for(&runtime.world, camera.looking(), &mut self.cursor_held);
+        camera.set_game_cursor(game_cursor);
 
         let reload_requested = session.take_script_reload_request();
         if let Some(reload) = runtime.simulate(&frame, extent, false, reload_requested) {
@@ -497,12 +514,6 @@ impl Workspace {
             f32::from(event.position.x) * scale,
             f32::from(event.position.y) * scale,
         );
-        if let Some(last) = self.pointer {
-            let delta = event.position - last;
-            let delta = (f32::from(delta.x) * scale, f32::from(delta.y) * scale);
-            self.input().add_mouse_motion(delta);
-            self.camera.mouse_motion(delta.0, delta.1);
-        }
         self.pointer = Some(event.position);
         self.input().move_cursor(at);
         self.camera.cursor_moved(at.0, at.1);
@@ -836,6 +847,43 @@ fn extent(window: &Window) -> [u32; 2] {
         (f32::from(size.width) * scale).round() as u32,
         (f32::from(size.height) * scale).round() as u32,
     ]
+}
+
+/// Hold or release the cursor for whichever of the fly camera and the game
+/// wants it, as `app.rs::apply_cursor_grab` decides it for the winit host:
+/// once a frame, so neither releases the other's hold. Returns whether the game
+/// holds it, which the camera's orbit, pan and wheel stand aside for.
+fn hold_cursor_for(world: &orrin_ecs::World, looking: bool, held: &mut bool) -> bool {
+    use orrin_core::scene::input::{CursorLock, keys, wants_grab};
+    let live = world.resource::<Play>().is_live();
+    let escape = keys::key_by_name("Escape").expect("the key table names Escape");
+    let (focused, escaped) = {
+        let input = world.resource::<InputState>();
+        (input.focused(), input.key_pressed(escape))
+    };
+    let lock = {
+        let mut lock = world.resource_mut::<CursorLock>();
+        if !live || escaped {
+            lock.request(false, false);
+        }
+        *lock
+    };
+    let game = wants_grab(false, live, focused, lock);
+    let grab = wants_grab(looking, live, focused, lock);
+    if grab != *held {
+        *held = grab;
+        crate::host::hold_cursor(grab);
+    }
+    game
+}
+
+/// The cursor is never left held behind a closed window.
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        if self.cursor_held {
+            crate::host::hold_cursor(false);
+        }
+    }
 }
 
 /// The frame's second driver. GPUI stops a window's display link while the

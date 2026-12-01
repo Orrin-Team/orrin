@@ -6,13 +6,24 @@
 //! its own drawable and its own pacing — the overlay arrangement the egui
 //! editor has, where the middle of the window paints nothing. The panels cover
 //! the edges of the engine's frame.
+//!
+//! Also the two things a look with the mouse needs that GPUI does not give:
+//! raw motion, and a cursor held in place. GPUI reports where the pointer is,
+//! which stops changing at the screen's edge and stands still once the cursor
+//! is held, so motion is read from AppKit's own events, as winit reads it.
 
+use std::cell::Cell;
 use std::ffi::c_void;
 use std::ptr::NonNull;
+use std::rc::Rc;
 
+use block2::RcBlock;
 use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
 use objc2::{MainThreadMarker, MainThreadOnly};
-use objc2_app_kit::{NSAutoresizingMaskOptions, NSView, NSWindowOrderingMode};
+use objc2_app_kit::{
+    NSAutoresizingMaskOptions, NSEvent, NSEventMask, NSView, NSWindowOrderingMode,
+};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 pub struct EngineView {
@@ -48,5 +59,72 @@ impl EngineView {
 
     pub fn ns_view(&self) -> NonNull<c_void> {
         NonNull::from(&*self.view).cast()
+    }
+}
+
+/// The mouse's raw motion since it was last taken, in the units AppKit
+/// reports, which keep arriving while the cursor is held.
+pub struct RawMotion {
+    delta: Rc<Cell<(f64, f64)>>,
+    monitor: Retained<AnyObject>,
+}
+
+impl RawMotion {
+    pub fn install() -> Self {
+        let delta = Rc::new(Cell::new((0.0, 0.0)));
+        let sink = delta.clone();
+        let block = RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
+            // SAFETY: AppKit hands a monitor a live event for the duration of
+            // the call.
+            let event_ref = unsafe { event.as_ref() };
+            let (x, y) = sink.get();
+            sink.set((x + event_ref.deltaX(), y + event_ref.deltaY()));
+            event.as_ptr()
+        });
+        let mask = NSEventMask::MouseMoved
+            | NSEventMask::LeftMouseDragged
+            | NSEventMask::RightMouseDragged
+            | NSEventMask::OtherMouseDragged;
+        // SAFETY: the block returns the event it was given, so AppKit still
+        // dispatches it, and it lives until `removeMonitor` in `Drop`.
+        let monitor =
+            unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &block) }
+                .expect("AppKit installs a local event monitor");
+        Self { delta, monitor }
+    }
+
+    pub fn take(&self) -> (f32, f32) {
+        let (x, y) = self.delta.replace((0.0, 0.0));
+        (x as f32, y as f32)
+    }
+}
+
+impl Drop for RawMotion {
+    fn drop(&mut self) {
+        // SAFETY: the monitor was returned by `addLocalMonitor…` and is
+        // removed once.
+        unsafe { NSEvent::removeMonitor(&self.monitor) };
+    }
+}
+
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGAssociateMouseAndMouseCursorPosition(connected: i32) -> i32;
+    fn CGDisplayHideCursor(display: u32) -> i32;
+    fn CGDisplayShowCursor(display: u32) -> i32;
+    fn CGMainDisplayID() -> u32;
+}
+
+/// Hold the cursor where it is and hide it, or let it go. Hiding is counted by
+/// the system, so a caller changes this only when it changes.
+pub fn hold_cursor(held: bool) {
+    // SAFETY: plain CoreGraphics calls with no pointers, from the main thread.
+    unsafe {
+        CGAssociateMouseAndMouseCursorPosition(i32::from(!held));
+        if held {
+            CGDisplayHideCursor(CGMainDisplayID());
+        } else {
+            CGDisplayShowCursor(CGMainDisplayID());
+        }
     }
 }
