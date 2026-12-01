@@ -58,7 +58,6 @@ pub fn install(cx: &mut App) {
         KeyBinding::new("cmd-alt-p", Step, Some(CONTEXT)),
         KeyBinding::new("cmd-r", ReloadScripts, Some(CONTEXT)),
     ]);
-    cx.on_action(|_: &Quit, cx| cx.quit());
     cx.set_menus([
         Menu::new("Orrin").items([MenuItem::action("Quit Orrin", Quit)]),
         Menu::new("File").items([MenuItem::action("Save scene", Save)]),

@@ -37,7 +37,7 @@ use crate::panels::assets::{self, Assets};
 use crate::panels::console::{self, Console};
 use crate::panels::hierarchy::{self, Hierarchy};
 use crate::panels::inspector::{self, Inspector};
-use crate::panels::tools;
+use crate::panels::{tools, unsaved};
 use crate::{commands, keys, theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use orrin_core::editor::state::{GizmoMode, SceneRequest};
@@ -165,6 +165,16 @@ impl Workspace {
 
         schedule(window, cx);
         keep_ticking(window, cx);
+        // The window's close button asks the session first, as Quit does.
+        let this = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |_, cx| {
+            this.update(cx, |workspace, cx| {
+                let close = workspace.session.close_requested();
+                cx.notify();
+                close
+            })
+            .unwrap_or(true)
+        });
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         Self {
@@ -237,6 +247,7 @@ impl Workspace {
         // the inspector show, and GPUI repaints only when told.
         let selection_before = session.state.selection.entities().to_vec();
         let history_before = session.state.history.version();
+        let asking_before = session.state.pending_close() || session.state.pending_open().is_some();
         // Where the egui editor runs it: inside the UI pass, before the edits
         // that pass raised are applied.
         let size = window.viewport_size();
@@ -306,7 +317,9 @@ impl Workspace {
         // — a button, a remote, a script — redraws it.
         let play_changed = runtime.world.resource::<Play>().state() != play_before;
         let edited = session.state.selection.entities() != selection_before.as_slice()
-            || session.state.history.version() != history_before;
+            || session.state.history.version() != history_before
+            || (session.state.pending_close() || session.state.pending_open().is_some())
+                != asking_before;
         let readout_due = self
             .stats
             .shown
@@ -687,6 +700,13 @@ impl Render for Workspace {
             .key_context(commands::context())
             .track_focus(&self.focus)
             .size_full()
+            .on_action(cx.listener(|this, _: &commands::Quit, _, cx| {
+                if this.session.close_requested() {
+                    cx.quit();
+                } else {
+                    cx.notify();
+                }
+            }))
             .on_action(cx.listener(|this, _: &commands::Save, _, _| {
                 this.session.state.request_scene(SceneRequest::Save);
             }))
@@ -774,6 +794,7 @@ impl Render for Workspace {
                 ),
             )
             .children(feedback)
+            .children(unsaved::render(self, cx))
     }
 }
 
