@@ -5,5 +5,6 @@ pub mod assets;
 pub mod console;
 pub mod hierarchy;
 pub mod inspector;
+pub mod palette;
 pub mod tools;
 pub mod unsaved;

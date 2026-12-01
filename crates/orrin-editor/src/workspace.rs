@@ -37,6 +37,7 @@ use crate::panels::assets::{self, Assets};
 use crate::panels::console::{self, Console};
 use crate::panels::hierarchy::{self, Hierarchy};
 use crate::panels::inspector::{self, Inspector};
+use crate::panels::palette::{self, Palette};
 use crate::panels::{tools, unsaved};
 use crate::{commands, keys, theme};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -91,6 +92,7 @@ pub struct Workspace {
     pub(crate) assets: Assets,
     bottom: Bottom,
     side: Side,
+    pub(crate) palette: Option<Palette>,
 }
 
 /// Which tool the region right of the viewport shows.
@@ -216,6 +218,7 @@ impl Workspace {
             assets: Assets::default(),
             bottom: Bottom::Console,
             side: Side::Inspector,
+            palette: None,
         }
     }
 
@@ -483,6 +486,11 @@ impl Workspace {
             });
         })
         .detach();
+    }
+
+    /// Give the keys back to the window, so the commands reach the workspace.
+    pub(crate) fn focus_root(&self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
     }
 
     /// The window this workspace is drawn in, for a panel making a field
@@ -849,6 +857,10 @@ impl Render for Workspace {
                     cx.notify();
                 }
             }))
+            .on_action(cx.listener(|this, _: &commands::OpenPalette, window, cx| {
+                this.palette = Some(Palette::open(window, cx));
+                cx.notify();
+            }))
             .on_action(cx.listener(|this, _: &commands::OpenScene, window, cx| {
                 this.open_scene(window, cx);
             }))
@@ -945,6 +957,7 @@ impl Render for Workspace {
                 ),
             )
             .children(feedback)
+            .children(palette::render(self, cx))
             .children(unsaved::render(self, cx))
     }
 }

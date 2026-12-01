@@ -34,6 +34,10 @@ pub fn raised() -> Hsla {
 pub fn pressed() -> Hsla {
     hsla(rgb(0x25282d))
 }
+/// What floats over the window: menus, the palette, dialogs.
+pub fn popover() -> Hsla {
+    hsla(rgb(0x1a1c1f))
+}
 /// The one line between regions.
 pub fn hairline() -> Hsla {
     hsla(rgb(0x222428))
@@ -126,7 +130,7 @@ pub fn apply(cx: &mut App) {
         c.button_secondary_foreground = text();
 
         c.input = hairline();
-        c.popover = hsla(rgb(0x1a1c1f));
+        c.popover = popover();
         c.popover_foreground = text();
 
         c.list = surface();

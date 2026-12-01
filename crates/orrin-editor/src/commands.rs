@@ -36,6 +36,8 @@ actions!(
         Rename,
         OpenScene,
         SaveSceneAs,
+        OpenPalette,
+        ClosePalette,
     ]
 );
 
@@ -48,6 +50,8 @@ pub fn install(cx: &mut App) {
         KeyBinding::new("cmd-s", Save, Some(CONTEXT)),
         KeyBinding::new("cmd-shift-s", SaveSceneAs, Some(CONTEXT)),
         KeyBinding::new("cmd-o", OpenScene, Some(CONTEXT)),
+        KeyBinding::new("cmd-k", OpenPalette, Some(CONTEXT)),
+        KeyBinding::new("escape", ClosePalette, Some("Palette")),
         KeyBinding::new("cmd-z", Undo, Some(CONTEXT)),
         KeyBinding::new("cmd-shift-z", Redo, Some(CONTEXT)),
         KeyBinding::new("backspace", Delete, Some(SCENE)),
@@ -93,7 +97,10 @@ pub fn install(cx: &mut App) {
             MenuItem::separator(),
             MenuItem::action("Reload scripts", ReloadScripts),
         ]),
-        Menu::new("View").items([MenuItem::action("Frame selection", Frame)]),
+        Menu::new("View").items([
+            MenuItem::action("Command palette", OpenPalette),
+            MenuItem::action("Frame selection", Frame),
+        ]),
     ]);
 }
 
