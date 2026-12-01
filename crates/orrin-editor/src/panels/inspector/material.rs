@@ -492,19 +492,17 @@ pub(super) fn slot(
             )
         })
         .children(shown.trailing);
-    let mut out = vec![row(label.into(), 0, field.into_any_element())];
-    if open {
-        out.push(list(
-            workspace,
-            key,
-            shown.current,
-            choices,
-            pick,
-            window,
-            cx,
-        ));
-    }
-    out
+    // The list floats from under the field, so it is laid out right after it.
+    let list = open.then(|| list(workspace, key, shown.current, choices, pick, window, cx));
+    vec![row(
+        label.into(),
+        0,
+        v_flex()
+            .w_full()
+            .child(field)
+            .children(list)
+            .into_any_element(),
+    )]
 }
 
 /// Whether `key`'s list is the one open.
@@ -525,6 +523,8 @@ pub(super) fn toggle_list(
 ) {
     if listing(this, key) {
         this.inspector.picking = None;
+    } else if this.inspector.closed.just(key) {
+        // The press on this trigger is what just put its list away.
     } else {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
         search.update(cx, |search, cx| search.focus(window, cx));
@@ -605,20 +605,13 @@ pub(super) fn list<I: Copy + PartialEq + 'static>(
                 cx.notify();
             }))
     });
-    v_flex()
-        .mx_3()
-        .mb_1()
-        .p_1()
+    let content = v_flex()
         .gap_1()
-        .rounded(px(6.))
-        .bg(theme::popover())
-        .border_1()
-        .border_color(theme::hairline())
-        .child(Input::new(&search).xsmall().cleanable(true))
+        .child(Input::new(&search).small().cleanable(true))
         .child(
             div()
                 .id(SharedString::from(format!("choices:{key}")))
-                .max_h(px(240.))
+                .max_h(px(300.))
                 .overflow_y_scroll()
                 .child(v_flex().gap_px().children(rows)),
         )
@@ -634,7 +627,19 @@ pub(super) fn list<I: Copy + PartialEq + 'static>(
                     ))),
             )
         })
-        .into_any_element()
+        .into_any_element();
+    let key = key.to_owned();
+    crate::panels::popout::popout(
+        px(300.),
+        content,
+        move |this, window, cx| {
+            if this.inspector.picking.take().is_some() {
+                this.inspector.closed.record(&key);
+                this.focus_root(window, cx);
+            }
+        },
+        cx,
+    )
 }
 
 /// Which view's sphere a material card draws on: the renderer keeps one per

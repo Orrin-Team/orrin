@@ -7,6 +7,7 @@ pub mod hierarchy;
 pub mod import;
 pub mod inspector;
 pub mod palette;
+pub mod popout;
 pub mod profiler;
 pub mod scenes;
 pub mod scripts;

@@ -11,6 +11,7 @@
 //! it edge to edge, and the engine's frame is underneath that surface; panels
 //! paint [`surface`] themselves, so only the viewport shows through.
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::theme::{Theme, ThemeMode};
 use gpui_kit::{App, Hsla, Pixels, Rgba, px, rgb, rgba};
 
@@ -221,4 +222,56 @@ pub fn kind(kind: orrin_core::editor::kind::Kind) -> (gpui_kit::assets::IconName
         K::Button => (I::MousePointerClick, ui),
         K::ScrollFrame => (I::ScrollText, ui),
     }
+}
+
+/// A component's icon, as the egui editor's catalogue gave each one: beside
+/// its card's title and its row in Add component. A component this does not
+/// know — a game's own — takes its group's.
+pub fn component_icon(
+    id: &orrin_registry::ComponentId,
+    group: orrin_core::editor::catalog::Group,
+) -> IconName {
+    use orrin_core::editor::catalog::Group;
+    use orrin_core::scene::registry as id;
+    let known: &[(orrin_registry::ComponentId, IconName)] = &[
+        (id::TRANSFORM, IconName::Move3d),
+        (id::NAME, IconName::TextCursorInput),
+        (id::TAG, IconName::Tag),
+        (id::LOCKED, IconName::Lock),
+        (id::FOLDER, IconName::Folder),
+        (id::SPIN, IconName::RefreshCw),
+        (id::MESH, IconName::Box),
+        (id::MATERIAL, IconName::Palette),
+        (id::LIGHT, IconName::Lightbulb),
+        (id::MESH_LIGHTING, IconName::Lightbulb),
+        (id::CAMERA, IconName::Video),
+        (id::RENDER_SETTINGS, IconName::SlidersHorizontal),
+        (id::COLLIDER, IconName::SquareDashed),
+        (id::RIGID_BODY, IconName::Circle),
+        (id::PHYSICS_SETTINGS, IconName::Globe),
+        (id::AUDIO_SOURCE, IconName::Volume2),
+        (id::AUDIO_LISTENER, IconName::Ear),
+        (id::CANVAS, IconName::LayoutTemplate),
+        (id::RECT_TRANSFORM, IconName::Scan),
+        (id::IMAGE, IconName::Image),
+        (id::TEXT, IconName::Type),
+        (id::BUTTON, IconName::MousePointerClick),
+        (id::GRADIENT, IconName::Blend),
+        (id::CORNER, IconName::SquareRoundCorner),
+        (id::STROKE, IconName::PenLine),
+        (id::SHADOW, IconName::Layers),
+        (id::SCROLL_FRAME, IconName::ScrollText),
+    ];
+    known
+        .iter()
+        .find(|(known, _)| known == id)
+        .map(|(_, icon)| *icon)
+        .unwrap_or(match group {
+            Group::General => IconName::Square,
+            Group::Rendering => IconName::Box,
+            Group::Physics => IconName::SquareDashed,
+            Group::Audio => IconName::Volume2,
+            Group::Ui => IconName::LayoutTemplate,
+            Group::Scripts => IconName::FileCode,
+        })
 }

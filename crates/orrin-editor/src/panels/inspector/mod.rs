@@ -115,6 +115,8 @@ pub struct Inspector {
     name: Option<(orrin_ecs::Entity, gpui_kit::Entity<InputState>)>,
     /// The asset slot whose list is open.
     picking: Option<material::Picking>,
+    /// What a press outside put away, so its trigger does not reopen it.
+    closed: crate::panels::popout::Closed,
     /// Add component's search while its list is open.
     adding: Option<gpui_kit::Entity<InputState>>,
     /// What Add component offers the entity shown, for Enter to take.
@@ -234,7 +236,7 @@ pub fn render(
         .inspector
         .search
         .get_or_insert_with(|| {
-            let field = cx.new(|cx| InputState::new(window, cx).placeholder("Find field"));
+            let field = cx.new(|cx| InputState::new(window, cx).placeholder("Search fields"));
             cx.subscribe(&field, |_, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     cx.notify();
@@ -254,6 +256,22 @@ pub fn render(
         0 | 1 => kind.label().to_owned(),
         n => format!("{} · {n} selected, edits reach all of them", kind.label()),
     };
+    let mut missing: Vec<(orrin_core::editor::catalog::Group, ComponentId, String)> = workspace
+        .runtime
+        .registry
+        .components()
+        .filter(|vtable| !vtable.has(&workspace.runtime.world, entity))
+        .map(|vtable| {
+            (
+                orrin_core::editor::catalog::group(vtable),
+                vtable.id.clone(),
+                vtable.name.to_string(),
+            )
+        })
+        .collect();
+    missing.sort_by(|a, b| (a.0, &a.2).cmp(&(b.0, &b.2)));
+
+    let add_row = add_row(workspace, entity, &search, &missing, window, cx);
     let weak = cx.entity().downgrade();
     let mut body = v_flex()
         .child(
@@ -264,7 +282,7 @@ pub fn render(
                 .items_center()
                 .child(
                     div()
-                        .size(px(30.))
+                        .size(px(40.))
                         .flex_none()
                         .rounded(px(6.))
                         .flex()
@@ -273,7 +291,7 @@ pub fn render(
                         .bg(tint.opacity(0.16))
                         .child(
                             gpui_kit::component::Icon::new(icon)
-                                .size(px(16.))
+                                .size(px(18.))
                                 .text_color(tint),
                         ),
                 )
@@ -281,6 +299,9 @@ pub fn render(
                     v_flex()
                         .flex_1()
                         .min_w_0()
+                        .h(px(40.))
+                        .justify_center()
+                        .gap_0p5()
                         .child(Input::new(&name_field).small())
                         .child(
                             div()
@@ -302,28 +323,7 @@ pub fn render(
                         ),
                 ),
         )
-        .child(
-            div()
-                .px_3()
-                .pt_2()
-                .pb_2()
-                .child(Input::new(&search).xsmall().cleanable(true)),
-        );
-    let mut missing: Vec<(orrin_core::editor::catalog::Group, ComponentId, String)> = workspace
-        .runtime
-        .registry
-        .components()
-        .filter(|vtable| !vtable.has(&workspace.runtime.world, entity))
-        .map(|vtable| {
-            (
-                orrin_core::editor::catalog::group(vtable),
-                vtable.id.clone(),
-                vtable.name.to_string(),
-            )
-        })
-        .collect();
-    missing.sort_by(|a, b| (a.0, &a.2).cmp(&(b.0, &b.2)));
-
+        .child(add_row);
     let overrides = prefab::overrides(workspace, entity);
     let marked = overrides
         .as_ref()
@@ -409,148 +409,11 @@ pub fn render(
         );
     }
 
-    // Unity's Add Component: a searchable list by category, typed into at
-    // once, Enter taking the first match.
-    let adding = workspace.inspector.adding.clone();
-    let foot = match adding {
-        None => div()
-            .border_t_1()
-            .border_color(theme::hairline())
-            .p_3()
-            .child(
-                Button::new("add-component")
-                    .label("Add component")
-                    .icon(gpui_kit::assets::IconName::Plus)
-                    .ghost()
-                    .small()
-                    .w_full()
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        let field = cx
-                            .new(|cx| InputState::new(window, cx).placeholder("Search components"));
-                        field.update(cx, |field, cx| field.focus(window, cx));
-                        cx.subscribe_in(
-                            &field,
-                            window,
-                            |this, field, event: &InputEvent, window, cx| match event {
-                                InputEvent::Change => cx.notify(),
-                                InputEvent::PressEnter { .. } => {
-                                    let query = field.read(cx).value().trim().to_lowercase();
-                                    let first = this
-                                        .inspector
-                                        .addable
-                                        .iter()
-                                        .find(|(_, _, name)| name.to_lowercase().contains(&query))
-                                        .map(|(_, id, _)| id.clone());
-                                    if let (Some(id), Some(entity)) =
-                                        (first, this.session.state.selection.primary())
-                                    {
-                                        all(&mut this.session.state, |state| {
-                                            state.request_add_component(entity, id)
-                                        });
-                                    }
-                                    this.inspector.adding = None;
-                                    this.focus_root(window, cx);
-                                    cx.notify();
-                                }
-                                InputEvent::Blur | InputEvent::Focus => {}
-                            },
-                        )
-                        .detach();
-                        this.inspector.adding = Some(field);
-                        cx.notify();
-                    })),
-            )
-            .into_any_element(),
-        Some(field) => {
-            let query = field.read(cx).value().trim().to_lowercase();
-            let mut list = v_flex().max_h(px(280.)).gap_px();
-            let mut heading = None;
-            let mut shown = 0;
-            for (group, id, name) in &missing {
-                if !query.is_empty() && !name.to_lowercase().contains(&query) {
-                    continue;
-                }
-                if heading != Some(*group) {
-                    heading = Some(*group);
-                    list = list.child(
-                        div()
-                            .px_2()
-                            .pt_1p5()
-                            .text_size(px(11.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme::faint())
-                            .child(group.label()),
-                    );
-                }
-                let id = id.clone();
-                list = list.child(
-                    div()
-                        .id(SharedString::from(format!("add-{name}")))
-                        .h(theme::ROW)
-                        .px_2()
-                        .flex()
-                        .items_center()
-                        .rounded(px(4.))
-                        .when(shown == 0 && !query.is_empty(), |this| {
-                            this.bg(theme::selection())
-                        })
-                        .hover(|this| this.bg(theme::raised()))
-                        .child(SharedString::from(name.clone()))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            all(&mut this.session.state, |state| {
-                                state.request_add_component(entity, id.clone())
-                            });
-                            this.inspector.adding = None;
-                            this.focus_root(window, cx);
-                            cx.notify();
-                        })),
-                );
-                shown += 1;
-            }
-            v_flex()
-                .border_t_1()
-                .border_color(theme::hairline())
-                .p_2()
-                .gap_1()
-                .child(
-                    h_flex()
-                        .gap_1()
-                        .child(div().flex_1().child(Input::new(&field).small()))
-                        .child(
-                            Button::new("add-cancel")
-                                .icon(gpui_kit::assets::IconName::Close)
-                                .ghost()
-                                .xsmall()
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.inspector.adding = None;
-                                    this.focus_root(window, cx);
-                                    cx.notify();
-                                })),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("add-list")
-                        .overflow_y_scroll()
-                        .max_h(px(280.))
-                        .child(list),
-                )
-                .when(shown == 0, |this| {
-                    this.child(
-                        div()
-                            .px_2()
-                            .text_color(theme::faint())
-                            .child("No component by that name"),
-                    )
-                })
-                .into_any_element()
-        }
-    };
     workspace.inspector.addable = missing;
     // An entity whose only components are what draws still shows them.
     body = body.children(drawn);
     let behaviours = scripts::cards(workspace, entity, &query, &marked, window, cx);
-    body = body.children(behaviours).child(foot);
+    body = body.children(behaviours);
     div()
         .id("inspector")
         .flex_1()
@@ -580,6 +443,165 @@ fn drawn_rows(
     } else {
         None
     }
+}
+
+/// The search over the cards and Unity's Add Component, side by side under
+/// the header. Add Component opens a list of every registered component the
+/// entity lacks, by category with each one's icon, floating over the cards and
+/// typed into at once; Enter takes the first match.
+fn add_row(
+    workspace: &mut Workspace,
+    entity: orrin_ecs::Entity,
+    search: &gpui_kit::Entity<InputState>,
+    missing: &[(orrin_core::editor::catalog::Group, ComponentId, String)],
+    _: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
+    let adding = workspace.inspector.adding.clone();
+    let open = adding.is_some();
+    let button = Button::new("add-component")
+        .label("Add component")
+        .icon(gpui_kit::assets::IconName::Plus)
+        .outline()
+        .small()
+        .w_full()
+        .selected(open)
+        .on_click(cx.listener(|this, _, window, cx| {
+            if this.inspector.adding.take().is_some() || this.inspector.closed.just("add") {
+                cx.notify();
+                return;
+            }
+            let field = cx.new(|cx| InputState::new(window, cx).placeholder("Search components"));
+            field.update(cx, |field, cx| field.focus(window, cx));
+            cx.subscribe_in(
+                &field,
+                window,
+                |this, field, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change => cx.notify(),
+                    InputEvent::PressEnter { .. } => {
+                        let query = field.read(cx).value().trim().to_lowercase();
+                        let first = this
+                            .inspector
+                            .addable
+                            .iter()
+                            .find(|(_, _, name)| name.to_lowercase().contains(&query))
+                            .map(|(_, id, _)| id.clone());
+                        if let (Some(id), Some(entity)) =
+                            (first, this.session.state.selection.primary())
+                        {
+                            all(&mut this.session.state, |state| {
+                                state.request_add_component(entity, id)
+                            });
+                        }
+                        this.inspector.adding = None;
+                        this.focus_root(window, cx);
+                        cx.notify();
+                    }
+                    InputEvent::Blur | InputEvent::Focus => {}
+                },
+            )
+            .detach();
+            this.inspector.adding = Some(field);
+            cx.notify();
+        }));
+    let list = adding.map(|field| {
+        let query = field.read(cx).value().trim().to_lowercase();
+        let mut list = v_flex().gap_px();
+        let mut heading = None;
+        let mut shown = 0;
+        for (group, id, name) in missing {
+            if !query.is_empty() && !name.to_lowercase().contains(&query) {
+                continue;
+            }
+            if heading != Some(*group) {
+                heading = Some(*group);
+                list = list.child(
+                    div()
+                        .px_2()
+                        .pt_1p5()
+                        .pb_0p5()
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme::faint())
+                        .child(group.label()),
+                );
+            }
+            let icon = theme::component_icon(id, *group);
+            let id = id.clone();
+            list = list.child(
+                h_flex()
+                    .id(SharedString::from(format!("add-{name}")))
+                    .h(px(26.))
+                    .px_2()
+                    .gap_2()
+                    .items_center()
+                    .rounded(px(4.))
+                    .when(shown == 0 && !query.is_empty(), |this| {
+                        this.bg(theme::selection())
+                    })
+                    .hover(|this| this.bg(theme::raised()))
+                    .child(
+                        gpui_kit::component::Icon::new(icon)
+                            .small()
+                            .text_color(theme::muted()),
+                    )
+                    .child(SharedString::from(name.clone()))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        all(&mut this.session.state, |state| {
+                            state.request_add_component(entity, id.clone())
+                        });
+                        this.inspector.adding = None;
+                        this.focus_root(window, cx);
+                        cx.notify();
+                    })),
+            );
+            shown += 1;
+        }
+        let content = v_flex()
+            .gap_1()
+            .child(Input::new(&field).small())
+            .child(
+                div()
+                    .id("add-list")
+                    .max_h(px(320.))
+                    .overflow_y_scroll()
+                    .child(list),
+            )
+            .when(shown == 0, |this| {
+                this.child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .text_color(theme::faint())
+                        .child("No component by that name"),
+                )
+            })
+            .into_any_element();
+        crate::panels::popout::popout(
+            px(280.),
+            content,
+            |this, window, cx| {
+                if this.inspector.adding.take().is_some() {
+                    this.inspector.closed.record("add");
+                    this.focus_root(window, cx);
+                }
+            },
+            cx,
+        )
+    });
+    h_flex()
+        .px_3()
+        .pt_2()
+        .pb_2()
+        .gap_2()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(Input::new(search).small().cleanable(true)),
+        )
+        .child(v_flex().flex_1().min_w_0().child(button).children(list))
+        .into_any_element()
 }
 
 /// Unity's chain beside Scale: while it is closed, dragging one axis scales
@@ -690,6 +712,16 @@ fn card_header(
     workspace: &Workspace,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
+    let icon = theme::component_icon(
+        component,
+        workspace
+            .runtime
+            .registry
+            .get(component)
+            .map_or(orrin_core::editor::catalog::Group::General, |vtable| {
+                orrin_core::editor::catalog::group(vtable)
+            }),
+    );
     let fold = {
         let component = component.clone();
         cx.listener(
@@ -823,6 +855,11 @@ fn card_header(
                     .text_color(theme::faint()),
                 )
                 .children(switch)
+                .child(
+                    gpui_kit::component::Icon::new(icon)
+                        .xsmall()
+                        .text_color(theme::muted()),
+                )
                 .child(
                     div()
                         .truncate()
