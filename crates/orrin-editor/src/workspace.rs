@@ -359,7 +359,15 @@ impl Workspace {
         if camera.wants_pivot() {
             camera.set_selection_centre(session.selection_centre(&runtime.world));
         }
+        let looked = {
+            let view = runtime.world.resource::<Camera>();
+            view.target - view.position
+        };
         camera.update(&mut runtime.world.resource_mut::<Camera>(), frame.delta);
+        let turned = {
+            let view = runtime.world.resource::<Camera>();
+            (view.target - view.position).normalize_or_zero() != looked.normalize_or_zero()
+        };
 
         runtime.settle();
         session.outline_colliders(&runtime.world);
@@ -414,6 +422,9 @@ impl Workspace {
             .resource::<orrin_core::scene::LogBuffer>()
             .next_number()
             != self.console.seen;
+        if turned {
+            self.layouts.notify_viewport(cx);
+        }
         let requested = std::mem::take(&mut self.redraw_after_update);
         if readout_due
             || play_changed
@@ -532,6 +543,25 @@ impl Workspace {
         if self.shader.is_some() {
             self.layouts.show(Kind::Shader, window, cx);
         }
+    }
+
+    /// Put the camera on `side` of what it orbits, at the distance it is now,
+    /// looking back across it: the axis gizmo's click.
+    pub(crate) fn look_from(&mut self, side: glam::Vec3) {
+        {
+            let mut view = self.runtime.world.resource_mut::<Camera>();
+            let distance = (view.position - view.target).length().max(0.01);
+            view.position = view.target + side * distance;
+            // Looking straight down an up vector has no up; the top view puts
+            // -Z at the top of the screen, as every editor's does.
+            view.up = if side.y.abs() > 0.5 {
+                glam::Vec3::Z * -side.y.signum()
+            } else {
+                glam::Vec3::Y
+            };
+        }
+        self.camera
+            .sync_from(&self.runtime.world.resource::<Camera>());
     }
 
     /// The tools floating on the scene have the pointer, so the scene does not.
@@ -873,6 +903,8 @@ impl Workspace {
             .child(measure)
             .when(self.play_state() == PlayState::Editing, |this| {
                 this.child(tools::render(self, cx))
+                    .child(tools::view_menus(self, cx))
+                    .child(tools::axes(self, cx))
             })
             // Unreal's play-in-editor outline: what is edited now is the
             // game's fork, and Stop throws it away.
@@ -899,7 +931,11 @@ impl Workspace {
         let none = || div().into_any_element();
         let body = match kind {
             Kind::Viewport => return self.viewport(cx).into_any_element(),
-            Kind::Scene => hierarchy::render(self, cx).into_any_element(),
+            Kind::Scene => {
+                let query = self.hierarchy.filter.read(cx).value();
+                self.hierarchy.refresh(&mut self.runtime.world, &query);
+                hierarchy::render(self, cx).into_any_element()
+            }
             Kind::Inspector => match self.inspecting_asset {
                 Some(id) => import::render(self, id, window, cx),
                 None => inspector::render(self, window, cx),
@@ -927,8 +963,6 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let query = self.hierarchy.filter.read(cx).value();
-        self.hierarchy.refresh(&mut self.runtime.world, &query);
         let feedback = self.feedback_layer();
         v_flex()
             .id("workspace")

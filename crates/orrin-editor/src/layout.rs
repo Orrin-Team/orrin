@@ -142,6 +142,10 @@ impl Layout {
 pub struct ViewportSlot {
     pub bounds: Cell<Option<gpui_kit::Bounds<Pixels>>>,
     pub shown: Cell<bool>,
+    /// The viewport's panel, for what redraws the viewport alone: the axis
+    /// gizmo follows the camera every frame it turns, and redrawing every
+    /// panel for it would cost the whole editor's layout.
+    view: std::cell::RefCell<Option<WeakEntity<PanelView>>>,
 }
 
 #[derive(Clone)]
@@ -154,6 +158,9 @@ pub struct PanelView {
     kind: Kind,
     shell: Shell,
     focus: FocusHandle,
+    /// A panel is a cached view, redrawn only when it is notified itself, so
+    /// it follows the workspace that owns everything it shows.
+    observing: Option<gpui_kit::Subscription>,
 }
 
 impl PanelView {
@@ -163,6 +170,7 @@ impl PanelView {
             kind,
             shell,
             focus: cx.focus_handle(),
+            observing: None,
         }))
     }
 }
@@ -182,6 +190,14 @@ impl Render for PanelView {
         // it stops being.
         if kind == Kind::Viewport {
             self.shell.viewport.shown.set(true);
+            *self.shell.viewport.view.borrow_mut() = Some(cx.entity().downgrade());
+        }
+        // Here rather than at construction: the first layout's panels are
+        // built while the workspace itself is still being made.
+        if self.observing.is_none()
+            && let Some(workspace) = self.shell.workspace.upgrade()
+        {
+            self.observing = Some(cx.observe(&workspace, |_, _, cx| cx.notify()));
         }
         let body = self
             .shell
@@ -531,6 +547,14 @@ impl Layouts {
             return None;
         }
         slot.bounds.get()
+    }
+
+    /// Redraw the viewport's panel and nothing else.
+    pub fn notify_viewport(&self, cx: &mut App) {
+        let view = self.shell.viewport.view.borrow().clone();
+        if let Some(view) = view {
+            let _ = view.update(cx, |_, cx| cx.notify());
+        }
     }
 
     pub fn viewport_slot(&self) -> Rc<ViewportSlot> {
