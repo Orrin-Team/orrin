@@ -42,7 +42,7 @@ use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{Selectable, Sizable, h_flex, v_flex};
+use gpui_kit::component::{Disableable as _, Selectable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AppContext as _, Bounds, ClickEvent, Context, DispatchPhase, Entity, FontWeight,
@@ -94,6 +94,9 @@ pub struct ProfilerPanel {
     lanes_at: Rc<Cell<Bounds<Pixels>>>,
     /// A pan in progress: where the pointer went down and the view then.
     panning: Option<(f32, (f32, f32))>,
+    /// Where the overview was laid out, and whether a drag holds it.
+    overview_at: Rc<Cell<Bounds<Pixels>>>,
+    scrubbing: bool,
     search: Option<Entity<InputState>>,
     query: String,
 }
@@ -114,6 +117,21 @@ impl ProfilerPanel {
 
     fn view(&self) -> (f32, f32) {
         self.view.unwrap_or((0., 1.))
+    }
+
+    /// The view `factor` times as wide about its middle.
+    fn zoom(&mut self, factor: f32) {
+        let (start, end) = self.view();
+        let middle = (start + end) / 2.;
+        let half = ((end - start) * factor / 2.).clamp(NARROWEST / 2., 0.5);
+        self.set_view((middle - half, middle + half));
+    }
+
+    /// The view moved so its middle is at `share` of the frame.
+    fn centre_on(&mut self, share: f32) {
+        let (start, end) = self.view();
+        let half = (end - start) / 2.;
+        self.set_view((share - half, share + half));
     }
 
     fn set_view(&mut self, (start, end): (f32, f32)) {
@@ -289,6 +307,7 @@ fn timeline(workspace: &Workspace, cx: &mut Context<Workspace>) -> AnyElement {
     let shown_index = shown.map(|frame| frame.index);
     let found = shown.map(|frame| (matched_ms(&frame.cpu, query), matched_ms(&frame.gpu, query)));
     let lanes = shown.map(|frame| lanes(frame, panel, cx));
+    let span_ms = shown.map(|frame| extents(frame).2 / 1.0e6);
     let cpu = top(profiler.aggregate(Lane::Cpu), query);
     let gpu = top(profiler.aggregate(Lane::Gpu), query);
 
@@ -346,20 +365,61 @@ fn timeline(workspace: &Workspace, cx: &mut Context<Workspace>) -> AnyElement {
         } else {
             "following the newest the GPU has reported"
         }))
-        .when(zoomed, |this| {
+        .when_some(span_ms.filter(|_| zoomed), |this, span_ms| {
+            let (start, end) = panel.view();
             this.child(
-                Button::new("profiler-fit")
-                    .label("Fit")
-                    .icon(gpui_kit::assets::IconName::Maximize)
-                    .ghost()
-                    .xsmall()
-                    .tooltip("Show the whole frame")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.profiler.view = None;
-                        cx.notify();
-                    })),
+                div()
+                    .flex_none()
+                    .font_family(theme::MONO)
+                    .text_color(theme::muted())
+                    .child(SharedString::from(format!(
+                        "{:.2}–{:.2} of {:.2} ms",
+                        start * span_ms,
+                        end * span_ms,
+                        span_ms
+                    ))),
             )
-        });
+        })
+        .child(
+            h_flex()
+                .flex_none()
+                .gap_0p5()
+                .child(
+                    Button::new("profiler-zoom-out")
+                        .icon(gpui_kit::assets::IconName::Minus)
+                        .ghost()
+                        .xsmall()
+                        .disabled(!zoomed)
+                        .tooltip("Zoom out")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.profiler.zoom(2.);
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Button::new("profiler-zoom-in")
+                        .icon(gpui_kit::assets::IconName::Plus)
+                        .ghost()
+                        .xsmall()
+                        .tooltip("Zoom in — or the wheel over the lanes")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.profiler.zoom(0.5);
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Button::new("profiler-fit")
+                        .label("Fit")
+                        .ghost()
+                        .xsmall()
+                        .disabled(!zoomed)
+                        .tooltip("Show the whole frame")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.profiler.view = None;
+                            cx.notify();
+                        })),
+                ),
+        );
 
     let search = h_flex()
         .pt_2()
@@ -439,7 +499,11 @@ fn matches(name: &str, query: &str) -> bool {
 }
 
 /// A frame's two lanes on one scale, through the panel's view of it.
-fn lanes(frame: &Frame, panel: &ProfilerPanel, cx: &mut Context<Workspace>) -> AnyElement {
+/// Where each lane starts and how long it runs, in nanoseconds, and the
+/// longer of the two, which both are drawn against.
+type Extent = Option<(u64, u64)>;
+
+fn extents(frame: &Frame) -> (Extent, Extent, f32) {
     let extent = |spans: &[Span]| {
         let start = spans.iter().map(|span| span.start_ns).min()?;
         let end = spans.iter().map(|span| span.end_ns).max()?;
@@ -448,6 +512,132 @@ fn lanes(frame: &Frame, panel: &ProfilerPanel, cx: &mut Context<Workspace>) -> A
     let cpu = extent(&frame.cpu);
     let gpu = extent(&frame.gpu);
     let scale = cpu.map_or(0, |c| c.1).max(gpu.map_or(0, |g| g.1)).max(1) as f32;
+    (cpu, gpu, scale)
+}
+
+/// The whole frame in miniature, Tracy's and Insights' overview: each lane's
+/// outermost spans, with the part the lanes show lit and the rest dimmed. A
+/// press moves the view there and a drag carries it.
+fn overview(frame: &Frame, panel: &ProfilerPanel, cx: &mut Context<Workspace>) -> AnyElement {
+    let (cpu, gpu, scale) = extents(frame);
+    let (start, end) = panel.view();
+    let at = panel.overview_at.clone();
+    let weak = cx.entity().downgrade();
+    let scrubbing = panel.scrubbing;
+    let share_at = |bounds: Bounds<Pixels>, x: Pixels| {
+        (f32::from(x - bounds.origin.x) / f32::from(bounds.size.width).max(1.)).clamp(0., 1.)
+    };
+    let follow = canvas(
+        move |area, _, _| at.set(area),
+        move |_, _, window, _| {
+            if !scrubbing {
+                return;
+            }
+            let moved = weak.clone();
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                if phase != DispatchPhase::Capture {
+                    return;
+                }
+                let _ = moved.update(cx, |this, cx| {
+                    let share = share_at(this.profiler.overview_at.get(), event.position.x);
+                    this.profiler.centre_on(share);
+                    cx.notify();
+                });
+            });
+            let released = weak.clone();
+            window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                if phase == DispatchPhase::Capture {
+                    let _ = released.update(cx, |this, cx| {
+                        this.profiler.scrubbing = false;
+                        cx.notify();
+                    });
+                }
+            });
+        },
+    )
+    .absolute()
+    .inset_0();
+    let marks = |spans: &[Span], origin: Extent, top: f32, tint: Hsla| {
+        let origin = origin.map_or(0, |o| o.0);
+        spans
+            .iter()
+            .filter(|span| span.depth == 0)
+            .map(|span| {
+                let left = span.start_ns.saturating_sub(origin) as f32 / scale;
+                let width = span.end_ns.saturating_sub(span.start_ns) as f32 / scale;
+                div()
+                    .absolute()
+                    .top(px(top))
+                    .h(px(6.))
+                    .left(relative(left))
+                    .w(relative(width.max(0.003)))
+                    .bg(tint.opacity(0.7))
+            })
+            .collect::<Vec<_>>()
+    };
+    let shade = || {
+        div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .bg(gpui_kit::black().opacity(0.55))
+    };
+    let zoomed = panel.view.is_some();
+    h_flex()
+        .w_full()
+        .gap_2()
+        .child(div().w(px(32.)).flex_none())
+        .child(
+            div()
+                .id("profiler-overview")
+                .flex_1()
+                .h(px(18.))
+                .relative()
+                .rounded(px(3.))
+                .overflow_hidden()
+                .bg(theme::chrome())
+                .cursor_pointer()
+                .children(marks(&frame.cpu, cpu, 2., theme::accent()))
+                .children(marks(&frame.gpu, gpu, 10., theme::warning()))
+                .when(zoomed, |this| {
+                    this.child(shade().left_0().w(relative(start)))
+                        .child(shade().right_0().w(relative(1. - end)))
+                        .child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .bottom_0()
+                                .left(relative(start))
+                                .w(relative(end - start))
+                                .min_w(px(3.))
+                                .border_1()
+                                .border_color(theme::text())
+                                .rounded(px(2.)),
+                        )
+                })
+                .child(follow)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        let share = share_at(this.profiler.overview_at.get(), event.position.x);
+                        // From the whole frame, a press zooms to a tenth
+                        // around it rather than panning a view that is all
+                        // of it.
+                        if this.profiler.view.is_none() {
+                            this.profiler.set_view((share - 0.05, share + 0.05));
+                        }
+                        this.profiler.centre_on(share);
+                        this.profiler.scrubbing = true;
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                ),
+        )
+        .into_any_element()
+}
+
+fn lanes(frame: &Frame, panel: &ProfilerPanel, cx: &mut Context<Workspace>) -> AnyElement {
+    let (cpu, gpu, scale) = extents(frame);
     let view = panel.view();
     let at = panel.lanes_at.clone();
     let weak = cx.entity().downgrade();
@@ -544,6 +734,7 @@ fn lanes(frame: &Frame, panel: &ProfilerPanel, cx: &mut Context<Workspace>) -> A
 
     v_flex()
         .gap_1()
+        .child(overview(frame, panel, cx))
         .child(ruler(
             scale / 1.0e6,
             view,
