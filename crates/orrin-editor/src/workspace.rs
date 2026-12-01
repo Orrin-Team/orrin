@@ -88,6 +88,7 @@ pub struct Workspace {
     pub(crate) inspector: Inspector,
     pub(crate) console: Console,
     pub(crate) assets: Assets,
+    pub(crate) profiler: profiler::ProfilerPanel,
     pub(crate) layouts: Layouts,
     /// A control raised a request whose effect shows only once the session
     /// has applied it, so the frame that applies it redraws.
@@ -235,6 +236,7 @@ impl Workspace {
             inspector: Inspector::default(),
             console: Console::default(),
             assets: Assets::default(),
+            profiler: profiler::ProfilerPanel::default(),
             layouts,
             redraw_after_update: false,
             errors_seen: 0,
@@ -965,7 +967,7 @@ impl Workspace {
             Kind::Render => inspector::render_settings(self, window, cx),
             Kind::Console => console::render(self, window, cx),
             Kind::Assets => assets::render(self, window, cx),
-            Kind::Profiler => profiler::render(self, none(), cx),
+            Kind::Profiler => profiler::render(self, cx),
             Kind::Shader if self.shader.is_some() => shader::render(self, none(), cx),
             Kind::Shader => v_flex()
                 .size_full()
