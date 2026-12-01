@@ -7,16 +7,17 @@
 //! only the rows on screen, so a stress scene of thousands costs the snapshot
 //! and nothing per row off screen.
 //!
-//! The scene file heads the tree, with a dot while it has unsaved changes and
-//! its own menu to save, save as or go back to the saved file, as Unity's
-//! Hierarchy names the open scene. A prefab instance and everything in it is
-//! drawn in Unity's prefab blue, and its root's menu has Unity's Prefab items. Each row has a gutter on its left,
-//! as Unity's has: an eye that hides the entity from the editor's own view of
-//! the scene and a lock that keeps the viewport's clicks off it. Both show on
-//! hover, and stay shown where they are on — faintly where the state comes
-//! from an ancestor. Hiding is the editor's view and is never saved or undone
-//! (`scene::editor_hidden`); a lock is the `Locked` component, saved with the
-//! scene and undone like any edit.
+//! The scene file heads the tree and folds it, with a dot while it has
+//! unsaved changes and its own menu to save, save as or go back to the saved
+//! file, as Unity's Hierarchy names the open scene. A prefab instance and
+//! everything in it is drawn in Unity's prefab blue, and its root's menu has
+//! Unity's Prefab items. Each row ends in two toggles, at its right edge so the
+//! tree keeps the panel's left edge: an eye that hides the entity from the
+//! editor's own view of the scene and a lock that keeps the viewport's clicks
+//! off it. Both show on hover, and stay shown where they are on — faintly where
+//! the state comes from an ancestor. Hiding is the editor's view and is never
+//! saved or undone (`scene::editor_hidden`); a lock is the `Locked` component,
+//! saved with the scene and undone like any edit.
 //!
 //! A match keeps its ancestors visible: dropping them would collapse the tree
 //! out from under the match. A closed row hides its subtree unless a filter is
@@ -64,6 +65,8 @@ pub struct Hierarchy {
     /// The row being renamed, and its field.
     renaming: Option<(orrin_ecs::Entity, Entity<InputState>)>,
     rows: Vec<Row>,
+    /// Whether the scene row is folded shut, hiding the whole tree.
+    scene_closed: bool,
     /// Every row shown, in order, for a Shift-click's range.
     order: Vec<orrin_ecs::Entity>,
 }
@@ -140,6 +143,7 @@ impl Hierarchy {
             closed: HashSet::new(),
             renaming: None,
             rows: Vec::new(),
+            scene_closed: false,
             order: Vec::new(),
         }
     }
@@ -197,6 +201,9 @@ impl Hierarchy {
             if open {
                 stack.extend(children.iter().rev().map(|&child| (child, depth + 1)));
             }
+        }
+        if self.scene_closed && query.is_empty() {
+            self.rows.clear();
         }
         self.order = self.rows.iter().map(|row| row.entity).collect();
     }
@@ -358,9 +365,22 @@ fn scene_menu(menu: PopupMenu, workspace: gpui_kit::WeakEntity<Workspace>) -> Po
 fn create_menu(menu: PopupMenu, workspace: gpui_kit::WeakEntity<Workspace>) -> PopupMenu {
     let spawn = |label: &'static str, kind: SpawnKind| {
         let workspace = workspace.clone();
-        PopupMenuItem::new(label).on_click(move |_, _, cx| {
-            let _ = workspace.update(cx, |this, _| this.session.state.request_spawn(kind));
-        })
+        let icon = match kind {
+            SpawnKind::Folder => IconName::Folder,
+            SpawnKind::Cube => IconName::Box,
+            SpawnKind::Sphere => IconName::Circle,
+            SpawnKind::Plane => IconName::Square,
+            SpawnKind::PointLight => IconName::Lightbulb,
+            SpawnKind::SpotLight => IconName::Flashlight,
+            SpawnKind::DirectionalLight => IconName::Sun,
+            SpawnKind::Camera => IconName::Video,
+            SpawnKind::Ui(_) => IconName::LayoutTemplate,
+        };
+        PopupMenuItem::new(label)
+            .icon(icon)
+            .on_click(move |_, _, cx| {
+                let _ = workspace.update(cx, |this, _| this.session.state.request_spawn(kind));
+            })
     };
     menu.item(spawn("Folder", SpawnKind::Folder))
         .item(PopupMenuItem::separator())
@@ -449,14 +469,37 @@ fn scene_row(workspace: &Workspace, cx: &mut Context<Workspace>) -> impl IntoEle
         .filter(|stem| !stem.is_empty())
         .unwrap_or_else(|| "Untitled scene".to_owned())
         .into();
+    let closed = workspace.hierarchy.scene_closed;
     h_flex()
+        .id("scene-row")
         .h(theme::ROW)
-        .pl(px(6. + 2. * TOGGLE))
+        .pl(px(4.))
         .pr_2()
-        .gap_1p5()
+        .gap_1()
         .items_center()
         .text_color(theme::text())
         .font_weight(gpui_kit::FontWeight::MEDIUM)
+        .cursor_pointer()
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            this.hierarchy.scene_closed = !this.hierarchy.scene_closed;
+            cx.notify();
+        }))
+        .child(
+            div()
+                .w(px(INDENT))
+                .flex_none()
+                .flex()
+                .justify_center()
+                .child(
+                    Icon::new(if closed {
+                        IconName::ChevronRight
+                    } else {
+                        IconName::ChevronDown
+                    })
+                    .xsmall()
+                    .text_color(theme::faint()),
+                ),
+        )
         .child(
             Icon::new(IconName::Clapperboard)
                 .small()
@@ -602,13 +645,10 @@ fn row_element(
         .group("row")
         .w_full()
         .h(theme::ROW)
-        .pl(px(2.))
-        .pr_2()
+        .pl(px(4. + (row.depth + 1) as f32 * INDENT))
+        .pr_1()
         .gap_1()
         .items_center()
-        .child(eye)
-        .child(lock)
-        .child(div().w(px(row.depth as f32 * INDENT)).flex_none())
         .text_color(match (row.prefab, selected) {
             (Prefab::None, true) => theme::text(),
             (Prefab::None, false) => theme::muted(),
@@ -651,8 +691,15 @@ fn row_element(
                 .flex_1()
                 .child(Input::new(&field).xsmall())
                 .into_any_element(),
-            None => div().truncate().child(row.label).into_any_element(),
+            None => div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child(row.label)
+                .into_any_element(),
         })
+        .child(eye)
+        .child(lock)
         .context_menu(move |menu, _, _| row_menu(menu, weak.clone(), prefab_root))
         .into_any_element()
 }
