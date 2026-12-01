@@ -56,6 +56,10 @@ icon_assets!(
         Sun,
         ListCollapse,
         CirclePause,
+        Save,
+        FolderOpen,
+        Pencil,
+        Minus,
     ]
 );
 
