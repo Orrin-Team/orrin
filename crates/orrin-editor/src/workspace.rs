@@ -590,6 +590,40 @@ impl Workspace {
             .into_any_element()
     }
 
+    /// The scripts' build, as a dot and a word. A green build waiting to be
+    /// loaded (auto-reload off) is a click that loads it.
+    fn scripts_status(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
+        use orrin_core::build_watcher::{BuildState, BuildStatus};
+        let status = self.runtime.world.get_resource::<BuildStatus>()?;
+        let (colour, label) = match &status.state {
+            BuildState::Building => (theme::warning(), "Building scripts"),
+            BuildState::Failed => (theme::danger(), "Scripts failed"),
+            BuildState::Succeeded if status.pending_reload => (theme::accent(), "Reload scripts"),
+            BuildState::Succeeded | BuildState::Idle => (theme::success(), "Scripts"),
+            BuildState::Unavailable(_) | BuildState::Off(_) => (theme::faint(), "Scripts off"),
+        };
+        let pending = status.pending_reload;
+        Some(
+            h_flex()
+                .id("scripts-status")
+                .gap_1p5()
+                .items_center()
+                .font_family(".SystemUIFont")
+                .text_size(theme::TEXT_SIZE)
+                .text_color(theme::muted())
+                .child(div().size(px(6.)).rounded_full().bg(colour))
+                .child(label)
+                .when(pending, |this| {
+                    this.cursor_pointer()
+                        .hover(|this| this.text_color(theme::text()))
+                        .on_click(cx.listener(|this, _, _, _| {
+                            this.session.state.request_script_reload();
+                        }))
+                })
+                .into_any_element(),
+        )
+    }
+
     fn play_state(&self) -> PlayState {
         self.runtime.world.resource::<Play>().state()
     }
@@ -779,6 +813,9 @@ impl Workspace {
                     .flex_1()
                     .flex()
                     .justify_end()
+                    .gap_4()
+                    .items_center()
+                    .children(self.scripts_status(cx))
                     .font_family(theme::MONO)
                     .text_size(px(11.))
                     .text_color(theme::faint())
