@@ -498,7 +498,7 @@ fn default(
                 workspace,
                 cx,
             );
-            dock(area, DockPlacement::Bottom, bottom, px(200.), window, cx);
+            dock(area, DockPlacement::Bottom, bottom, px(240.), window, cx);
         }
         Layout::Shading => {
             let centre = DockLayout::h_split()

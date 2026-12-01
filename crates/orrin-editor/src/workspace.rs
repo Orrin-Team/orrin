@@ -92,6 +92,9 @@ pub struct Workspace {
     /// A control raised a request whose effect shows only once the session
     /// has applied it, so the frame that applies it redraws.
     pub(crate) redraw_after_update: bool,
+    /// Errors logged when the frame last looked, for the console's Pause on
+    /// error.
+    errors_seen: u64,
     /// Where the engine's view was last put, so it moves only on a change.
     placed: Option<Bounds<Pixels>>,
     pub(crate) palette: Option<Palette>,
@@ -234,6 +237,7 @@ impl Workspace {
             assets: Assets::default(),
             layouts,
             redraw_after_update: false,
+            errors_seen: 0,
             placed: None,
             palette: None,
             settings_dialog: None,
@@ -416,6 +420,18 @@ impl Workspace {
             self.stats.shown = Some(Instant::now());
             self.stats.text = readout(&self.runtime.world.resource::<FrameStats>()).into();
         }
+        let errors = self
+            .runtime
+            .world
+            .resource::<orrin_core::scene::LogBuffer>()
+            .logged(orrin_core::scene::LogLevel::Error);
+        if errors > self.errors_seen
+            && self.console.pause_on_error
+            && self.play_state() == PlayState::Playing
+        {
+            self.session.state.request_pause();
+        }
+        self.errors_seen = errors;
         let logged = self
             .runtime
             .world
@@ -941,7 +957,7 @@ impl Workspace {
                 None => inspector::render(self, window, cx),
             },
             Kind::Render => inspector::render_settings(self, window, cx),
-            Kind::Console => console::render(self, none(), cx),
+            Kind::Console => console::render(self, window, cx),
             Kind::Assets => assets::render(self, none(), cx),
             Kind::Profiler => profiler::render(self, none(), cx),
             Kind::Shader if self.shader.is_some() => shader::render(self, none(), cx),
