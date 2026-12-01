@@ -4,9 +4,11 @@
 //! preference is not. How the user likes Orrin in every project, the theme
 //! among it, is `settings` in their own directory instead.
 //!
-//! RON rather than TOML because the dock layout this file will hold is a tree
-//! of enums, which TOML cannot express without inventing a schema for it. User
-//! *themes* stay TOML: those are hand-authored, and this file never is.
+//! RON, as every file the editor has written here since there was one. A field
+//! a newer or an older editor wrote and this one does not know is skipped, so
+//! one file serves every build: the egui editor's dock layout, which no editor
+//! reads now, is ignored rather than failing the file, and dropped on the next
+//! save.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -14,11 +16,6 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 const FILE: &str = "editor.ron";
-
-/// Bumped whenever the default arrangement changes shape, so a layout saved
-/// against the old one gives way to the new default instead of preserving a
-/// tree of tools that no longer sit where the editor expects them.
-const LAYOUT_VERSION: u32 = 2;
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -28,10 +25,6 @@ pub struct Prefs {
     /// colours follow the person rather than the project.
     #[serde(skip_serializing)]
     pub theme: Option<String>,
-    /// The whole dock tree. `None` on a first run, and after a layout written
-    /// by a build whose tab set no longer parses — [`PrefsFile::load`] falls
-    /// back to defaults rather than refusing to open the editor.
-    pub layout: Option<egui_dock::DockState<super::dock::Tab>>,
     /// What the gizmo snaps to; `None` until the user first changes it.
     pub snap: Option<super::state::SnapSteps>,
     /// How the asset browser lays out and orders a folder; `None` until the
@@ -42,16 +35,13 @@ pub struct Prefs {
     pub preview: Option<super::preview::Preview>,
     /// The console's collapse and clear-on-play toggles; `None` until the
     /// user first changes one.
-    pub console: Option<super::panels::console::ConsoleOptions>,
+    pub console: Option<super::state::ConsoleOptions>,
     /// Seeding only, as `theme` is.
     #[serde(skip_serializing)]
     pub icons: Option<super::state::IconTints>,
     /// The hierarchy rows the user closed, by entity id under each scene's
     /// file; every other row is open. See `state::ClosedRows`.
     pub collapsed: BTreeMap<String, Vec<String>>,
-    /// Which [`LAYOUT_VERSION`] `layout` was saved under. Absent, and so zero,
-    /// in every file written before the field existed.
-    layout_version: u32,
 }
 
 /// Where preferences are read and written, or `None` when the session has no
@@ -81,12 +71,7 @@ impl PrefsFile {
             return Prefs::default();
         };
         match ron::from_str::<Prefs>(&text) {
-            Ok(mut prefs) => {
-                if prefs.layout_version != LAYOUT_VERSION {
-                    prefs.layout = None;
-                }
-                prefs
-            }
+            Ok(prefs) => prefs,
             Err(e) => {
                 tracing::warn!("ignoring {} — {e}", path.display());
                 Prefs::default()
@@ -103,9 +88,7 @@ impl PrefsFile {
             return;
         }
         let prefs = &Prefs {
-            layout_version: LAYOUT_VERSION,
             theme: None,
-            layout: prefs.layout.clone(),
             snap: prefs.snap,
             assets: prefs.assets,
             preview: prefs.preview,
@@ -137,22 +120,31 @@ mod tests {
         dir
     }
 
-    /// A layout saved by an editor whose default arrangement has since changed
-    /// is dropped, so the new default is what the user sees — but the rest of
-    /// the file, the theme they picked, survives.
+    /// The egui editor's dock layout, as one it wrote: no editor reads it now,
+    /// and the file around it still loads, its theme and snap steps with it.
+    const EGUI_LAYOUT: &str = r#"(surfaces:[Main((nodes:[Horizontal(rect:(min:(x:inf,y:inf),max:(x:-inf,y:-inf)),fraction:0.1875,fully_collapsed:false,collapsed_leaf_count:0),Leaf(rect:(min:(x:inf,y:inf),max:(x:-inf,y:-inf)),viewport:(min:(x:inf,y:inf),max:(x:-inf,y:-inf)),tabs:[Hierarchy,Scenes],active:(0),scroll:0.0,collapsed:false),Horizontal(rect:(min:(x:inf,y:inf),max:(x:-inf,y:-inf)),fraction:0.6923,fully_collapsed:false,collapsed_leaf_count:0),Empty,Empty,Vertical(rect:(min:(x:inf,y:inf),max:(x:-inf,y:-inf)),fraction:0.7043,fully_collapsed:false,collapsed_leaf_count:0),Leaf(rect:(min:(x:inf,y:inf),max:(x:-inf,y:-inf)),viewport:(min:(x:inf,y:inf),max:(x:-inf,y:-inf)),tabs:[Inspector,Environment,Import],active:(0),scroll:0.0,collapsed:false),Empty,Empty,Empty,Empty,Empty,Leaf(rect:(min:(x:inf,y:inf),max:(x:-inf,y:-inf)),viewport:(min:(x:inf,y:inf),max:(x:-inf,y:-inf)),tabs:[Console,Assets,Performance,Scripts,Storybook],active:(0),scroll:0.0,collapsed:false),Empty,Empty],focused_node:Some((12)),collapsed:false,collapsed_leaf_count:0))],focused_surface:None,translations:(tab_context_menu:(close_button:"Close",eject_button:"Eject"),leaf:(close_button_disabled_tooltip:"This leaf contains non-closable tabs.",close_all_button:"Close window",close_all_button_menu_hint:"Right click to close this window.",close_all_button_modifier_hint:"Press modifier keys (Shift by default) to close this window.",close_all_button_modifier_menu_hint:"Press modifier keys (Shift by default) or right click to close this window.",close_all_button_disabled_tooltip:"This window contains non-closable tabs.",minimize_button:"Minimize window",minimize_button_menu_hint:"Right click to minimize this window.",minimize_button_modifier_hint:"Press modifier keys (Shift by default) to minimize this window.",minimize_button_modifier_menu_hint:"Press modifier keys (Shift by default) or right click to minimize this window.")))"#;
+
     #[test]
-    fn a_layout_from_an_older_arrangement_is_dropped_and_the_theme_kept() {
-        let dir = scratch("old-layout");
-        let layout = ron::to_string(&super::super::dock::default_layout()).unwrap();
+    fn a_file_holding_the_egui_editors_layout_still_loads() {
+        let dir = scratch("egui-layout");
         std::fs::write(
             dir.join(FILE),
-            format!("(theme: Some(\"Void\"), layout: Some({layout}))"),
+            format!(
+                "(theme: Some(\"Void\"), layout: Some({EGUI_LAYOUT}), \
+                 snap: Some((translate: 0.5, rotate: 45.0, scale: 0.2)), layout_version: 2)"
+            ),
         )
         .unwrap();
 
-        let prefs = PrefsFile::new(Some(dir.clone())).load();
+        let file = PrefsFile::new(Some(dir.clone()));
+        let prefs = file.load();
         assert_eq!(prefs.theme.as_deref(), Some("Void"));
-        assert!(prefs.layout.is_none());
+        assert_eq!(prefs.snap.unwrap().translate, 0.5);
+
+        file.save(&prefs);
+        let text = std::fs::read_to_string(dir.join(FILE)).unwrap();
+        assert!(!text.contains("layout"), "{text}");
+        assert_eq!(file.load().snap, prefs.snap);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -189,20 +181,6 @@ mod tests {
             tints.listener,
             super::super::state::IconTints::default().listener
         );
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn a_current_layout_round_trips() {
-        let dir = scratch("current-layout");
-        let file = PrefsFile::new(Some(dir.clone()));
-        file.save(&Prefs {
-            theme: None,
-            layout: Some(super::super::dock::default_layout()),
-            ..Prefs::default()
-        });
-
-        assert!(file.load().layout.is_some());
         let _ = std::fs::remove_dir_all(dir);
     }
 }

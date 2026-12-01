@@ -23,8 +23,6 @@
 //! **Nothing waits on the developer.** A command that would open a dialog is
 //! refused instead: opening a scene over unsaved work needs `save` or
 //! `discard`, and saving a scene that has never had a file needs a `path`.
-//! The UI pass is what carries a command out, so with the overlay off (F1)
-//! one that needs it is refused rather than left to time out.
 
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -37,7 +35,7 @@ use serde_json::{Value as Json, json};
 use super::answer;
 use crate::editor::state::{DEFAULT_SCENE_PATH, EditorState, OpenChoice, SceneRequest, plain};
 use crate::scene::loaded::{self, LoadedScenes, SceneHandle};
-use crate::scene::{Camera, Diagnostics, LogBuffer, LogLevel, Play, PlayState, Time};
+use crate::scene::{Camera, LogBuffer, LogLevel, Play, PlayState, Time};
 use orrin_remote::permissions::Access;
 
 /// How long a held command may take before it is answered as timed out. In
@@ -123,24 +121,6 @@ pub(super) fn editor_command(
 ) -> Result<Result<Json, Held>, String> {
     let command: Command = answer::params_of_required(params)?;
     let live = state.playing();
-    let needs_ui = !matches!(
-        command,
-        Command::ReloadScripts
-            | Command::Select { .. }
-            | Command::LoadScene { .. }
-            | Command::UnloadScene { .. }
-    );
-    if needs_ui
-        && world
-            .get_resource::<Diagnostics>()
-            .is_some_and(|diagnostics| !diagnostics.overlay)
-    {
-        return Err(
-            "the editor's overlay is off (F1), and its UI pass is what carries a command out; \
-             ask the developer to turn it back on"
-                .to_owned(),
-        );
-    }
     let said_from = world
         .get_resource::<LogBuffer>()
         .map_or(0, |log| log.next_number());

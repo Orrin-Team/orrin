@@ -1645,9 +1645,7 @@ fn an_offscreen_frame_ends_ready_to_be_read_back() {
 /// view with the game's UI drawn over it, and for the editor's with every mark
 /// the window carries, in the window's order. Every other pass runs in the
 /// order it did and every image the graph allocates keeps its usage, which is
-/// what lets the frames that ask for none stay as they are. The editor's copy
-/// is inline, and must come before the window's own overlay, the one `Raw`
-/// pass, and after the material preview it samples.
+/// what lets the frames that ask for none stay as they are.
 #[test]
 fn a_screenshot_adds_one_reader_and_changes_no_image_the_frame_owns() {
     use orrin_core::gfx::graph::FrameGraph;
@@ -1673,7 +1671,6 @@ fn a_screenshot_adds_one_reader_and_changes_no_image_the_frame_owns() {
         "screenshot_ui",
         "screenshot_outline",
         "screenshot_gizmo",
-        "screenshot_overlay",
     ];
     for (async_compute, view) in [
         (false, ShotView::Scene),
@@ -1715,17 +1712,7 @@ fn a_screenshot_adds_one_reader_and_changes_no_image_the_frame_owns() {
         match view {
             ShotView::Scene => assert_eq!(shots, ["screenshot"]),
             ShotView::Game => assert_eq!(shots, ["screenshot", "screenshot_ui"]),
-            ShotView::Editor => {
-                assert_eq!(shots, editor);
-                let at = |name: &str| {
-                    with.order()
-                        .iter()
-                        .position(|&id| with.pass_name(id) == name)
-                        .unwrap()
-                };
-                assert!(at("screenshot_overlay") < at("overlay"));
-                assert!(at("material_preview_resolve") < at("screenshot_overlay"));
-            }
+            ShotView::Editor => assert_eq!(shots, editor),
         }
         assert_eq!(passes(&without), passes(&with));
         assert_eq!(usages(&without), usages(&with));
@@ -1824,10 +1811,10 @@ fn an_empty_selection_runs_no_outline_and_no_gizmo() {
             "{name} ran with nothing to draw: {empty:?}"
         );
     }
-    assert!(empty.contains(&"overlay"), "the UI itself still draws");
+    assert!(empty.contains(&"tonemap"), "the frame itself still draws");
 
     let selected = passes(true, true);
-    for name in ["outline_mask", "outline", "gizmo", "overlay"] {
+    for name in ["outline_mask", "outline", "gizmo"] {
         assert!(selected.contains(&name), "{name} missing: {selected:?}");
     }
 }
@@ -2109,9 +2096,9 @@ fn transparency_composites_after_the_reflections_and_before_the_resolve() {
 
 /// The transform gizmo is editor chrome: drawn over the tonemapped frame, so
 /// its colours are exact and nothing in the scene can stand in front of a
-/// handle, and under the editor's own UI. A frame without the editor has none.
+/// handle. A frame without the editor has none.
 #[test]
-fn the_gizmo_draws_between_the_tonemap_and_the_overlay() {
+fn the_gizmo_draws_over_the_tonemap() {
     let config = |overlay, async_compute| FrameConfig {
         color_format: COLOR_FORMAT,
         msaa: false,
@@ -2163,7 +2150,6 @@ fn the_gizmo_draws_between_the_tonemap_and_the_overlay() {
                 .unwrap_or_else(|| panic!("{name} is not in the frame: {order:?}"))
         };
         assert!(at("tonemap") < at("gizmo"), "{order:?}");
-        assert!(at("gizmo") < at("overlay"), "{order:?}");
     }
 
     let headless = declare(config(false, false)).unwrap();
@@ -2206,7 +2192,7 @@ fn the_game_ui_draws_over_the_tonemap_and_under_the_editor() {
 
     let editor = order(config(true, true));
     assert!(at(&editor, "tonemap") < at(&editor, "ui"), "{editor:?}");
-    for mark in ["outline", "gizmo", "overlay"] {
+    for mark in ["outline", "gizmo"] {
         assert!(at(&editor, "ui") < at(&editor, mark), "{editor:?}");
     }
 
@@ -3881,7 +3867,12 @@ fn pass_block(plan: &str, name: &str) -> String {
         .find(&header)
         .unwrap_or_else(|| panic!("{name} is not in the plan:\n{plan}"));
     let rest = &plan[start + header.len()..];
-    let end = rest.find(" pass ").map_or(rest.len(), |at| {
+    // The next pass's header, or the frame's closing barriers after the last.
+    let next = [" pass ", "-- end of frame"]
+        .into_iter()
+        .filter_map(|marker| rest.find(marker))
+        .min();
+    let end = next.map_or(rest.len(), |at| {
         // Back up to the start of the next header's line.
         rest[..at].rfind('\n').map_or(at, |line| line + 1)
     });
@@ -3918,7 +3909,7 @@ fn the_wireframe_draws_after_the_tonemap_and_reads_the_depth_it_hides_edges_with
             .unwrap_or_else(|| panic!("{name} is not in the frame: {order:?}"))
     };
     assert!(at("tonemap") < at("wireframe"), "{order:?}");
-    for later in ["ui", "outline", "gizmo", "overlay"] {
+    for later in ["ui", "outline", "gizmo"] {
         assert!(
             at("wireframe") < at(later),
             "{later} drew under the wireframe: {order:?}"
@@ -3945,13 +3936,11 @@ fn the_wireframe_draws_after_the_tonemap_and_reads_the_depth_it_hides_edges_with
     assert!(!format!("{}", shaded.graph).contains(" pass wireframe ["));
 }
 
-/// An offscreen frame has no window for the editor's UI to be drawn into, so
-/// it declares no egui node even when it is handed the editor's overlay frame
-/// — which is how a capture asks for the wireframe. The node it would declare
-/// is a `Raw` pass the executor skips offscreen, and its barriers would name
+/// An offscreen frame handed the editor's overlay frame — which is how a
+/// capture asks for the wireframe — draws the mark and still names no
 /// `PresentSrc`, which an offscreen device was never asked to support.
 #[test]
-fn an_offscreen_frame_with_the_editor_overlay_draws_the_wireframe_and_no_egui() {
+fn an_offscreen_frame_with_the_editor_overlay_draws_the_wireframe_and_presents_nothing() {
     let frame = declare(FrameConfig {
         overlay: true,
         wireframe: Some(Wireframe::OverShaded),
@@ -3961,17 +3950,17 @@ fn an_offscreen_frame_with_the_editor_overlay_draws_the_wireframe_and_no_egui() 
     let plan = format!("{}", frame.graph);
 
     assert!(plan.contains(" pass wireframe ["), "{plan}");
-    assert!(!plan.contains(" pass overlay ["), "{plan}");
     assert!(!plan.contains("PresentSrc"), "{plan}");
 }
 
 /// The inspector's material sphere is drawn into targets of its own, at a size
 /// of its own, and touches nothing the scene draws with — so switching it on
 /// cannot reorder, re-barrier or resize anything in the frame around it. Its
-/// result is an import the overlay samples after the frame, so the frame has
-/// to leave it sampled; with nothing to redraw it is not in the graph at all.
+/// result is an import read back after the frame, so the frame has to leave it
+/// where the readback expects it; with nothing to redraw it is not in the graph
+/// at all.
 #[test]
-fn the_material_preview_is_drawn_apart_from_the_scene_and_left_for_the_overlay() {
+fn the_material_preview_is_drawn_apart_from_the_scene_and_left_sampled() {
     use orrin_core::gfx::graph::Extent;
     use orrin_core::gfx::vulkan::material_preview;
 
@@ -4040,7 +4029,7 @@ fn the_material_preview_is_drawn_apart_from_the_scene_and_left_for_the_overlay()
         .collect();
     assert!(
         closing.iter().any(|b| b.contains("ShaderReadOnlyOptimal")),
-        "the overlay samples the preview after the frame: {closing:?}"
+        "the preview is read back from sampled after the frame: {closing:?}"
     );
 
     let output = image_desc(&on.graph, "material_preview").expect("the preview is an import");

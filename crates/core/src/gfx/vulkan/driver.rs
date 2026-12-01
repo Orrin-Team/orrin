@@ -19,7 +19,6 @@ use vulkano::buffer::allocator::SubbufferAllocatorCreateInfo;
 use vulkano::buffer::{Buffer, BufferCreateInfo, Subbuffer};
 use vulkano::descriptor_set::{DescriptorSet, WriteDescriptorSet};
 use vulkano::format::Format as VkFormat;
-use vulkano::image::sampler::{ComponentMapping, ComponentSwizzle};
 use vulkano::image::sampler::{
     Filter, Sampler, SamplerAddressMode, SamplerCreateInfo, SamplerMipmapMode,
 };
@@ -62,8 +61,8 @@ use crate::gfx::rhi::{
     BindGroupId, Binding, BindingResource, Blend, BlockKind, BufferCopy, BufferDesc, BufferId,
     ComputePipelineDesc, CullMode, DepthCompare, Encoder, Feature, GraphicsPipelineDesc, LoadOp,
     MeshSpan, PipelineId, Pool, RayInstance, RenderTargets, SamplerDesc, SamplerId, ShaderModuleId,
-    ShaderRef, StoreOp, TextureDesc, TextureDimension, TextureSwizzle, TextureViewId, Topology,
-    VertexFormat, VertexStream, Viewport,
+    ShaderRef, StoreOp, TextureDesc, TextureDimension, TextureViewId, Topology, VertexFormat,
+    VertexStream, Viewport,
 };
 use crate::gfx::shaders::{CompiledBindings, CompiledShader};
 
@@ -283,10 +282,6 @@ impl VkDriver {
         TextureViewId(index)
     }
 
-    pub fn create_texture(&self, desc: &TextureDesc) -> TextureViewId {
-        self.create_texture_swizzled(desc, TextureSwizzle::Identity)
-    }
-
     pub fn max_anisotropy(&self) -> Option<f32> {
         let device = &self.ctx.device;
         device.enabled_features().sampler_anisotropy.then(|| {
@@ -362,34 +357,13 @@ impl VkDriver {
     }
 
     pub fn supports(&self, feature: Feature) -> bool {
-        use vulkano::format::FormatFeatures;
-        let physical = self.ctx.device.physical_device();
-        let usable = |format, features: FormatFeatures| {
-            physical
-                .format_properties(format)
-                .is_ok_and(|properties| properties.optimal_tiling_features.contains(features))
-        };
         match feature {
             Feature::BlockCompression => self.ctx.samples_bc,
             Feature::RayTracing => self.ctx.ray_tracing,
-            Feature::CoverageTexture => {
-                let device = &self.ctx.device;
-                let swizzle = !device.enabled_extensions().khr_portability_subset
-                    || device.enabled_features().image_view_format_swizzle;
-                swizzle
-                    && usable(
-                        vulkano::format::Format::R8G8_UNORM,
-                        FormatFeatures::SAMPLED_IMAGE | FormatFeatures::TRANSFER_DST,
-                    )
-            }
         }
     }
 
-    pub fn create_texture_swizzled(
-        &self,
-        desc: &TextureDesc,
-        swizzle: TextureSwizzle,
-    ) -> TextureViewId {
+    pub fn create_texture(&self, desc: &TextureDesc) -> TextureViewId {
         let usage = vk_image_usage(desc.usage);
         let image = Image::new(
             self.ctx.memory_allocator.clone(),
@@ -424,15 +398,6 @@ impl VkDriver {
                     TextureDimension::D2Array => ImageViewType::Dim2dArray,
                     TextureDimension::D3 => ImageViewType::Dim3d,
                     TextureDimension::Cube => ImageViewType::Cube,
-                },
-                component_mapping: match swizzle {
-                    TextureSwizzle::Identity => ComponentMapping::identity(),
-                    TextureSwizzle::CoverageToWhite => ComponentMapping {
-                        r: ComponentSwizzle::Red,
-                        g: ComponentSwizzle::Red,
-                        b: ComponentSwizzle::Red,
-                        a: ComponentSwizzle::Green,
-                    },
                 },
                 // A storage descriptor takes exactly one level, so a view
                 // spanning a pyramid cannot claim that usage.
@@ -1375,12 +1340,6 @@ fn attachment_blend(blend: Blend) -> Option<AttachmentBlend> {
     match blend {
         Blend::None => None,
         Blend::Alpha => Some(AttachmentBlend::alpha()),
-        Blend::PremultipliedCoverage => Some(AttachmentBlend {
-            src_color_blend_factor: BlendFactor::One,
-            src_alpha_blend_factor: BlendFactor::OneMinusDstAlpha,
-            dst_alpha_blend_factor: BlendFactor::One,
-            ..AttachmentBlend::alpha()
-        }),
         Blend::Premultiplied => Some(factors(
             BlendFactor::One,
             BlendFactor::OneMinusSrcAlpha,

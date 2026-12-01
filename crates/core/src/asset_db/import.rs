@@ -537,6 +537,7 @@ pub(crate) mod tests {
     }
 
     /// [`triangle_gltf`] and [`triangle_bin`] as one `.glb`.
+    #[cfg(unix)]
     pub(in crate::asset_db) fn triangle_glb() -> Vec<u8> {
         let mut json = triangle_gltf("")
             .replace(r#""uri": "tri%20angle.bin", "#, "")

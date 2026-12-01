@@ -14,8 +14,10 @@ layout(push_constant) uniform Push {
     int output_in_linear_colorspace;
 } push;
 
-// The overlay's curve, quirk included (see `overlay.frag`), so an axis here and
-// the inspector chip of the same axis are the same colour on screen.
+// The curve the egui editor's widgets were drawn with, quirk included:
+// `(srgb + 0.055 / 1.055)` rather than `(srgb + 0.055) / 1.055`. The axis
+// colours were tuned on screen through it, so it is kept rather than corrected
+// under them; correcting it is a visible change of its own.
 vec3 linear_from_srgb(vec3 srgb) {
     bvec3 cutoff = lessThan(srgb, vec3(0.04045));
     vec3 lower = srgb / vec3(12.92);

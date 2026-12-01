@@ -178,9 +178,11 @@ obj/
 exports/
 ";
 
-/// The game assembly is loaded into the engine's own process, so there is no
-/// game executable to launch under a debugger; both configurations attach.
-/// `orrin-core` is the engine's name both from a checkout and installed.
+/// The game assembly is loaded into the process that runs the scripts, so
+/// there is no game executable to launch under a debugger; both
+/// configurations attach. That process is the one `orrin run` starts from a
+/// checkout: the GPUI editor, `orrin-editor`, on macOS, and the engine binary,
+/// `orrin-core`, where there is no editor yet.
 const LAUNCH: &str = r#"{
   "version": "0.2.0",
   "configurations": [
@@ -188,7 +190,8 @@ const LAUNCH: &str = r#"{
       "name": "Attach to Orrin",
       "type": "coreclr",
       "request": "attach",
-      "processName": "orrin-core"
+      "processName": "orrin-core",
+      "osx": { "processName": "orrin-editor" }
     },
     {
       "name": "Pick a process to attach to",
@@ -279,9 +282,11 @@ a Debug build, which keeps locals and line numbers; `--release` optimises them
 away — then:
 
 - **VS Code**, with the C# extension: Run and Debug, **Attach to Orrin**. It
-  finds the engine by its process name, `orrin-core`; **Pick a process to
-  attach to** asks instead.
-- **Rider**: Run ▸ Attach to Process…, and pick `orrin-core`.
+  finds the process by its name: `orrin-editor`, the editor, on macOS, and
+  `orrin-core`, the engine, elsewhere; **Pick a process to attach to** asks
+  instead.
+- **Rider**: Run ▸ Attach to Process…, and pick `orrin-editor` on macOS or
+  `orrin-core` elsewhere.
 
 The engine loads `{assembly}.pdb` alongside `{assembly}.dll`, which is what lets
 a breakpoint in `scripts/` bind to the code that is running.
@@ -635,8 +640,9 @@ mod tests {
         assert!(!csproj.contains("HintPath"), "{csproj}");
     }
 
-    /// The game assembly runs inside the engine's process, so a debugger is
-    /// attached to that rather than launched.
+    /// The game assembly runs inside the process `orrin run` starts, so a
+    /// debugger is attached to that rather than launched: the GPUI editor on
+    /// macOS, the engine binary elsewhere.
     #[test]
     fn a_scaffolded_project_can_attach_a_debugger_to_the_engine() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -652,6 +658,7 @@ mod tests {
             .find(|c| c["type"] == "coreclr" && c["request"] == "attach")
             .unwrap_or_else(|| panic!("no coreclr attach configuration: {text}"));
         assert_eq!(attach["processName"], "orrin-core", "{text}");
+        assert_eq!(attach["osx"]["processName"], "orrin-editor", "{text}");
 
         let readme = std::fs::read_to_string(root.join("README.md")).expect("README");
         assert!(readme.contains("## Debugging"), "{readme}");

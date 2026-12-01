@@ -175,13 +175,6 @@ impl VkContext {
         // are the facts a recorded frame time is only reproducible against.
         tracing::info!("{}", profile.describe());
 
-        // On portability-subset devices (MoltenVK on macOS) the extension must be
-        // enabled if present, and egui's font/texture image views use a
-        // non-identity component swizzle, which needs `image_view_format_swizzle`.
-        let swizzle = physical_device
-            .supported_features()
-            .image_view_format_swizzle;
-
         let anisotropy = physical_device.supported_features().sampler_anisotropy;
 
         // Two features and one capability: `multi_draw_indirect` is what makes a
@@ -215,6 +208,8 @@ impl VkContext {
              transparency pass requires",
         );
 
+        // A portability-subset device (MoltenVK on macOS) must have the
+        // extension enabled when it offers it.
         if physical_device
             .supported_extensions()
             .khr_portability_subset
@@ -316,7 +311,6 @@ impl VkContext {
             .collect();
 
         let enabled_features = DeviceFeatures {
-            image_view_format_swizzle: swizzle,
             sampler_anisotropy: anisotropy,
             independent_blend: true,
             descriptor_binding_partially_bound: partially_bound,

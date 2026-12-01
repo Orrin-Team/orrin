@@ -198,7 +198,6 @@ pub fn compile(builder: GraphBuilder) -> Result<FrameGraph, GraphError> {
 
     let order = topological_order(&passes)?;
     let (order, culled) = cull(order, &passes, &resources);
-    check_raw_passes_last(&order, &passes)?;
     // Before the barriers, because which stages one may name depends on the
     // queue its pass is recorded on.
     let segments = schedule::segments(&order, &passes, async_compute);
@@ -370,30 +369,6 @@ fn check_acceleration_structure_accesses(
     Ok(())
 }
 
-/// A raw pass owns its own submission, and v1 records the rest of the frame as a
-/// single command buffer submitted before any of them. Splitting that command
-/// buffer around a raw pass in the middle is possible, but it then hands the same
-/// images to two submissions in one frame and vulkano's per-command-buffer
-/// resource tracking rejects the second — so the constraint is checked here, with
-/// a message, rather than discovered as a submission failure at runtime.
-fn check_raw_passes_last(order: &[PassId], passes: &[PassDecl]) -> Result<(), GraphError> {
-    let mut raw: Option<&'static str> = None;
-    for &pass_id in order {
-        let pass = &passes[pass_id.index()];
-        match (pass.kind, raw) {
-            (PassKind::Raw, _) => raw = Some(pass.name),
-            (PassKind::Inline | PassKind::Compute, Some(raw)) => {
-                return Err(GraphError::RawPassNotLast {
-                    raw,
-                    followed_by: pass.name,
-                });
-            }
-            (PassKind::Inline | PassKind::Compute, None) => {}
-        }
-    }
-    Ok(())
-}
-
 /// Edges from data flow: every reader of a resource runs after every writer of
 /// it, and writers run in registration order.
 ///
@@ -406,7 +381,7 @@ fn check_raw_passes_last(order: &[PassId], passes: &[PassDecl]) -> Result<(), Gr
 /// only reading an unversioned resource can offer.
 ///
 /// *Writers in registration order* breaks the one tie data flow cannot: the
-/// tonemap pass and the egui overlay both write the swapchain image and neither
+/// tonemap pass and the game's UI both write the swapchain image and neither
 /// reads the other's result, so nothing but the author's intent says which lands
 /// on top. A mature graph versions the resource on each write and lets the data
 /// dependency order them; v1 takes registration order instead, which is the same

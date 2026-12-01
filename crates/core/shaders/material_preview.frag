@@ -40,8 +40,8 @@ void main() {
         }
     }
     float samples = float(SUPERSAMPLE * SUPERSAMPLE);
-    // egui blends premultiplied colour in gamma space, so the edge is
-    // premultiplied there. The target encodes on store, which is undone here so
-    // the stored bytes are exactly that gamma-space value.
+    // Premultiplied in gamma space, which is how a UI composites an image over
+    // its panel. The target encodes on store, which is undone here so the
+    // stored bytes are exactly that gamma-space value.
     f_color = vec4(linear_from_srgb(encoded / samples), coverage / samples);
 }

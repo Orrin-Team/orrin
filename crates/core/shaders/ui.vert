@@ -21,7 +21,7 @@ const vec2 CORNERS[6] = vec2[](
     vec2(0.0, 1.0), vec2(1.0, 0.0), vec2(1.0, 1.0)
 );
 
-// The exact curve, not the overlay's: a game's colours are what it asked for.
+// The exact curve, not the gizmo's: a game's colours are what it asked for.
 vec3 linear_from_srgb(vec3 srgb) {
     bvec3 cutoff = lessThan(srgb, vec3(0.04045));
     vec3 lower = srgb / vec3(12.92);

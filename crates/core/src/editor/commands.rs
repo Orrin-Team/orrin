@@ -1,13 +1,13 @@
 //! Every command the editor has a key for, in one table: its id, its label,
 //! the group it is listed under, its default chords and when it stands aside.
-//! The keys `panels::shortcuts` answers, the text beside a menu entry, a
-//! tooltip's "(Ctrl+P)", the Keys page in Settings and the command palette are
-//! all read from here, so a key and the text that names it cannot disagree.
+//! The keys a view answers, the text beside a menu entry, the Keys page in
+//! Settings and the command palette are all read from here, so a key and the
+//! text that names it cannot disagree.
 //!
 //! **An id is persisted.** It is how `[keys]` in the user's `settings.toml`
 //! names a command, so renaming one silently forgets that binding for everyone
 //! who changed it: a loud break, which the test pinning the ids makes so. The
-//! label is free to change.
+//! label is free to change. So is a chord's written form, which `chord` keeps.
 //!
 //! **Deviations only.** [`Keys`] holds the commands bound to something other
 //! than their defaults, by id, as the rest of the settings file does; a new
@@ -15,35 +15,27 @@
 //! does not know is kept, so a newer engine's binding survives an older one
 //! saving the file, and a chord that does not read costs that one binding.
 //!
-//! **The most specific chord wins a press.** egui matches Ctrl+Z whether or not
-//! Shift is down, so Ctrl+Shift+Z has to reach redo rather than undo, and the
-//! pause and step chords pause and step rather than play. Each press goes to
-//! the binding with the most modifiers among those it matches
-//! ([`Keys::best`]), whatever order the table lists them in; a binding that
-//! stands aside leaves the press where it was rather than handing it to a
-//! less specific one.
-//!
-//! **The window sends copy, cut and paste as events, never as keys** (see
-//! `egui_winit`), so [`press`] reads those three as Command+C, X and V with
-//! whatever else is held. That is what lets Copy be rebound like any command.
+//! **The most specific chord wins a press.** A press matches a chord with
+//! Shift or Alt down that the chord does not name, so Ctrl+Shift+Z has to
+//! reach redo rather than undo, and the pause and step chords pause and step
+//! rather than play. Each press goes to the binding with the most modifiers
+//! among those it matches ([`Keys::best`]), whatever order the table lists
+//! them in; a binding that stands aside leaves the press where it was rather
+//! than handing it to a less specific one.
 //!
 //! **What is not a command stays out.** The fly camera's WASD/QE and mouse
-//! buttons, F1 (the overlay toggle, which `app.rs` reads before egui exists in
-//! the frame), the hierarchy's arrow keys and every key inside a text field
-//! keep their places: none is a command anyone looks up by name, and the
-//! arrows come in Shift pairs that would double the table for nothing. A
-//! chord the camera, F1 or the arrows answer is refused as a binding
-//! ([`reserved`]), so a key never quietly does two things; inside a field, a
-//! command's key stands aside instead ([`Focus`]).
+//! buttons, the hierarchy's arrow keys and every key inside a text field keep
+//! their places: none is a command anyone looks up by name, and the arrows
+//! come in Shift pairs that would double the table for nothing. A chord the
+//! camera or the arrows answer is refused as a binding ([`reserved`]), so a
+//! key never quietly does two things; inside a field, a command's key stands
+//! aside instead ([`Focus`]).
 
 use std::collections::BTreeMap;
 
-use egui::{Key, KeyboardShortcut, Modifiers};
 use serde::{Deserialize, Serialize};
 
-/// A key with the modifiers held for it. egui's own, so that
-/// [`egui::Context::format_shortcut`] names it right on every platform.
-pub type Chord = KeyboardShortcut;
+pub use super::chord::{Chord, Key, Modifiers, chord_text, parse_chord};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Command {
@@ -132,7 +124,7 @@ pub struct Spec {
     /// The first is the one a menu shows.
     pub keys: &'static [Chord],
     pub focus: Focus,
-    /// Read by the tool under the pointer rather than by `panels::shortcuts`:
+    /// Read by the tool under the pointer rather than by the view's shortcuts:
     /// Rename is the asset browser's over the browser and the tree's over the
     /// tree.
     pub local: bool,
@@ -144,7 +136,7 @@ const CMD_SHIFT: Modifiers = Modifiers::COMMAND.plus(Modifiers::SHIFT);
 const CMD_ALT: Modifiers = Modifiers::COMMAND.plus(Modifiers::ALT);
 
 const fn chord(modifiers: Modifiers, key: Key) -> Chord {
-    KeyboardShortcut::new(modifiers, key)
+    Chord::new(modifiers, key)
 }
 
 const fn spec(
@@ -454,16 +446,15 @@ pub enum Refusal {
     Reserved(&'static str),
 }
 
-/// What a chord is kept for outside the table, if anything: the overlay
-/// toggle `app.rs` reads ahead of egui, the fly camera's keys, which it takes
-/// with Shift for speed but never with Ctrl, Alt or Cmd, and the hierarchy's
-/// arrows, which it takes with Shift to extend the selection.
+/// What a chord is kept for outside the table, if anything: the fly camera's
+/// keys, which it takes with Shift for speed but never with Ctrl, Alt or Cmd,
+/// and the hierarchy's arrows, which it takes with Shift to extend the
+/// selection.
 pub fn reserved(chord: Chord) -> Option<&'static str> {
     let Modifiers {
         alt, ctrl, command, ..
     } = chord.modifiers;
-    match chord.logical_key {
-        Key::F1 => Some("shows and hides the editor"),
+    match chord.key {
         Key::W | Key::A | Key::S | Key::D | Key::Q | Key::E if !(alt || ctrl || command) => {
             Some("flies the camera while the right button is held")
         }
@@ -570,43 +561,11 @@ impl Keys {
         }
         best
     }
-
-    /// Whether `command`'s chord was pressed this frame. For a [`Spec::local`]
-    /// command, which the tool under the pointer reads without taking.
-    pub fn pressed(&self, input: &egui::InputState, command: Command) -> bool {
-        input
-            .events
-            .iter()
-            .any(|event| self.runs(event, input.modifiers, command))
-    }
-
-    /// Take the first press of `command`'s chord this frame; whether there was one.
-    pub fn take(&self, input: &mut egui::InputState, command: Command) -> bool {
-        let held = input.modifiers;
-        match input
-            .events
-            .iter()
-            .position(|event| self.runs(event, held, command))
-        {
-            Some(at) => {
-                input.events.remove(at);
-                true
-            }
-            None => false,
-        }
-    }
-
-    fn runs(&self, event: &egui::Event, held: Modifiers, command: Command) -> bool {
-        press(event, held)
-            .and_then(|press| self.best(press))
-            .is_some_and(|(best, _)| best == command)
-    }
 }
 
-/// Whether a press of `press` is one of `chord`, as egui's `consume_key`
-/// decides it: Shift and Alt the chord does not name may be down too.
+/// Whether a press of `press` is one of `chord`: see [`Modifiers::matches`].
 fn matches(press: Chord, chord: Chord) -> bool {
-    press.logical_key == chord.logical_key && press.modifiers.matches_logically(chord.modifiers)
+    press.key == chord.key && press.modifiers.matches(chord.modifiers)
 }
 
 fn weight(chord: Chord) -> u8 {
@@ -615,101 +574,8 @@ fn weight(chord: Chord) -> u8 {
         ctrl,
         shift,
         command,
-        ..
     } = chord.modifiers;
     [alt, ctrl, shift, command].into_iter().map(u8::from).sum()
-}
-
-/// What the key in `event` is as a chord, with `held` being the modifiers
-/// down this frame: a key going down, or one of the window's clipboard
-/// events. Ctrl is folded into Command where the two are the same key.
-pub fn press(event: &egui::Event, held: Modifiers) -> Option<Chord> {
-    let clipboard = |key| Some(chord(normalised(held).plus(CMD), key));
-    match event {
-        egui::Event::Key {
-            key,
-            pressed: true,
-            modifiers,
-            ..
-        } => Some(chord(normalised(*modifiers), *key)),
-        egui::Event::Copy => clipboard(Key::C),
-        egui::Event::Cut => clipboard(Key::X),
-        egui::Event::Paste(_) => clipboard(Key::V),
-        _ => None,
-    }
-}
-
-/// The modifiers a chord is kept with: Command for the platform's command
-/// key, and Ctrl only where that is a different key, as on a Mac.
-pub fn normalised(modifiers: Modifiers) -> Modifiers {
-    let ctrl_is_command = modifiers.command && !modifiers.mac_cmd;
-    Modifiers {
-        alt: modifiers.alt,
-        ctrl: modifiers.ctrl && !ctrl_is_command,
-        shift: modifiers.shift,
-        mac_cmd: false,
-        command: modifiers.command,
-    }
-}
-
-/// `command`'s chord as the menus show it, or nothing when it has none.
-pub fn text(ctx: &egui::Context, keys: &Keys, command: Command) -> String {
-    keys.primary(command)
-        .map_or_else(String::new, |chord| ctx.format_shortcut(&chord))
-}
-
-/// A tooltip naming the chord: "Play (Ctrl+P)", or the words alone.
-pub fn hint(ctx: &egui::Context, keys: &Keys, command: Command, words: &str) -> String {
-    match keys.primary(command) {
-        Some(chord) => format!("{words} ({})", ctx.format_shortcut(&chord)),
-        None => words.to_owned(),
-    }
-}
-
-/// How a chord is written in the settings file: `Command+Shift+Z`. Command
-/// rather than Ctrl or Cmd, because it is the platform's command key on each,
-/// and the key by egui's name for it.
-pub fn chord_text(chord: Chord) -> String {
-    let Modifiers {
-        alt,
-        ctrl,
-        shift,
-        command,
-        ..
-    } = chord.modifiers;
-    let mut text = String::new();
-    for (held, name) in [
-        (command, "Command"),
-        (ctrl, "Ctrl"),
-        (alt, "Alt"),
-        (shift, "Shift"),
-    ] {
-        if held {
-            text.push_str(name);
-            text.push('+');
-        }
-    }
-    text.push_str(chord.logical_key.name());
-    text
-}
-
-/// The reverse of [`chord_text`]. Ctrl reads as Command except on a Mac,
-/// where they are two keys.
-pub fn parse_chord(text: &str) -> Option<Chord> {
-    let mut parts: Vec<&str> = text.split('+').map(str::trim).collect();
-    let key = Key::from_name(parts.pop()?)?;
-    let mut modifiers = NONE;
-    for part in parts {
-        modifiers = modifiers.plus(match part {
-            "Command" | "Cmd" => CMD,
-            "Ctrl" | "Control" if cfg!(target_os = "macos") => Modifiers::CTRL,
-            "Ctrl" | "Control" => CMD,
-            "Alt" | "Option" => Modifiers::ALT,
-            "Shift" => Modifiers::SHIFT,
-            _ => return None,
-        });
-    }
-    Some(chord(modifiers, key))
 }
 
 impl Serialize for Keys {
@@ -873,8 +739,8 @@ mod tests {
         assert_eq!(keys.holder(chord(CMD, Key::C)), Some(Command::Duplicate));
     }
 
-    /// egui matches Ctrl+Z with Shift down too; the more specific binding
-    /// takes the press, wherever the table lists it.
+    /// Ctrl+Z matches with Shift down too; the more specific binding takes
+    /// the press, wherever the table lists it.
     #[test]
     fn a_press_goes_to_the_most_specific_chord_it_matches() {
         let keys = Keys::default();
@@ -898,7 +764,7 @@ mod tests {
             keys.best(chord(CMD, Key::P)).map(|(c, _)| c),
             Some(Command::Play)
         );
-        // As egui's own matching does: an extra Shift still reaches Ctrl+D.
+        // An extra Shift still reaches Ctrl+D.
         assert_eq!(
             keys.best(chord(CMD_SHIFT, Key::D)).map(|(c, _)| c),
             Some(Command::Duplicate)

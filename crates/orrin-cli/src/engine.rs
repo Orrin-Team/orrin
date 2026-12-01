@@ -22,16 +22,44 @@ pub enum Launcher {
         /// run at the speed the game will, and the dev profile compiles the
         /// engine itself at opt-level 1 with debug assertions on.
         release: bool,
+        /// The package run: see [`Program::package`].
+        package: &'static str,
     },
+}
+
+/// Which of a checkout's programs a command starts. An installed engine is one
+/// executable, so this decides only what a checkout runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Program {
+    /// What a person works on a project in: the GPUI editor where it runs,
+    /// which is macOS for now, and the player — the engine binary, which plays
+    /// the project — everywhere else.
+    Editor,
+    /// The engine binary itself, for what only it does: `orrin test`'s
+    /// headless run.
+    Engine,
+}
+
+impl Program {
+    pub fn package(self) -> &'static str {
+        match self {
+            Self::Editor if cfg!(target_os = "macos") => EDITOR_PACKAGE,
+            Self::Editor | Self::Engine => ENGINE_EXE,
+        }
+    }
 }
 
 impl Engine {
     pub fn command(&self) -> Command {
         match &self.launcher {
             Launcher::Exe(exe) => Command::new(exe),
-            Launcher::Cargo { root, release } => {
+            Launcher::Cargo {
+                root,
+                release,
+                package,
+            } => {
                 let mut cmd = Command::new("cargo");
-                cmd.args(["run", "-p", "orrin-core"]);
+                cmd.args(["run", "-p", package]);
                 if *release {
                     cmd.arg("--release");
                 }
@@ -51,6 +79,7 @@ impl Engine {
 }
 
 const ENGINE_EXE: &str = "orrin-core";
+const EDITOR_PACKAGE: &str = "orrin-editor";
 const ENGINE_ENV: &str = "ORRIN_ENGINE";
 pub const BINDINGS_ENV: &str = "ORRIN_SCRIPT_DIR";
 
@@ -64,7 +93,10 @@ pub const BINDINGS_ENV: &str = "ORRIN_SCRIPT_DIR";
 /// below would be unreachable for contributors, who would silently get whatever
 /// stale `target/debug/orrin-core` happened to exist rather than a rebuild of
 /// what they are editing.
-pub fn find(start: &Path, release: bool) -> Result<Engine, String> {
+///
+/// `program` decides what a checkout runs; an installed or named engine is run
+/// as it is.
+pub fn find(start: &Path, release: bool, program: Program) -> Result<Engine, String> {
     if let Some(value) = std::env::var_os(ENGINE_ENV) {
         let exe = PathBuf::from(value);
         if !exe.is_file() {
@@ -90,13 +122,18 @@ pub fn find(start: &Path, release: bool) -> Result<Engine, String> {
     }
 
     if let Some(root) = find_checkout(start) {
+        let package = program.package();
         return Ok(Engine {
             origin: format!(
-                "the {} engine from the checkout at {}",
+                "the {} `{package}` from the checkout at {}",
                 if release { "release" } else { "dev" },
                 root.display()
             ),
-            launcher: Launcher::Cargo { root, release },
+            launcher: Launcher::Cargo {
+                root,
+                release,
+                package,
+            },
         });
     }
 
@@ -295,11 +332,12 @@ pub fn launch_hub() -> Result<(), String> {
 mod tests {
     use super::*;
 
-    fn args(release: bool) -> Vec<String> {
+    fn args(release: bool, program: Program) -> Vec<String> {
         let engine = Engine {
             launcher: Launcher::Cargo {
                 root: PathBuf::from("/orrin"),
                 release,
+                package: program.package(),
             },
             origin: String::new(),
         };
@@ -376,15 +414,26 @@ mod tests {
         assert!(!unbuilt.join(ANALYZER_DLL).exists());
     }
 
-    /// The editor `orrin run` opens from a checkout is the optimised engine,
-    /// and the dev build is there when asked for.
+    /// The editor `orrin run` opens from a checkout is the optimised build,
+    /// and the dev build is there when asked for. It is the GPUI editor where
+    /// that runs and the player elsewhere, while `orrin test` always runs the
+    /// engine binary, the one with a headless test mode.
     #[test]
     fn a_checkout_engine_runs_in_release_unless_asked_for_dev() {
-        let release = args(true);
+        let release = args(true, Program::Editor);
         assert!(release.iter().any(|arg| arg == "--release"), "{release:?}");
-        assert_eq!(&release[..3], ["run", "-p", "orrin-core"]);
+        let editor = if cfg!(target_os = "macos") {
+            "orrin-editor"
+        } else {
+            "orrin-core"
+        };
+        assert_eq!(&release[..3], ["run", "-p", editor]);
+        assert_eq!(
+            &args(true, Program::Engine)[..3],
+            ["run", "-p", "orrin-core"]
+        );
 
-        let dev = args(false);
+        let dev = args(false, Program::Editor);
         assert!(!dev.iter().any(|arg| arg == "--release"), "{dev:?}");
     }
 }

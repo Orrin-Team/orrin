@@ -11,26 +11,18 @@ orrin-script = { workspace = true, optional = true }
 orrin-build = { workspace = true, optional = true }
 orrin-shaderc = { workspace = true, optional = true }
 orrin-ecs.workspace = true
-# `egui` turns on the registry's inspector vtable entry. No new dependency:
-# egui is already below.
-orrin-registry = { workspace = true, features = ["egui"] }
+orrin-registry.workspace = true
 vulkano.workspace = true
 winit.workspace = true
 glam.workspace = true
 gltf.workspace = true
 image.workspace = true
-egui.workspace = true
-egui-winit.workspace = true
-rfd.workspace = true
-pollster.workspace = true
-# SVG image loader for the editor's logo. egui renders no SVG itself.
-egui_extras = { version = "0.31", features = ["svg"] }
 serde.workspace = true
 # The remote's request and response bodies. Already in the tree through
 # orrin-project and gltf.
 serde_json = "1"
-# User themes are hand-authored TOML; editor preferences are machine-written RON
-# (a dock layout is a tree of enums, which TOML cannot express).
+# The user's settings are hand-editable TOML; editor preferences are
+# machine-written RON, as every `editor.ron` already on disk is.
 toml.workspace = true
 ron = "0.10"
 sysinfo = "0.33"
@@ -50,10 +42,8 @@ bytemuck = { version = "1", features = ["derive"] }
 # The engine-owned synchronisation vocabulary in `gfx::graph`. Already in the
 # tree through vulkano and winit; naming it here adds no crate.
 bitflags = "2"
-# The in-game UI's TrueType rasteriser (`gfx::ui`). Already in the tree through
-# epaint, with the same features, so naming it here adds no crate.
+# The in-game UI's TrueType rasteriser (`gfx::ui`).
 ab_glyph = "0.2"
-egui_dock = { version = "0.16", features = ["serde"] }
 rayon = { workspace = true }
 tracing.workspace = true
 gilrs = "0.11.2"
@@ -119,8 +109,7 @@ shader-compiler = ["dep:orrin-shaderc"]
 # out, and warnings and errors are also written to a log file beside the
 # executable — see `logging::LogConfig::for_this_build`. The game is found from
 # the `orrin.json` beside the executable rather than from the working
-# directory, its assets open from the pack, and it starts playing with the
-# editor out of the frame (`App::shipped_project`).
+# directory and its assets open from the pack (`App::shipped_project`).
 export = ["tracing/max_level_info"]
 # AMD FSR as the temporal upscaler, through AMD's signed runtime loaded at run
 # time on Vulkan on Windows (`gfx/vulkan/fsr.rs`). Off by default: it does

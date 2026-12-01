@@ -11,6 +11,7 @@ pub mod gfx;
 pub mod logging;
 pub mod physics;
 pub mod profile;
+pub mod runtime;
 pub mod scene;
 #[cfg(feature = "scripting")]
 pub mod scripting;

@@ -11,8 +11,15 @@ jobs:
   build-and-test:
     runs-on: ubuntu-latest
     # CMake 4 reached this image too; see the `windows` job.
+    #
+    # The glslang shaderc-sys 0.8.3 builds from source uses `uint32_t` without
+    # including <cstdint>, which the image's newer GCC no longer brings in
+    # through another header; the include is forced rather than shaderc
+    # upgraded, because the built-in shaders compile through that crate and a
+    # new compiler is a change to every one of them.
     env:
       CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+      CXXFLAGS: "-include cstdint"
     steps:
       - uses: actions/checkout@v4
 
@@ -26,11 +33,18 @@ jobs:
       #
       # libasound2 is the audio device's: rodio opens it through cpal, whose
       # Linux backend is ALSA, and alsa-sys finds the library with pkg-config.
-      - name: Install shaderc, gamepad and audio build dependencies
+      #
+      # The rest are GPUI's, for orrin-hub: xkbcommon and its X11 half for the
+      # keyboard, libxcb for x11rb's connection, fontconfig for font lookup, and
+      # freetype so freetype-sys links the system's rather than compiling its
+      # own. Wayland and Vulkan are opened at run time, so neither is needed
+      # to build.
+      - name: Install shaderc, gamepad, audio and GPUI build dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y cmake ninja-build python3 build-essential git \
-            pkg-config libudev-dev libasound2-dev
+            pkg-config libudev-dev libasound2-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libfontconfig-dev libfreetype-dev
 
       # Nightly, to match rust-toolchain.toml. The file alone would be enough —
       # cargo honours it and fetches the channel itself — but then this step

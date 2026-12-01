@@ -95,12 +95,17 @@ whichever machine produced it.
 
 ### `orrin run [--release] [--dev] [--no-build] [--project DIR] [-- ARGS…]`
 
-`orrin build`, then launch the engine with its working directory set to the
-project root — which is how the engine finds the project, since it walks up
-from cwd for `orrin.toml`. `--no-build` launches what is already compiled.
+`orrin build`, then launch the editor with its working directory set to the
+project root — which is how it finds the project, since it walks up from cwd
+for `orrin.toml`. `--no-build` launches what is already compiled.
 
-From an engine checkout the engine is built with `--release`, so the editor runs
-at the speed the game will; the first launch compiles it, later ones reuse it.
+From an engine checkout that is the GPUI editor, `cargo run -p orrin-editor`,
+on macOS — the only platform it runs on for now — and the player,
+`cargo run -p orrin-core`, elsewhere, which plays the project from its start
+scene with no editor. An installed or `$ORRIN_ENGINE` engine is run as it is.
+
+From a checkout it is built with `--release`, so the editor runs at the speed
+the game will; the first launch compiles it, later ones reuse it.
 `--dev` runs the dev build instead, which compiles faster and runs slower.
 `--release` is about the *scripts*: it builds them in Release, which strips
 `Debug.DrawLine` and friends, so leave it off while editing.
@@ -227,7 +232,7 @@ test run prints is captured into the tool's result. The tools:
 | `asset_find` | yes | the asset index by kind and path: id, load state, import error |
 | `console_read` | yes | console entries from a cursor, at a minimum level |
 | `frame_stats` | yes | the run banner, frame and GPU time, and the profiler's CPU phases and GPU passes |
-| `screenshot` | yes | the game as a player sees it (`view: game`, the default), the scene alone (`view: scene`), or the editor's window as the developer sees it (`view: editor`), as a PNG image no larger than `max_size` (default 1024) |
+| `screenshot` | yes | the game as a player sees it (`view: game`, the default), the scene alone (`view: scene`), or the editor's viewport with its marks and none of its panels (`view: editor`), as a PNG image no larger than `max_size` (default 1024) |
 | `scene_edit` | yes | a labelled batch of ops — set, add or remove a component, spawn, despawn, reparent — as one undo step, all or none; edit mode only |
 | `editor_command` | yes | play, pause, step, stop, save, open or create a scene, undo, redo, reload scripts, select, frame, and while the game plays load a scene (additively or not) and unload one; answered once the effect is seen |
 | `game_input` | yes | playtest the running game: keys, mouse, gamepad and actions by name, step by step, released when the call ends; answered with frames and game seconds elapsed and the warnings logged |
@@ -298,8 +303,9 @@ In order, because a wrong guess here is near-invisible:
    beside the CLI. That pairing is what an exported build lays down.
 3. **An engine checkout** above the project or above the CLI itself (with the
    CLI's path canonicalized first, so a symlink on `$PATH` still points into
-   the checkout) → `cargo run --release -p orrin-core` (without `--release`
-   under `orrin run --dev`).
+   the checkout) → `cargo run --release -p orrin-editor` on macOS and
+   `-p orrin-core` elsewhere for `orrin run` and `editor_open`, and
+   `-p orrin-core` for `orrin test` (without `--release` under `--dev`).
 4. **`orrin-core` alone** beside the CLI.
 
 Step 2 requires the bindings specifically so that a cargo `target/` directory —

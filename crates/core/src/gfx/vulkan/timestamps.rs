@@ -414,7 +414,6 @@ fn readable(state: SlotState, recorded: u64, open: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gfx::graph::PassKind;
     use crate::gfx::vulkan::bloom::{MAX_BLOOM_MIPS, mip_count};
     use crate::gfx::vulkan::frame::{FrameConfig, declare};
 
@@ -510,15 +509,9 @@ mod tests {
         };
         let frame = declare(config).expect("the busiest frame must compile");
 
-        // Raw passes own their submission and are never timed, so they do not
-        // draw from the pool. Each segment's whole-frame pair does.
-        let timed = frame.graph.segments().len()
-            + frame
-                .graph
-                .order()
-                .iter()
-                .filter(|&&id| frame.graph.pass_kind(id) != PassKind::Raw)
-                .count();
+        // Every pass draws a pair from the pool, and so does each segment's
+        // whole-frame pair.
+        let timed = frame.graph.segments().len() + frame.graph.order().len();
 
         assert!(
             timed <= MAX_PASSES,

@@ -13,8 +13,8 @@
 //! so a default the engine changes later reaches everyone who never set it.
 //! All defaults is an empty file, or none.
 //!
-//! **The directory is handed in, never looked up.** `app.rs` resolves it for
-//! the windowed editor and nothing else does, so a test, a capture or the perf
+//! **The directory is handed in, never looked up.** The editor's `main` and a
+//! development run of `app.rs` resolve it and nothing else does, so a test, a capture or the perf
 //! harness never runs under the settings of whoever started it. `None` reads
 //! and writes nothing. The engine's own defaults — `PresentSettings` above all,
 //! which every recorded measurement assumes — are therefore unchanged; only the
@@ -29,22 +29,23 @@
 //! `settings.toml.bad` rather than written over. A key this build does not know
 //! is ignored, so an older engine still opens after a newer one wrote the file.
 //!
-//! **Panels edit `EditorState::settings`** and [`SettingsStore::settle`], at
-//! the end of every editor frame, applies what changed and keeps it. Blender's
-//! path and the live link reach the asset database only once `app.rs` has
-//! called [`SettingsStore::drive_blender`], so no test binds the user's port. The UI
-//! scale is egui's zoom factor rather than its pixels per point, because the
-//! zoom multiplies the display's own scale, which `egui_winit` refreshes when
-//! the window moves to another screen; a fixed pixels per point would be wrong
-//! on the second one.
+//! **Panels edit `EditorState::settings`** and [`SettingsStore::settle_model`],
+//! at the end of every editor frame, applies what changed and keeps it.
+//! Blender's path and the live link reach the asset database only once the
+//! editor has called [`SettingsStore::drive_blender`], so no test binds the
+//! user's port. The UI scale is a multiple of the display's own scale rather
+//! than a pixel ratio, so it stays right when the window moves to another
+//! screen. [`Appearance`] keeps every field a saved file may hold, the theme
+//! and the scale among them, whether or not the editor reading it applies
+//! them, so a file another build wrote loads and saves back unchanged.
 //!
 //! **Startup is read before there is an editor.** The backend, the worker
 //! threads, validation and the log floor were environment variables alone,
-//! read once as the process starts, so `App::run` opens the store first —
-//! before the log stream exists, which is why [`SettingsStore::open`] hands
-//! back what it has to say instead of logging it. They apply on restart:
-//! `EditorState::started_with` keeps what this run began with, and the
-//! Settings tab counts the difference.
+//! read once as the process starts, so `App::run` and the editor's `main` open
+//! the store first — before the log stream exists, which is why
+//! [`SettingsStore::open`] hands back what it has to say instead of logging
+//! it. They apply on restart: `EditorState::started_with` keeps what this run
+//! began with, and the Settings tab counts the difference.
 
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
@@ -55,7 +56,6 @@ use serde::{Deserialize, Serialize};
 
 use super::state::EditorState;
 pub use super::state::IconTints;
-use super::theme::ThemeSet;
 pub use crate::camera_controller::FlyCamera;
 use crate::gfx::BackendChoice;
 use crate::scene::{LogLevel, PresentSettings, VsyncMode};
@@ -68,6 +68,8 @@ pub const BLENDER_ENV: &str = "ORRIN_BLENDER";
 pub const REMOTE_ENV: &str = "ORRIN_REMOTE";
 const BAD: &str = "settings.toml.bad";
 const THEMES: &str = "themes";
+/// What `Appearance::theme` being `None` names.
+pub const BUILT_IN_THEME: &str = "orrin-dark";
 
 pub const UI_SCALE: RangeInclusive<f32> = 0.75..=2.0;
 pub const FLY_SPEED: RangeInclusive<f32> = 0.1..=500.0;
@@ -431,7 +433,7 @@ impl Settings {
 
 impl Appearance {
     pub fn theme_name(&self) -> &str {
-        self.theme.as_deref().unwrap_or(super::theme::BUILT_IN)
+        self.theme.as_deref().unwrap_or(BUILT_IN_THEME)
     }
 }
 
@@ -665,7 +667,7 @@ impl SettingsStore {
         if self.found {
             return;
         }
-        if let Some(theme) = theme.filter(|theme| theme != super::theme::BUILT_IN) {
+        if let Some(theme) = theme.filter(|theme| theme != BUILT_IN_THEME) {
             self.applied.appearance.theme = Some(theme);
         }
         if let Some(icons) = icons {
@@ -674,31 +676,25 @@ impl SettingsStore {
         self.save();
     }
 
-    /// Makes what the session runs with what the editor state says, then
-    /// keeps it once the pointer lets go rather than on every frame a slider
-    /// is dragged through.
+    /// Makes what the session runs with what the editor state says: apply what
+    /// changed in `state.settings` to the world and the autosave, and keep it
+    /// once `pointer_down` lets go rather than on every frame a slider is
+    /// dragged through. Returns the appearance before and after when anything
+    /// changed, for the view to restyle by.
     ///
     /// Two resource reads and one comparison a frame, of `Settings` against the
     /// copy last applied. Derived equality over numbers, strings and enums
     /// never allocates; the copy is cloned only when the two differ, and
     /// `sanitise` runs first so a NaN cannot keep them different forever.
-    pub(super) fn settle(
+    pub fn settle_model(
         &mut self,
-        ctx: &egui::Context,
         world: &World,
         state: &mut EditorState,
-        themes: &mut ThemeSet,
-    ) {
+        pointer_down: bool,
+    ) -> Option<(Appearance, Appearance)> {
         if !self.pushed {
             self.applied.apply_to_world(world);
             self.pushed = true;
-        }
-        // Restyling mid-frame would leave the panels already drawn on the old
-        // palette, so a pick is a request the editor drains after them.
-        if let Some(name) = state.take_theme_request()
-            && themes.names().any(|known| known == name)
-        {
-            state.settings.appearance.theme = (name != super::theme::BUILT_IN).then_some(name);
         }
         let settings = &mut state.settings;
         // The Profiler's present mode and the Scripts panel's checkbox edit
@@ -716,15 +712,10 @@ impl SettingsStore {
             settings.scripting.reload_after_rebuild = status.auto_reload;
         }
 
+        let mut changed = None;
         if *settings != self.applied {
             settings.sanitise();
-            let (old, new) = (&self.applied.appearance, &settings.appearance);
-            if new.theme != old.theme && themes.select(new.theme_name()) {
-                super::theme::apply(ctx, themes.active());
-            }
-            if new.ui_scale != old.ui_scale {
-                ctx.set_zoom_factor(new.ui_scale);
-            }
+            changed = Some((self.applied.appearance.clone(), settings.appearance.clone()));
             state.autosave.configure(settings.saving.every());
             settings.apply_to_world(world);
             self.applied.clone_from(settings);
@@ -736,9 +727,10 @@ impl SettingsStore {
                 state.link_error.clone_from(&self.link_error);
             }
         }
-        if self.unsaved && !ctx.input(|input| input.pointer.any_down()) {
+        if self.unsaved && !pointer_down {
             self.save();
         }
+        changed
     }
 
     /// Hand the asset database Blender's path and the live link now, and
@@ -777,24 +769,18 @@ impl SettingsStore {
         handed.clone_from(want);
     }
 
-    /// What applies before the first frame: the theme, the scale and autosave.
-    /// The world's half waits for the first [`settle`](Self::settle).
-    pub(super) fn begin(
-        &self,
-        ctx: &egui::Context,
-        state: &mut EditorState,
-        themes: &mut ThemeSet,
-    ) {
+    /// Hand `state` the settings as saved, for the panels to edit, and the
+    /// autosave its interval. Before the first frame; the world's half waits
+    /// for the first [`settle_model`](Self::settle_model).
+    pub fn begin_model(&self, state: &mut EditorState) {
         state.settings.clone_from(&self.applied);
         state.started_with.clone_from(&self.applied.startup);
         state.link_error.clone_from(&self.link_error);
-        themes.select(self.applied.appearance.theme_name());
-        ctx.set_zoom_factor(self.applied.appearance.ui_scale);
         state.autosave.configure(self.applied.saving.every());
     }
 
     /// Keeps a change still waiting on the pointer, as the editor closes.
-    pub(super) fn flush(&mut self) {
+    pub fn flush(&mut self) {
         if self.unsaved {
             self.save();
         }
@@ -850,7 +836,6 @@ impl SettingsStore {
 mod tests {
     use super::*;
     use crate::editor::state::EditorState;
-    use crate::editor::theme::ThemeSet;
 
     /// A scratch directory, removed when dropped.
     struct Scratch(PathBuf);
@@ -881,7 +866,7 @@ mod tests {
 
     fn world() -> World {
         let mut world = World::default();
-        crate::App::install_default_resources(&mut world);
+        crate::runtime::Runtime::install_default_resources(&mut world);
         world
     }
 
@@ -890,26 +875,9 @@ mod tests {
         store: &mut SettingsStore,
         world: &World,
         state: &mut EditorState,
-        themes: &mut ThemeSet,
         pointer_down: bool,
     ) {
-        let ctx = egui::Context::default();
-        let pos = egui::pos2(10.0, 10.0);
-        let mut events = vec![egui::Event::PointerMoved(pos)];
-        if pointer_down {
-            events.push(egui::Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed: true,
-                modifiers: Default::default(),
-            });
-        }
-        ctx.begin_pass(egui::RawInput {
-            events,
-            ..Default::default()
-        });
-        store.settle(&ctx, world, state, themes);
-        let _ = ctx.end_pass();
+        store.settle_model(world, state, pointer_down);
     }
 
     fn unusual() -> Settings {
@@ -937,7 +905,7 @@ mod tests {
         let world = world();
         let mut state = EditorState::default();
         state.settings = settings;
-        settle(store, &world, &mut state, &mut ThemeSet::default(), false);
+        settle(store, &world, &mut state, false);
     }
 
     #[test]
@@ -1107,12 +1075,11 @@ mod tests {
         let dir = Scratch::new("pointer");
         let world = world();
         let mut store = dir.store().0;
-        let mut themes = ThemeSet::default();
         let mut state = EditorState::default();
         state.settings.viewport.fly_speed = 9.0;
-        settle(&mut store, &world, &mut state, &mut themes, true);
+        settle(&mut store, &world, &mut state, true);
         assert!(!dir.file().exists(), "not while a slider is held");
-        settle(&mut store, &world, &mut state, &mut themes, false);
+        settle(&mut store, &world, &mut state, false);
         assert_eq!(dir.store().0.current().viewport.fly_speed, 9.0);
     }
 
@@ -1120,12 +1087,11 @@ mod tests {
     fn a_change_reaches_the_world_and_the_editors_own_state() {
         let world = world();
         let mut store = SettingsStore::open(None).0;
-        let mut themes = ThemeSet::default();
         let mut state = EditorState::default();
         state.settings.display.vsync = VsyncMode::Mailbox;
         state.settings.saving.autosave = false;
         state.settings.scripting.reload_after_rebuild = false;
-        settle(&mut store, &world, &mut state, &mut themes, false);
+        settle(&mut store, &world, &mut state, false);
 
         assert_eq!(
             world.resource::<PresentSettings>().vsync,
@@ -1155,13 +1121,7 @@ mod tests {
         let mut store = dir.store().0;
         let mut state = EditorState::default();
         state.settings = store.current().clone();
-        settle(
-            &mut store,
-            &world,
-            &mut state,
-            &mut ThemeSet::default(),
-            false,
-        );
+        settle(&mut store, &world, &mut state, false);
         assert_eq!(
             *world.resource::<PresentSettings>(),
             unusual().display.present()
@@ -1235,11 +1195,10 @@ mod tests {
 
     #[test]
     fn only_a_rebound_command_is_written_and_it_reads_back() {
-        use super::super::commands::{Command, Keys};
-        use egui::{Key, KeyboardShortcut, Modifiers};
+        use super::super::commands::{Chord, Command, Key, Keys, Modifiers};
         let dir = Scratch::new("keys-written");
         let mut settings = Settings::default();
-        let shifted = KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::D);
+        let shifted = Chord::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::D);
         settings
             .keys
             .bind(Command::Duplicate, Some(0), shifted)
@@ -1267,7 +1226,7 @@ mod tests {
     /// build saving does not take it from the newer one.
     #[test]
     fn a_binding_this_build_cannot_use_does_not_fail_the_load() {
-        use super::super::commands::Command;
+        use super::super::commands::{Chord, Command, Key, Modifiers};
         let dir = Scratch::new("keys-unknown");
         std::fs::write(
             dir.file(),
@@ -1287,10 +1246,7 @@ mod tests {
         assert_eq!(keys.chords(Command::Paste), Command::Paste.defaults());
         assert_eq!(
             keys.chords(Command::Frame),
-            [egui::KeyboardShortcut::new(
-                egui::Modifiers::COMMAND,
-                egui::Key::L
-            )],
+            [Chord::new(Modifiers::COMMAND, Key::L)],
             "one chord may be written without the list"
         );
 

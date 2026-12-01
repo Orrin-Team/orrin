@@ -40,7 +40,7 @@ fn a_reader_is_scheduled_after_its_writer_whatever_order_they_were_registered_in
 }
 
 /// Registration order is the tiebreak, and it has to be honoured exactly: the
-/// tonemap pass and the egui overlay both write the swapchain image with no data
+/// tonemap pass and the game's UI both write the swapchain image with no data
 /// dependency between them, so nothing else decides which one lands on top.
 #[test]
 fn two_writers_of_one_resource_run_in_registration_order() {
@@ -56,12 +56,12 @@ fn two_writers_of_one_resource_run_in_registration_order() {
         .access(target, Access::ColorAttachment)
         .build();
     builder
-        .pass("overlay", PassKind::Raw)
+        .pass("ui", PassKind::Inline)
         .access(target, Access::ColorAttachment)
         .build();
 
     let graph = compile(builder).unwrap();
-    assert_eq!(names(&graph), vec!["scene", "overlay"]);
+    assert_eq!(names(&graph), vec!["scene", "ui"]);
 }
 
 #[test]
@@ -437,41 +437,6 @@ fn an_import_is_left_in_its_declared_exit_layout() {
     assert_eq!(barrier.old_layout, ImageLayout::ColorAttachmentOptimal);
     assert_eq!(barrier.new_layout, ImageLayout::PresentSrc);
     assert_eq!(barrier.src_stages, PipelineStages::COLOR_ATTACHMENT_OUTPUT);
-}
-
-/// v1 records the frame as one command buffer and runs raw passes on the future
-/// after it, so an inline pass scheduled behind one has nowhere to go. The
-/// constraint is checked rather than assumed: discovering it as a submission
-/// failure means reading a vulkano resource-tracking error instead of a sentence
-/// naming both passes.
-#[test]
-fn an_inline_pass_after_a_raw_one_is_rejected_by_name() {
-    let mut builder = GraphBuilder::new();
-    let target = builder.import_image(
-        "target",
-        image(),
-        ImageLayout::Undefined,
-        ImageLayout::PresentSrc,
-    );
-    let scratch = builder.create_image("scratch", image());
-    builder
-        .pass("overlay", PassKind::Raw)
-        .access(target, Access::ColorAttachment)
-        .access(scratch, Access::ColorAttachment)
-        .build();
-    builder
-        .pass("after", PassKind::Inline)
-        .access(scratch, Access::Sampled)
-        .access(target, Access::ColorAttachment)
-        .build();
-
-    assert_eq!(
-        compile(builder).unwrap_err(),
-        GraphError::RawPassNotLast {
-            raw: "overlay",
-            followed_by: "after",
-        }
-    );
 }
 
 /// A dispatch runs outside any render pass, so a compute pass has nothing to
@@ -940,10 +905,6 @@ fn segments_cover_every_slot_in_order() {
         .access(graded, Access::Sampled)
         .access(target, Access::ColorAttachment)
         .build();
-    builder
-        .pass("overlay", PassKind::Raw)
-        .access(target, Access::ColorAttachment)
-        .build();
 
     let graph = compile(builder).unwrap();
     let mut next = 0;
@@ -952,8 +913,6 @@ fn segments_cover_every_slot_in_order() {
         next = segment.passes.end;
     }
     assert_eq!(next, graph.order().len());
-    // The raw pass belongs to the trailing graphics segment: it submits itself,
-    // and it submits on the queue the tonemap it draws over ran on.
     assert_eq!(graph.segments().last().unwrap().queue, Queue::Graphics);
 }
 

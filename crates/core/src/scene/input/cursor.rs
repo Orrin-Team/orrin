@@ -6,7 +6,8 @@
 //! which grabs it while the right button is held, is the other reason it may
 //! be. Both go through [`wants_grab`], so neither releases the other's grab.
 //! In the editor, Escape drops the request, as Unity's does, so a locked game
-//! can always be got out of; a shipped game decides about Escape itself.
+//! can always be got out of; a game with no editor — exported, or run by the
+//! player — decides about Escape itself.
 //!
 //! **An agent's click never takes the developer's pointer.** A request raised
 //! on a frame whose only presses were the virtual device's — an agent's

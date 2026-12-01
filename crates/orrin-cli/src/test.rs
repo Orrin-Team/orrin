@@ -35,7 +35,7 @@ pub fn test(
     format: Format,
 ) -> Result<i32, String> {
     let (project, bindings) = run::prepare(args, no_build, &mut crate::build::Log::Terminal)?;
-    let engine = engine::find(project.root(), !dev)?;
+    let engine = engine::find(project.root(), !dev, engine::Program::Engine)?;
     let mut command = command(&project, bindings.as_deref(), &engine, filter, format);
 
     // To stderr, so that stdout under `--format json` is the engine's report.

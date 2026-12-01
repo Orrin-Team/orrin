@@ -15,8 +15,7 @@ use objc2_foundation::NSRange;
 use objc2_metal::{
     MTLBuffer, MTLDevice, MTLOrigin, MTLPixelFormat, MTLRegion, MTLResourceOptions,
     MTLSamplerAddressMode, MTLSamplerBorderColor, MTLSamplerDescriptor, MTLSize, MTLStorageMode,
-    MTLTexture, MTLTextureDescriptor, MTLTextureSwizzle, MTLTextureSwizzleChannels, MTLTextureType,
-    MTLTextureUsage,
+    MTLTexture, MTLTextureDescriptor, MTLTextureType, MTLTextureUsage,
 };
 
 use super::convert::{may_be_memoryless, pixel_format, sampler_state, texture_usage};
@@ -25,7 +24,7 @@ use crate::gfx::format::{Format, SampleCount};
 use crate::gfx::graph::ImageUsage;
 use crate::gfx::rhi::{
     BlockKind, BufferDesc, BufferId, Feature, MemoryLocation, SamplerDesc, SamplerId, TextureDesc,
-    TextureDimension, TextureSwizzle, TextureViewId,
+    TextureDimension, TextureViewId,
 };
 
 /// Every offset a buffer is bound at is a multiple of this, which is the
@@ -39,9 +38,6 @@ impl MtlDriver {
 
     pub fn supports(&self, feature: Feature) -> bool {
         match feature {
-            // Every Apple GPU family 7 device blits and filters every format the
-            // engine renders to.
-            Feature::CoverageTexture => true,
             Feature::BlockCompression => self.device.supportsBCTextureCompression(),
             Feature::RayTracing => false,
         }
@@ -198,38 +194,7 @@ impl MtlDriver {
     }
 
     pub fn create_texture(&self, desc: &TextureDesc) -> TextureViewId {
-        self.create_texture_swizzled(desc, TextureSwizzle::Identity)
-    }
-
-    pub fn create_texture_swizzled(
-        &self,
-        desc: &TextureDesc,
-        swizzle: TextureSwizzle,
-    ) -> TextureViewId {
         let texture = self.new_texture(desc);
-        let texture = match swizzle {
-            TextureSwizzle::Identity => texture,
-            TextureSwizzle::CoverageToWhite => {
-                let channels = MTLTextureSwizzleChannels {
-                    red: MTLTextureSwizzle::Red,
-                    green: MTLTextureSwizzle::Red,
-                    blue: MTLTextureSwizzle::Red,
-                    alpha: MTLTextureSwizzle::Green,
-                };
-                // SAFETY: the whole level and slice ranges of the texture just
-                // made, in a format the swizzle applies to.
-                unsafe {
-                    texture.newTextureViewWithPixelFormat_textureType_levels_slices_swizzle(
-                        texture.pixelFormat(),
-                        texture.textureType(),
-                        NSRange::new(0, texture.mipmapLevelCount()),
-                        NSRange::new(0, texture.arrayLength().max(1)),
-                        channels,
-                    )
-                }
-                .expect("failed to create a swizzled view")
-            }
-        };
         self.insert_texture(texture)
     }
 

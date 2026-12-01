@@ -809,9 +809,6 @@ fn frame_stats(world: &World, params: &Value) -> Result<Value, String> {
         "memory_bytes": stats.memory_bytes(),
         "vram_used": stats.vram_used(),
         "vram_total": stats.vram_total(),
-        "overlay": world
-            .get_resource::<crate::scene::Diagnostics>()
-            .is_some_and(|diagnostics| diagnostics.overlay),
         "profiling": crate::profile::is_enabled(),
         "gpu_pass_timings": per_pass,
         "cpu": lane(crate::profile::Lane::Cpu),
@@ -919,7 +916,7 @@ mod tests {
         let mut registry = Registry::new();
         crate::scene::register_components(&mut registry);
         let mut world = World::default();
-        crate::App::install_default_resources(&mut world);
+        crate::runtime::Runtime::install_default_resources(&mut world);
         let scene = |name: &str, id: &str| {
             orrin_registry::parse(&format!(
                 "orrin-scene 4 min-reader 4\n\nentity {id} \"{name}\"\n"

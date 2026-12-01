@@ -83,10 +83,10 @@ impl InputState {
         }
     }
 
-    /// `egui_wants` is the editor's claim on the event: presses it wants are
-    /// ignored (typing in a panel isn't game input), but releases are always
-    /// honored so keys never stick.
-    pub fn on_window_event(&mut self, event: &WindowEvent, egui_wants: bool) {
+    /// `ui_wants` is a UI's claim on the event: presses it wants are ignored
+    /// (typing in a panel isn't game input), but releases are always honored
+    /// so keys never stick.
+    pub fn on_window_event(&mut self, event: &WindowEvent, ui_wants: bool) {
         match event {
             WindowEvent::KeyboardInput {
                 event:
@@ -102,7 +102,7 @@ impl InputState {
                 };
                 match state {
                     ElementState::Pressed => {
-                        if !egui_wants {
+                        if !ui_wants {
                             self.press(key);
                         }
                     }
@@ -114,7 +114,7 @@ impl InputState {
                     return;
                 };
                 if state.is_pressed() {
-                    if !egui_wants {
+                    if !ui_wants {
                         self.press_mouse_button(index);
                     }
                 } else {
@@ -122,7 +122,7 @@ impl InputState {
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                if !egui_wants {
+                if !ui_wants {
                     self.scroll_wheel(match delta {
                         MouseScrollDelta::LineDelta(x, y) => (*x, *y),
                         // A trackpad reports pixels; the editor camera reads
@@ -132,22 +132,36 @@ impl InputState {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
-                self.cursor = (position.x as f32, position.y as f32);
+                self.move_cursor((position.x as f32, position.y as f32));
             }
-            WindowEvent::Focused(focused) => {
-                self.focused = *focused;
-                if !focused {
-                    self.clear_held();
-                }
-            }
+            WindowEvent::Focused(focused) => self.set_focused(*focused),
             _ => {}
         }
     }
 
     pub fn on_device_event(&mut self, event: &DeviceEvent) {
         if let DeviceEvent::MouseMotion { delta: (dx, dy) } = event {
-            self.mouse_delta.0 += *dx as f32;
-            self.mouse_delta.1 += *dy as f32;
+            self.add_mouse_motion((*dx as f32, *dy as f32));
+        }
+    }
+
+    /// The pointer is at `at`, in window coordinates (physical pixels).
+    pub fn move_cursor(&mut self, at: (f32, f32)) {
+        self.cursor = at;
+    }
+
+    /// Raw device motion, unaccelerated and still reported while the cursor is
+    /// locked, which is what a look reads.
+    pub fn add_mouse_motion(&mut self, (dx, dy): (f32, f32)) {
+        self.mouse_delta.0 += dx;
+        self.mouse_delta.1 += dy;
+    }
+
+    /// The window gained or lost focus. Losing it lets go of everything real.
+    pub fn set_focused(&mut self, focused: bool) {
+        self.focused = focused;
+        if !focused {
+            self.clear_held();
         }
     }
 

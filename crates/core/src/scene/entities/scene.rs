@@ -95,7 +95,7 @@ pub fn build_default_scene(world: &mut World, backend: &mut impl RenderBackend) 
     // The corner cube on the camera's right as the scene opens, so Play is
     // enough to hear a sound and where it is, and flying round the grid moves
     // it between the ears. Built rather than read from a file: the demo has no
-    // asset database (see `App::open_asset_database`), so its sound is named
+    // asset database (see `Runtime::open_asset_database`), so its sound is named
     // the way the library's meshes are. A sound on an existing cube moves no
     // pixel of any capture.
     let chime_id = AssetId::named("sound", "chime");

@@ -30,10 +30,11 @@
 //! dragging a slider or the sphere costs one 640² draw and one 320² resolve a
 //! frame.
 //!
-//! **Who it is for.** Each editor view that shows one — the inspector's
-//! Material section, the Import tab's material, the Shader tab's — is a
-//! [`Viewer`] with images
-//! and a schedule of its own, so two views can show two materials at once. A
+//! **Who it is for.** Each editor view that shows one — an inspector's
+//! material, an asset's import page, a shader being written — is a [`Viewer`]
+//! with images and a schedule of its own, so two views can show two materials
+//! at once. A view reads its picture back with
+//! `VulkanRenderer::read_material_preview`. A
 //! frame redraws at most one of them, taking turns when both are due, which
 //! keeps the passes in the graph to one pair however many views there are.
 //!
@@ -42,12 +43,11 @@
 //! sky the surface reflects and the side of its textures in view, never which
 //! way the terminator falls.
 //!
-//! **Why three output images.** The overlay samples the result in a submission
-//! of its own after the frame, which the next frame does not wait for; on the
-//! async-compute path it is also drawn a frame late, over the frame before.
-//! A write therefore goes to the image that neither of the last two writes
-//! went to, and the overlay is handed the image its own frame wrote. With the
-//! overlay's run-ahead bound of two, that image is never one still being read.
+//! **Why three output images.** The result is read after the frame, which the
+//! next frame does not wait for, and on the async-compute path a frame's last
+//! segment is submitted a frame late. A write therefore goes to the image that
+//! neither of the last two writes went to, so with two frames in flight the
+//! image a reader is handed is never one still being written.
 //!
 //! Blended and transmissive materials are shaded as their surface alone: what
 //! shows through glass is a queue this preview does not run.
@@ -59,7 +59,6 @@ use glam::{Mat4, Vec3};
 use super::cull::Variant;
 use super::forward::{ForwardPass, ForwardSets, NeutralBlocks};
 use super::hdr::HDR_WIDE_FORMAT;
-use super::overlay::UserTexture;
 use super::swapchain::DEPTH_FORMAT;
 use crate::gfx::format::{Format, SampleCount};
 use crate::gfx::graph::ImageUsage;
@@ -95,11 +94,6 @@ pub enum Viewer {
 
 impl Viewer {
     pub const ALL: [Self; VIEWERS] = [Self::Inspector, Self::Browser, Self::Shader];
-
-    /// The egui texture the view paints its sphere with.
-    pub fn texture(self) -> egui::TextureId {
-        UserTexture::MaterialPreview(self).id()
-    }
 }
 
 const VIEWERS: usize = 3;
@@ -134,9 +128,6 @@ pub struct Subject {
 
 /// One request per [`Viewer`], indexed by it.
 pub type Subjects = [Option<Subject>; VIEWERS];
-
-/// Each view's picture as the overlay samples it.
-pub(super) type Lent = [Option<(egui::TextureId, TextureViewId)>; VIEWERS];
 
 /// The side, in points, to show a preview wanted at `points`: no larger than
 /// [`SIZE`] pixels at this display's density.
@@ -353,7 +344,7 @@ pub(super) struct PreviewFrame {
 #[derive(Default)]
 struct Slot {
     outputs: Option<[TextureViewId; OUTPUTS]>,
-    /// The output the overlay samples, and the one written before it.
+    /// The output a reader is handed, and the one written before it.
     shown: usize,
     previous: usize,
     schedule: Schedule,
@@ -468,16 +459,11 @@ impl MaterialPreviewPass {
         }
     }
 
-    /// What the overlay samples for `viewer`: the last output a frame wrote,
-    /// or nothing before its first redraw.
+    /// What a reader is handed for `viewer`: the last output a frame wrote, or
+    /// nothing before its first redraw.
     pub(super) fn shown(&self, viewer: Viewer) -> Option<TextureViewId> {
         let slot = &self.slots[viewer as usize];
         Some(slot.outputs?[slot.shown])
-    }
-
-    /// Every view's picture, as the overlay is lent them.
-    pub(super) fn lent(&self) -> Lent {
-        Viewer::ALL.map(|viewer| Some((viewer.texture(), self.shown(viewer)?)))
     }
 
     pub(super) fn record_sphere(&self, encoder: &mut Encoder, frame: &PreviewFrame) {

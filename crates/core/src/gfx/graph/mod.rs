@@ -51,8 +51,6 @@
 //! - **Recompiled on structure change, not per frame.** Toggling SSAO or
 //!   resizing rebuilds the graph; drawing a different number of objects does
 //!   not.
-//! - **One escape hatch**, [`PassKind::Raw`], for a pass that owns its own
-//!   submission. egui is the only user.
 //!
 //! # What the plan is, and is not, today
 //!

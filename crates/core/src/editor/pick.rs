@@ -12,9 +12,10 @@
 //! into the world-aligned one culling uses. An affine map keeps the ray's
 //! parameter, so the hit distances still compare across entities.
 
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec2, Vec3, vec2};
 use orrin_ecs::{Entity, World};
 
+use crate::editor::flat::Rect;
 use crate::scene::{
     AudioListener, AudioSource, Camera, CameraComponent, Light, Locked, MeshBounds, MeshHandle,
     Parent, WorldTransform,
@@ -22,7 +23,7 @@ use crate::scene::{
 
 /// The ray through `ndc` (−1 to 1, y down, as the scene's projection has it):
 /// its start on the near plane, and a direction reaching the far plane.
-pub fn ray(camera: &Camera, aspect: f32, ndc: egui::Vec2) -> (Vec3, Vec3) {
+pub fn ray(camera: &Camera, aspect: f32, ndc: Vec2) -> (Vec3, Vec3) {
     let inverse = camera.view_projection(aspect).inverse();
     let near = inverse.project_point3(Vec3::new(ndc.x, ndc.y, crate::gfx::depth::NEAR));
     let far = inverse.project_point3(Vec3::new(ndc.x, ndc.y, crate::gfx::depth::FAR));
@@ -172,10 +173,10 @@ pub fn each_camera(world: &World, mut visit: impl FnMut(Entity, Mat4, &CameraCom
 }
 
 /// Where a world point lands on `screen`, in points, through `view_proj`.
-pub fn to_screen(view_proj: Mat4, screen: egui::Rect, point: Vec3) -> egui::Pos2 {
+pub fn to_screen(view_proj: Mat4, screen: Rect, point: Vec3) -> Vec2 {
     let ndc = view_proj.project_point3(point);
     screen.min
-        + egui::vec2(
+        + vec2(
             (ndc.x * 0.5 + 0.5) * screen.width(),
             (ndc.y * 0.5 + 0.5) * screen.height(),
         )
@@ -184,13 +185,8 @@ pub fn to_screen(view_proj: Mat4, screen: egui::Rect, point: Vec3) -> egui::Pos2
 /// What is under `pointer`: the nearest of the meshes the ray from it enters,
 /// the markers within [`MARKER_REACH`] of it and the cameras whose wireframe
 /// is.
-pub fn pick_at(
-    world: &World,
-    camera: &Camera,
-    screen: egui::Rect,
-    pointer: egui::Pos2,
-) -> Option<Entity> {
-    let ndc = (pointer - screen.min) / screen.size() * 2.0 - egui::Vec2::splat(1.0);
+pub fn pick_at(world: &World, camera: &Camera, screen: Rect, pointer: Vec2) -> Option<Entity> {
+    let ndc = (pointer - screen.min) / screen.size() * 2.0 - Vec2::splat(1.0);
     let (origin, direction) = ray(camera, screen.aspect_ratio(), ndc);
     let view_proj = camera.view_projection(screen.aspect_ratio());
     let mut nearest = mesh_hit(world, origin, direction);
@@ -235,13 +231,8 @@ pub fn pick_at(
 /// Where the ray from `pointer` first meets a mesh: the point on the nearest
 /// bounds it enters, which is what a drop on the scene stands on. Markers and
 /// cameras have no surface and are passed through.
-pub fn surface_at(
-    world: &World,
-    camera: &Camera,
-    screen: egui::Rect,
-    pointer: egui::Pos2,
-) -> Option<Vec3> {
-    let ndc = (pointer - screen.min) / screen.size() * 2.0 - egui::Vec2::splat(1.0);
+pub fn surface_at(world: &World, camera: &Camera, screen: Rect, pointer: Vec2) -> Option<Vec3> {
+    let ndc = (pointer - screen.min) / screen.size() * 2.0 - Vec2::splat(1.0);
     let (origin, direction) = ray(camera, screen.aspect_ratio(), ndc);
     mesh_hit(world, origin, direction).map(|(t, _)| origin + direction * t)
 }
@@ -312,7 +303,7 @@ mod tests {
     fn the_ray_through_the_centre_leaves_the_camera_forwards() {
         let camera = Camera::default();
         let forward = (camera.target - camera.position).normalize();
-        let (origin, direction) = ray(&camera, 16.0 / 9.0, egui::Vec2::ZERO);
+        let (origin, direction) = ray(&camera, 16.0 / 9.0, Vec2::ZERO);
         assert!((origin - (camera.position + forward * camera.near)).length() < 1e-3);
         assert!(direction.normalize().dot(forward) > 0.999);
         assert!((direction.length() - (camera.far - camera.near)).abs() < 1.0);
@@ -354,17 +345,17 @@ mod tests {
         );
     }
 
-    fn screen() -> egui::Rect {
-        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 900.0))
+    fn screen() -> Rect {
+        Rect::from_min_size(Vec2::ZERO, vec2(1600.0, 900.0))
     }
 
     /// Where `point` lands on screen through the default camera.
-    fn on_screen(point: Vec3) -> egui::Pos2 {
+    fn on_screen(point: Vec3) -> Vec2 {
         let screen = screen();
         let ndc = Camera::default()
             .view_projection(screen.aspect_ratio())
             .project_point3(point);
-        egui::pos2(
+        vec2(
             (ndc.x * 0.5 + 0.5) * screen.width(),
             (ndc.y * 0.5 + 0.5) * screen.height(),
         )
@@ -382,9 +373,9 @@ mod tests {
         let mut world = world();
         let lamp = light(&mut world, Vec3::ZERO);
         let camera = Camera::default();
-        let near = on_screen(Vec3::ZERO) + egui::vec2(4.0, 0.0);
+        let near = on_screen(Vec3::ZERO) + vec2(4.0, 0.0);
         assert_eq!(pick_at(&world, &camera, screen(), near), Some(lamp));
-        let far = on_screen(Vec3::ZERO) + egui::vec2(30.0, 0.0);
+        let far = on_screen(Vec3::ZERO) + vec2(30.0, 0.0);
         assert_eq!(pick_at(&world, &camera, screen(), far), None);
     }
 

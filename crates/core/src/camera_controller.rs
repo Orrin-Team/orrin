@@ -23,7 +23,7 @@
 
 use glam::{Quat, Vec3};
 use winit::event::{DeviceEvent, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
-use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
+use winit::keyboard::PhysicalKey;
 
 use crate::scene::Camera;
 
@@ -82,6 +82,16 @@ impl Default for FlyCamera {
     }
 }
 
+/// The modifier keys held, which turn a fly key into a shortcut and a left
+/// drag into an orbit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Modifiers {
+    pub control: bool,
+    pub alt: bool,
+    /// Command on a Mac, the Windows key elsewhere.
+    pub command: bool,
+}
+
 #[derive(Default)]
 struct Keys {
     forward: bool,
@@ -102,7 +112,7 @@ pub struct CameraController {
     orbiting: bool,
     panning: bool,
     keys: Keys,
-    modifiers: ModifiersState,
+    modifiers: Modifiers,
     look_delta: (f32, f32),
     /// Cursor travel since the last update while orbiting or panning, in
     /// window pixels.
@@ -128,7 +138,7 @@ impl Default for CameraController {
             orbiting: false,
             panning: false,
             keys: Keys::default(),
-            modifiers: ModifiersState::empty(),
+            modifiers: Modifiers::default(),
             look_delta: (0.0, 0.0),
             drag: (0.0, 0.0),
             cursor: None,
@@ -162,17 +172,23 @@ impl CameraController {
         self.looking
     }
 
-    /// `egui_wants` presses are ignored, but releases are always honored so keys
-    /// and look mode never get stuck.
-    pub fn process_window_event(&mut self, event: &WindowEvent, egui_wants: bool) {
+    /// Presses a UI over the window wants (`ui_wants`) are ignored, but
+    /// releases are always honored so keys and look mode never get stuck.
+    pub fn process_window_event(&mut self, event: &WindowEvent, ui_wants: bool) {
         match event {
             WindowEvent::MouseInput { button, state, .. } => {
-                self.button(*button, state.is_pressed(), egui_wants);
+                let index = match button {
+                    MouseButton::Left => 0,
+                    MouseButton::Right => 1,
+                    MouseButton::Middle => 2,
+                    _ => return,
+                };
+                self.mouse_button(index, state.is_pressed(), ui_wants);
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor_moved(position.x as f32, position.y as f32);
             }
-            WindowEvent::CursorLeft { .. } => self.cursor = None,
+            WindowEvent::CursorLeft { .. } => self.cursor_left(),
             WindowEvent::KeyboardInput {
                 event:
                     KeyEvent {
@@ -181,33 +197,47 @@ impl CameraController {
                         ..
                     },
                 ..
-            } => self.key(*code, state.is_pressed(), egui_wants),
-            WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
+            } => {
+                if let Some(key) = crate::scene::input::keys::key_from_winit(*code) {
+                    self.key(key, state.is_pressed(), ui_wants);
+                }
+            }
+            WindowEvent::ModifiersChanged(modifiers) => {
+                let state = modifiers.state();
+                self.set_modifiers(Modifiers {
+                    control: state.control_key(),
+                    alt: state.alt_key(),
+                    command: state.super_key(),
+                });
+            }
             WindowEvent::MouseWheel { delta, .. } => {
                 let notches = match delta {
                     MouseScrollDelta::LineDelta(_, y) => *y,
                     MouseScrollDelta::PixelDelta(p) => p.y as f32 / 50.0,
                 };
-                self.wheel(notches, egui_wants);
+                self.wheel(notches, ui_wants);
             }
             _ => {}
         }
     }
 
-    fn button(&mut self, button: MouseButton, pressed: bool, egui_wants: bool) {
-        let free = pressed && !egui_wants && !self.game_cursor;
+    /// A mouse button went down or up: 0 left, 1 right, 2 middle, as
+    /// `InputState` numbers them. `ui_wants` is the editor's claim on a press.
+    pub fn mouse_button(&mut self, button: u32, pressed: bool, ui_wants: bool) {
+        let free = pressed && !ui_wants && !self.game_cursor;
         match button {
-            MouseButton::Right => self.looking = pressed && !egui_wants,
-            MouseButton::Left => {
-                self.orbiting = free && self.modifiers.alt_key();
+            1 => self.looking = pressed && !ui_wants,
+            0 => {
+                self.orbiting = free && self.modifiers.alt;
                 self.orbit_pivot = None;
             }
-            MouseButton::Middle => self.panning = free,
+            2 => self.panning = free,
             _ => {}
         }
     }
 
-    fn cursor_moved(&mut self, x: f32, y: f32) {
+    /// The cursor is at `x`, `y` in window pixels.
+    pub fn cursor_moved(&mut self, x: f32, y: f32) {
         if let Some((from_x, from_y)) = self.cursor
             && (self.orbiting || self.panning)
         {
@@ -217,10 +247,19 @@ impl CameraController {
         self.cursor = Some((x, y));
     }
 
-    fn wheel(&mut self, notches: f32, egui_wants: bool) {
-        if !egui_wants && !self.game_cursor {
+    pub fn cursor_left(&mut self) {
+        self.cursor = None;
+    }
+
+    /// Notches of the wheel, positive away from the user.
+    pub fn wheel(&mut self, notches: f32, ui_wants: bool) {
+        if !ui_wants && !self.game_cursor {
             self.scroll += notches;
         }
+    }
+
+    pub fn set_modifiers(&mut self, modifiers: Modifiers) {
+        self.modifiers = modifiers;
     }
 
     /// Whether this frame's update reads the pivot, so the selection's centre
@@ -266,30 +305,35 @@ impl CameraController {
             .or_else(|| ground(position, forward).map(depth))
     }
 
-    fn key(&mut self, code: KeyCode, pressed: bool, egui_wants: bool) {
-        let shortcut =
-            self.modifiers.control_key() || self.modifiers.alt_key() || self.modifiers.super_key();
-        if pressed && (egui_wants || shortcut) {
+    /// An engine key code went down or up; see `scene::input::keys`.
+    pub fn key(&mut self, code: u32, pressed: bool, ui_wants: bool) {
+        let shortcut = self.modifiers.control || self.modifiers.alt || self.modifiers.command;
+        if pressed && (ui_wants || shortcut) {
             return;
         }
-        match code {
-            KeyCode::KeyW => self.keys.forward = pressed,
-            KeyCode::KeyS => self.keys.back = pressed,
-            KeyCode::KeyA => self.keys.left = pressed,
-            KeyCode::KeyD => self.keys.right = pressed,
-            KeyCode::KeyE => self.keys.up = pressed,
-            KeyCode::KeyQ => self.keys.down = pressed,
-            KeyCode::ShiftLeft | KeyCode::ShiftRight => self.keys.fast = pressed,
+        match crate::scene::input::keys::key_name(code) {
+            Some("W") => self.keys.forward = pressed,
+            Some("S") => self.keys.back = pressed,
+            Some("A") => self.keys.left = pressed,
+            Some("D") => self.keys.right = pressed,
+            Some("E") => self.keys.up = pressed,
+            Some("Q") => self.keys.down = pressed,
+            Some("LeftShift" | "RightShift") => self.keys.fast = pressed,
             _ => {}
         }
     }
 
     pub fn process_device_event(&mut self, event: &DeviceEvent) {
-        if let DeviceEvent::MouseMotion { delta: (dx, dy) } = event
-            && self.looking
-        {
-            self.look_delta.0 += *dx as f32;
-            self.look_delta.1 += *dy as f32;
+        if let DeviceEvent::MouseMotion { delta: (dx, dy) } = event {
+            self.mouse_motion(*dx as f32, *dy as f32);
+        }
+    }
+
+    /// Raw device motion, which turns the view while the look is held.
+    pub fn mouse_motion(&mut self, dx: f32, dy: f32) {
+        if self.looking {
+            self.look_delta.0 += dx;
+            self.look_delta.1 += dy;
         }
     }
 
@@ -414,6 +458,11 @@ fn forward_dir(yaw: f32, pitch: f32) -> Vec3 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use winit::keyboard::ModifiersState;
+
+    fn w() -> u32 {
+        crate::scene::input::keys::key_by_name("W").unwrap()
+    }
 
     fn camera() -> Camera {
         Camera {
@@ -428,7 +477,7 @@ mod tests {
     fn w_without_the_look_held_does_not_move() {
         let mut controller = CameraController::new();
         let mut camera = camera();
-        controller.key(KeyCode::KeyW, true, false);
+        controller.key(w(), true, false);
         controller.update(&mut camera, 0.5);
         assert_eq!(camera.position, Vec3::ZERO);
     }
@@ -440,12 +489,12 @@ mod tests {
         let mut controller = CameraController::new();
         let mut camera = camera();
         controller.looking = true;
-        controller.key(KeyCode::KeyW, true, false);
+        controller.key(w(), true, false);
         controller.looking = false;
         controller.update(&mut camera, 0.5);
         assert_eq!(camera.position, Vec3::ZERO, "drifted after the look");
 
-        controller.key(KeyCode::KeyW, false, true);
+        controller.key(w(), false, true);
         controller.looking = true;
         controller.update(&mut camera, 0.5);
         assert_eq!(camera.position, Vec3::ZERO, "W stuck down");
@@ -509,7 +558,7 @@ mod tests {
         };
         controller.set_selection_centre(Some(pivot));
         alt(&mut controller);
-        controller.button(MouseButton::Left, true, false);
+        controller.mouse_button(0, true, false);
         drag(&mut controller, (120.0, -60.0));
         controller.update(&mut camera, 0.016);
 
@@ -518,7 +567,7 @@ mod tests {
         assert!(camera.position.x < pivot.x - 0.5, "turned: {camera:?}");
         assert!(camera.position.y < pivot.y - 0.2, "and tilted: {camera:?}");
 
-        controller.button(MouseButton::Left, false, true);
+        controller.mouse_button(0, false, true);
         let stopped = camera.position;
         drag(&mut controller, (120.0, 0.0));
         controller.update(&mut camera, 0.016);
@@ -545,7 +594,7 @@ mod tests {
         let before = on_screen(&camera);
         let forward = (camera.target - camera.position).normalize();
 
-        controller.button(MouseButton::Middle, true, false);
+        controller.mouse_button(2, true, false);
         drag(&mut controller, (80.0, 40.0));
         controller.update(&mut camera, 0.016);
         let moved = on_screen(&camera) - before;
@@ -557,7 +606,7 @@ mod tests {
         assert!(turned.dot(forward) > 0.99999, "a pan does not turn");
         assert!((camera.position.z - 6.0).abs() < 1e-4, "nor dolly");
 
-        controller.button(MouseButton::Middle, false, true);
+        controller.mouse_button(2, false, true);
         let stopped = camera.position;
         drag(&mut controller, (80.0, 0.0));
         controller.update(&mut camera, 0.016);
@@ -620,15 +669,15 @@ mod tests {
         let mut controller = CameraController::new();
         let mut camera = Camera::default();
         alt(&mut controller);
-        controller.button(MouseButton::Left, true, true);
-        controller.button(MouseButton::Middle, true, true);
+        controller.mouse_button(0, true, true);
+        controller.mouse_button(2, true, true);
         drag(&mut controller, (120.0, 40.0));
         controller.update(&mut camera, 0.016);
         assert_eq!(camera.position, Camera::default().position, "over a tool");
 
         controller.set_game_cursor(true);
-        controller.button(MouseButton::Left, true, false);
-        controller.button(MouseButton::Middle, true, false);
+        controller.mouse_button(0, true, false);
+        controller.mouse_button(2, true, false);
         controller.wheel(1.0, false);
         drag(&mut controller, (120.0, 40.0));
         controller.update(&mut camera, 0.016);

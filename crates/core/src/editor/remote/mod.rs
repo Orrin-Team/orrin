@@ -44,10 +44,10 @@
 //!
 //! # In the frame
 //!
-//! **One point.** [`Remote::serve`] runs once a frame from `app.rs`, after the
-//! console drain — so `console_read` sees this frame's lines — and before the
-//! editor's UI, whether or not the overlay is drawn. Off it costs the check of
-//! an `Option`; on and idle, one atomic load, and neither allocates.
+//! **One point.** [`Remote::serve`] runs once a frame from the editor's frame,
+//! after the console drain — so `console_read` sees this frame's lines — and
+//! before the session applies what the editor's UI asked. Off it costs the
+//! check of an `Option`; on and idle, one atomic load, and neither allocates.
 //!
 //! **A budget.** At most [`BUDGET`] requests are answered a frame, oldest
 //! first; the rest wait for the next. A flood costs latency, not frame time,

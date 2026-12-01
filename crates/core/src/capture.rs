@@ -410,7 +410,7 @@ pub fn render(
         ..defaults
     };
     let aspect = settings.extent[0] as f32 / settings.extent[1] as f32;
-    let mut overlay = settings
+    let overlay = settings
         .wireframe
         .map(|wireframe| crate::gfx::vulkan::OverlayFrame {
             wireframe: Some(wireframe),
@@ -475,7 +475,7 @@ pub fn render(
             0,
             settings.shadows.then_some(&shadow_settings),
             None,
-            overlay.as_mut(),
+            overlay.as_ref(),
         );
     }
 

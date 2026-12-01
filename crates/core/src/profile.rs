@@ -111,7 +111,7 @@ impl Span {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Frame {
     pub index: u64,
     pub cpu: Vec<Span>,
@@ -233,6 +233,9 @@ macro_rules! profile_scope {
     };
 }
 
+/// `Clone` so a viewer can hold the frames it was showing while the ring
+/// carries on recording.
+#[derive(Clone)]
 pub struct Profiler {
     ring: VecDeque<Frame>,
     next_index: u64,

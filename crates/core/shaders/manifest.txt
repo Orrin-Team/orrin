@@ -49,8 +49,6 @@ oit_composite_comp compute oit_composite.comp
 outline_frag fragment outline.frag
 outline_mask_frag fragment outline_mask.frag
 outline_mask_vert vertex outline_mask.vert
-overlay_frag fragment overlay.frag
-overlay_vert vertex overlay.vert
 ray_debug_frag fragment ray_debug.frag
 path_trace_comp compute path_trace.comp ORRIN_FLAT_SURFACE=1
 prefilter_cube_frag fragment prefilter_cube.frag

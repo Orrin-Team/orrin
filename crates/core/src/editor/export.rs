@@ -346,6 +346,7 @@ mod tests {
     }
 
     /// Service `export` until it stops running, collecting what it logged.
+    #[cfg(unix)]
     fn finish(export: &mut Export) -> Vec<(LogLevel, String)> {
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut logged = Vec::new();

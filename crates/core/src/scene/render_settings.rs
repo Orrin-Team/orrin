@@ -224,7 +224,7 @@ mod tests {
 
     fn renderer() -> World {
         let mut world = World::new();
-        crate::App::install_default_resources(&mut world);
+        crate::runtime::Runtime::install_default_resources(&mut world);
         world
     }
 

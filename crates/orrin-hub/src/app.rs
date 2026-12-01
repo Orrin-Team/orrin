@@ -4,35 +4,81 @@
 //! Every action is an `orrin` command run as a [`Task`]. One task runs at a
 //! time — a second export while the first is compiling would fight over the
 //! same cargo lock — so the controls that would start another are disabled
-//! with the reason in their tooltip rather than queued.
+//! with the reason beside them rather than queued.
 //!
-//! A row opens its project when clicked anywhere but on one of its controls.
-//! That works only because the row's own click is sensed *before* the controls
-//! are laid out on it: egui gives a click to the last thing registered under
-//! the pointer, so a row sensed afterwards would take every click meant for
-//! its star, its platform and its menu.
+//! The layout is Unity Hub's and Godot's Project Manager's: a narrow column of
+//! pages, and a projects page that is one sortable table, a project a row,
+//! with creating and adding above it on the right. A row opens its project
+//! when clicked anywhere but on one of its controls, as in both. GPUI offers a
+//! press to every hitbox under the pointer, innermost first, so each control
+//! sits in a [`guarded`] cell that ends the press there; without it the row
+//! would open the project as its star was clicked.
+//!
+//! GPUI draws only when something calls `notify`, so a running task is polled
+//! by a timer that lives as long as the task runs, and the window redraws when
+//! a poll saw output or an ending. An idle hub does no work at all.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use egui::{Align, Color32, CornerRadius, Layout, Rect, RichText, Sense, Stroke, vec2};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::progress::Progress;
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{Disableable, Icon, Sizable, TitleBar, h_flex, v_flex};
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    AnyElement, App, ClipboardItem, Context, Div, Entity, FontWeight, Image, ImageFormat,
+    MouseButton, PathPromptOptions, Pixels, SharedString, Subscription, TestSupportExt as _,
+    UniformListScrollHandle, Window, actions, div, img, px, uniform_list,
+};
 use orrin_project::export::Platform;
 
 use crate::recents::{self, Details, Recent, Recents, Sort};
 use crate::task::{Kind, State, Task};
-use crate::theme::{self, glyph, icon};
+use crate::theme;
 
 const DOCS: &str = "https://orrinengine.com/docs/getting-started/";
 const ROADMAP: &str = "https://orrinengine.com/roadmap/";
 const GITHUB: &str = "https://github.com/Orrin-Team/orrin";
 const DISCORD: &str = "https://discord.gg/sY8YBGFmRy";
 
-/// Every control across the top of the projects panel.
-const CONTROL_HEIGHT: f32 = 32.0;
+const LOGO: &[u8] = include_bytes!("../../core/assets/logo.svg");
+
+/// Why a control that would start a task is off.
+const WAIT: &str = "Wait for the current task to finish";
 
 /// How stale a row's disk-read details may get before they are read again.
 const REFRESH: Duration = Duration::from_secs(3);
+/// How often a running task is asked for output and whether it has ended.
+const POLL: Duration = Duration::from_millis(100);
+
+/// One project row: a name over its path, as Unity Hub lists them.
+const ROW_HEIGHT: Pixels = px(56.);
+const STAR_W: Pixels = px(36.);
+const GIT_W: Pixels = px(32.);
+const PLATFORM_W: Pixels = px(140.);
+const VERSION_W: Pixels = px(120.);
+const MODIFIED_W: Pixels = px(120.);
+const MORE_W: Pixels = px(40.);
+
+actions!(hub, [CloseDialog]);
+
+/// Escape closes the new-project dialog, as clicking outside it does.
+pub fn bind(cx: &mut App) {
+    cx.bind_keys([gpui_kit::KeyBinding::new(
+        "escape",
+        CloseDialog,
+        Some("NewProject"),
+    )]);
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
@@ -42,10 +88,10 @@ enum Page {
 
 /// The new-project dialog, while it is open.
 struct Draft {
-    name: String,
+    name: Entity<InputState>,
     location: PathBuf,
     open_after: bool,
-    focused: bool,
+    _events: Subscription,
 }
 
 /// A line at the top of the page: what just happened, or what went wrong.
@@ -62,47 +108,82 @@ pub struct Hub {
     /// Every remembered project with what its row reads off the disk.
     rows: Vec<(Recent, Details)>,
     rows_read: Option<Instant>,
-    search: String,
+    /// `rows` as the table shows them: filtered and sorted, for the list to
+    /// draw by index.
+    shown: Vec<(Recent, Details)>,
+    search: Entity<InputState>,
     sort: Sort,
     ascending: bool,
     platform_filter: Option<Platform>,
     draft: Option<Draft>,
     task: Option<Task>,
+    /// Whether the poll timer is running; it stops itself with the task.
+    watching: bool,
+    /// `Task::received` at the last poll, so a poll that heard nothing new
+    /// does not redraw.
+    heard: usize,
     show_output: bool,
+    /// `Task::received` when the output last scrolled to its foot.
+    followed: usize,
+    output: UniformListScrollHandle,
     notice: Option<Notice>,
+    logo: Arc<Image>,
 }
 
 impl Hub {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        theme::install(&cc.egui_ctx);
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
+        cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
+        // Coming back from the editor is when a row's modified time moved.
+        cx.observe_window_activation(window, |this, _, cx| {
+            this.rows_read = None;
+            cx.notify();
+        })
+        .detach();
+        // GPUI ends the process on quit without dropping the views, so the
+        // task's own `Drop`, which stops an export or a build the user has
+        // walked away from, has to be run here.
+        cx.on_app_quit(|this, _| {
+            this.task = None;
+            async {}
+        })
+        .detach();
+
         let recents_file = recents::file();
         let recents = recents_file
             .as_deref()
             .map(Recents::load)
             .unwrap_or_default();
-        Self::with(recents, recents_file, find_cli())
-    }
-
-    fn with(recents: Recents, recents_file: Option<PathBuf>, cli: Result<PathBuf, String>) -> Self {
         Self {
             page: Page::Projects,
-            cli,
+            cli: find_cli(),
             recents,
             recents_file,
             rows: Vec::new(),
             rows_read: None,
-            search: String::new(),
+            shown: Vec::new(),
+            search,
             sort: Sort::Modified,
             ascending: false,
             platform_filter: None,
             draft: None,
             task: None,
+            watching: false,
+            heard: 0,
             show_output: false,
+            followed: 0,
+            output: UniformListScrollHandle::new(),
             notice: None,
+            logo: Arc::new(Image::from_bytes(ImageFormat::Svg, LOGO.to_vec())),
         }
     }
 
-    /// Write the list, and read every row again on the next frame.
+    /// Write the list, and read every row again on the next draw.
     fn save_recents(&mut self) {
         self.rows_read = None;
         if let Some(file) = &self.recents_file
@@ -135,7 +216,7 @@ impl Hub {
     }
 
     /// Start `orrin args…` as the current task.
-    fn run(&mut self, ctx: &egui::Context, args: Vec<OsString>, title: String, kind: Kind) {
+    fn run(&mut self, args: Vec<OsString>, title: String, kind: Kind, cx: &mut Context<Self>) {
         let cli = match &self.cli {
             Ok(cli) => cli.clone(),
             Err(error) => {
@@ -148,7 +229,47 @@ impl Hub {
         };
         self.notice = None;
         self.show_output = matches!(kind, Kind::Build);
-        self.task = Some(Task::spawn(&cli, &args, title, kind, ctx));
+        self.followed = 0;
+        self.heard = 0;
+        self.task = Some(Task::spawn(&cli, &args, title, kind));
+        self.watch(cx);
+        cx.notify();
+    }
+
+    fn watch(&mut self, cx: &mut Context<Self>) {
+        if self.watching {
+            return;
+        }
+        self.watching = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(POLL).await;
+                match this.update(cx, |hub, cx| hub.poll(cx)) {
+                    Ok(true) => {}
+                    _ => break,
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// One look at the running task. Returns whether to keep looking.
+    fn poll(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(task) = &mut self.task else {
+            self.watching = false;
+            return false;
+        };
+        let ended = task.poll();
+        let grew = task.received() != self.heard;
+        self.heard = task.received();
+        if ended {
+            self.finished(cx);
+        }
+        if ended || grew {
+            cx.notify();
+        }
+        self.watching = self.busy();
+        self.watching
     }
 
     fn name_of(&self, dir: &Path) -> String {
@@ -159,23 +280,22 @@ impl Hub {
         .name()
     }
 
-    fn open_in_editor(&mut self, ctx: &egui::Context, dir: &Path) {
+    fn open_in_editor(&mut self, dir: &Path, cx: &mut Context<Self>) {
         self.recents.touch(dir, recents::now());
         self.save_recents();
         let name = self.name_of(dir);
         self.run(
-            ctx,
             vec!["run".into(), "--project".into(), dir.into()],
             format!("Opening {name} in the editor"),
             Kind::Edit,
+            cx,
         );
     }
 
-    fn export(&mut self, ctx: &egui::Context, dir: &Path, platform: Platform) {
+    fn export(&mut self, dir: &Path, platform: Platform, cx: &mut Context<Self>) {
         let name = self.name_of(dir);
         let out = dir.join("exports").join(format!("{name}-{platform}"));
         self.run(
-            ctx,
             vec![
                 "export".into(),
                 "--project".into(),
@@ -185,38 +305,81 @@ impl Hub {
             ],
             format!("Exporting {name} for {}", platform_label(platform)),
             Kind::Export { platform, out },
+            cx,
         );
     }
 
-    fn build(&mut self, ctx: &egui::Context, dir: &Path) {
+    fn build(&mut self, dir: &Path, cx: &mut Context<Self>) {
         let name = self.name_of(dir);
         self.run(
-            ctx,
             vec!["build".into(), "--project".into(), dir.into()],
             format!("Building {name}'s scripts"),
             Kind::Build,
+            cx,
         );
     }
 
-    fn new_draft(&mut self) {
+    /// Open the dialog. Its field is made here, with the window the click
+    /// came through: an `InputState` needs its own window, and one reached
+    /// for through a window handle from inside a render silently fails.
+    fn new_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = cx.new(|cx| InputState::new(window, cx).placeholder("space-shooter"));
+        let events = cx.subscribe_in(
+            &name,
+            window,
+            |this, _, event: &InputEvent, _, cx| match event {
+                InputEvent::Change => cx.notify(),
+                InputEvent::PressEnter { .. } => this.create(cx),
+                _ => {}
+            },
+        );
+        name.update(cx, |state, cx| state.focus(window, cx));
         self.draft = Some(Draft {
-            name: String::new(),
+            name,
             location: default_location(&self.recents),
             open_after: true,
-            focused: false,
+            _events: events,
         });
+        cx.notify();
+    }
+
+    /// The system's folder picker, then `then` with the folder picked, if one
+    /// was.
+    fn pick_folder(
+        &mut self,
+        prompt: &'static str,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, PathBuf, &mut Context<Self>) + 'static,
+    ) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(prompt.into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else {
+                return;
+            };
+            let Some(dir) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = this.update(cx, |hub, cx| {
+                then(hub, dir, cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// A folder picked to add: the project it is in, remembered and listed, or
     /// a notice saying why it is not one.
-    fn add_from_disk(&mut self) {
-        let Some(dir) = rfd::FileDialog::new()
-            .set_title("Add an Orrin project")
-            .pick_folder()
-        else {
-            return;
-        };
-        match orrin_project::Project::locate(&dir) {
+    fn add_from_disk(&mut self, cx: &mut Context<Self>) {
+        self.pick_folder("Add", cx, |hub, dir, _| hub.add(&dir));
+    }
+
+    fn add(&mut self, dir: &Path) {
+        match orrin_project::Project::locate(dir) {
             Ok(Some(project)) => {
                 let root = project.root().to_path_buf();
                 self.recents.touch(&root, recents::now());
@@ -245,8 +408,37 @@ impl Hub {
         }
     }
 
+    /// Run `orrin new` on the dialog's answers, if the CLI would take them.
+    fn create(&mut self, cx: &mut Context<Self>) {
+        let Some(draft) = &self.draft else {
+            return;
+        };
+        let name = draft.name.read(cx).value().trim().to_owned();
+        let dir = draft.location.join(&name);
+        if name_problem(&name, &dir).is_some() {
+            return;
+        }
+        let Some(draft) = self.draft.take() else {
+            return;
+        };
+        self.run(
+            vec![
+                "new".into(),
+                name.clone().into(),
+                "--path".into(),
+                draft.location.into(),
+            ],
+            format!("Creating {name}"),
+            Kind::Create {
+                dir,
+                open_after: draft.open_after,
+            },
+            cx,
+        );
+    }
+
     /// React to the task ending: remember a new project, open it if asked.
-    fn finished(&mut self, ctx: &egui::Context) {
+    fn finished(&mut self, cx: &mut Context<Self>) {
         let Some(task) = &self.task else {
             return;
         };
@@ -256,7 +448,7 @@ impl Hub {
                 self.recents.touch(&dir, recents::now());
                 self.save_recents();
                 if open_after {
-                    self.open_in_editor(ctx, &dir);
+                    self.open_in_editor(&dir, cx);
                 } else {
                     self.notice = Some(Notice {
                         text: format!("Created {}.", dir.display()),
@@ -282,13 +474,15 @@ impl Hub {
         }
     }
 
-    fn apply(&mut self, ctx: &egui::Context, dir: PathBuf, action: Action) {
+    fn apply(&mut self, dir: PathBuf, action: Action, cx: &mut Context<Self>) {
         match action {
-            Action::Open => self.open_in_editor(ctx, &dir),
-            Action::Build => self.build(ctx, &dir),
-            Action::Export(platform) => self.export(ctx, &dir, platform),
+            Action::Open => self.open_in_editor(&dir, cx),
+            Action::Build => self.build(&dir, cx),
+            Action::Export(platform) => self.export(&dir, platform, cx),
             Action::Reveal => reveal(&dir),
-            Action::CopyPath => ctx.copy_text(dir.display().to_string()),
+            Action::CopyPath => {
+                cx.write_to_clipboard(ClipboardItem::new_string(dir.display().to_string()))
+            }
             Action::Favourite => {
                 self.recents.toggle_favourite(&dir);
                 self.save_recents();
@@ -302,712 +496,798 @@ impl Hub {
                 self.save_recents();
             }
         }
+        cx.notify();
     }
 }
 
-impl eframe::App for Hub {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.draw(ctx);
-    }
-}
-
-impl Hub {
-    /// One frame of the whole window. Apart from `update` so a test can run
-    /// it on a bare `egui::Context`, with no window behind it.
-    fn draw(&mut self, ctx: &egui::Context) {
-        if self.task.as_mut().is_some_and(Task::poll) {
-            self.finished(ctx);
-        }
-        if self.busy() {
-            // Spinners and elapsed state animate even when no line arrives.
-            ctx.request_repaint_after(Duration::from_millis(100));
-        }
+impl Render for Hub {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.refresh_rows();
-
-        self.title_bar(ctx);
-        self.sidebar(ctx);
-        self.activity(ctx);
-        egui::CentralPanel::default()
-            .frame(
-                egui::Frame::new()
-                    .fill(theme::CHROME)
-                    .inner_margin(egui::Margin {
-                        left: 0,
-                        right: 12,
-                        top: 0,
-                        bottom: 12,
-                    }),
+        let page = match self.page {
+            Page::Projects => self.projects(cx),
+            Page::Learn => learn(),
+        };
+        v_flex()
+            .relative()
+            .size_full()
+            .bg(theme::chrome())
+            .text_color(theme::text())
+            .child(self.title_bar(cx))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .items_stretch()
+                    .px_3()
+                    .pb_3()
+                    .gap_3()
+                    .child(self.sidebar(cx))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_3()
+                            .child(panel().flex_1().min_h_0().child(page))
+                            .children(self.activity(cx)),
+                    ),
             )
-            .show(ctx, |ui| {
-                theme::panel().show(ui, |ui| {
-                    ui.set_min_size(ui.available_size());
-                    match self.page {
-                        Page::Projects => self.projects(ui),
-                        Page::Learn => self.learn(ui),
-                    }
-                });
-            });
-        self.new_project_dialog(ctx);
+            .children(self.dialog(cx))
     }
 }
 
 impl Hub {
-    fn title_bar(&mut self, ctx: &egui::Context) {
-        egui::TopBottomPanel::top("title")
-            .exact_height(44.0)
-            .show_separator_line(false)
-            .frame(
-                egui::Frame::new()
-                    .fill(theme::CHROME)
-                    .inner_margin(egui::Margin::symmetric(16, 0)),
+    fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let icon_button = |id: &'static str, icon: IconName, tip: &'static str| {
+            Button::new(id).icon(icon).ghost().small().tooltip(tip)
+        };
+        TitleBar::new()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(img(self.logo.clone()).size(px(18.)))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(13.5))
+                            .child("Orrin Hub"),
+                    ),
             )
-            .show(ctx, |ui| {
-                ui.horizontal_centered(|ui| {
-                    ui.add(
-                        egui::Image::new(egui::include_image!("../../core/assets/logo.svg"))
-                            .fit_to_exact_size(vec2(20.0, 20.0)),
-                    );
-                    ui.label(RichText::new("Orrin Hub").size(17.0).strong());
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui
-                            .add(egui::Button::new(icon(glyph::GITHUB, 18.0)).frame(false))
-                            .on_hover_text("Orrin on GitHub")
-                            .clicked()
-                        {
-                            ctx.open_url(egui::OpenUrl::new_tab(GITHUB));
-                        }
-                        if ui
-                            .add(egui::Button::new(icon(glyph::GRADUATION_CAP, 18.0)).frame(false))
-                            .on_hover_text("Learn")
-                            .clicked()
-                        {
-                            self.page = Page::Learn;
-                        }
-                    });
-                });
-            });
-    }
-
-    fn sidebar(&mut self, ctx: &egui::Context) {
-        egui::SidePanel::left("nav")
-            .exact_width(236.0)
-            .resizable(false)
-            .show_separator_line(false)
-            .frame(
-                egui::Frame::new()
-                    .fill(theme::CHROME)
-                    .inner_margin(egui::Margin {
-                        left: 12,
-                        right: 12,
-                        top: 0,
-                        bottom: 12,
-                    }),
-            )
-            .show(ctx, |ui| {
-                theme::panel()
-                    .inner_margin(egui::Margin::same(8))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.spacing_mut().item_spacing.y = 4.0;
-                        for (page, glyph, label) in [
-                            (Page::Projects, glyph::FOLDER, "Projects"),
-                            (Page::Learn, glyph::LIGHTBULB, "Learn"),
-                        ] {
-                            if nav_item(ui, glyph, label, self.page == page).clicked() {
-                                self.page = page;
-                            }
-                        }
-                    });
-
-                ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-                    match &self.cli {
-                        Ok(_) => ui.label(
-                            RichText::new(format!("Orrin {}", env!("CARGO_PKG_VERSION")))
-                                .small()
-                                .color(theme::INK_4),
+            .child(
+                h_flex()
+                    .pr_2()
+                    .gap_1()
+                    .child(
+                        icon_button("learn", IconName::GraduationCap, "Learn").on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.page = Page::Learn;
+                                cx.notify();
+                            }),
                         ),
-                        Err(error) => ui
-                            .label(
-                                RichText::new(format!("{} orrin CLI not found", glyph::WARNING))
-                                    .small()
-                                    .color(theme::ERROR),
-                            )
-                            .on_hover_text(error),
-                    };
-                    ui.horizontal(|ui| {
-                        for (label, url) in [("Docs", DOCS), ("Discord", DISCORD)] {
-                            let link = ui.add(
-                                egui::Label::new(RichText::new(label).small().color(theme::INK_3))
-                                    .sense(Sense::click()),
-                            );
-                            if link
-                                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .clicked()
-                            {
-                                ctx.open_url(egui::OpenUrl::new_tab(url));
-                            }
-                        }
-                    });
-                });
-            });
+                    )
+                    .child(
+                        icon_button("github", IconName::Github, "Orrin on GitHub")
+                            .on_click(|_, _, cx| cx.open_url(GITHUB)),
+                    ),
+            )
     }
 
-    fn notice(&mut self, ui: &mut egui::Ui) {
-        let Some(notice) = &self.notice else {
-            return;
-        };
-        let colour = if notice.error {
-            theme::ERROR
-        } else {
-            theme::OK
-        };
-        let mut dismissed = false;
-        egui::Frame::new()
-            .fill(colour.gamma_multiply(0.12))
-            .stroke(Stroke::new(1.0_f32, colour.gamma_multiply(0.4)))
-            .corner_radius(CornerRadius::same(theme::RADIUS_SM))
-            .inner_margin(egui::Margin::symmetric(12, 8))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    let mark = if notice.error {
-                        glyph::WARNING
+    fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let nav = |page: Page, icon: IconName, label: &'static str| {
+            let selected = self.page == page;
+            h_flex()
+                .id(label)
+                .h(px(32.))
+                .px_2()
+                .gap_2()
+                .items_center()
+                .rounded(px(6.))
+                .cursor_pointer()
+                .map(|this| {
+                    if selected {
+                        this.bg(theme::raised()).text_color(theme::text())
                     } else {
-                        glyph::CHECK_CIRCLE
-                    };
-                    ui.label(icon(mark, 16.0).color(colour));
-                    ui.add(egui::Label::new(&notice.text).wrap());
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        dismissed = ui
-                            .add(egui::Button::new(icon(glyph::X, 14.0)).frame(false))
-                            .on_hover_text("Dismiss")
-                            .clicked();
-                    });
-                });
-            });
-        ui.add_space(12.0);
-        if dismissed {
-            self.notice = None;
-        }
+                        this.text_color(theme::muted())
+                            .hover(|this| this.bg(theme::raised()).text_color(theme::text()))
+                    }
+                })
+                .child(Icon::new(icon).small())
+                .child(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.page = page;
+                    cx.notify();
+                }))
+        };
+        let link = |label: &'static str, url: &'static str| {
+            div()
+                .id(label)
+                .cursor_pointer()
+                .text_color(theme::muted())
+                .hover(|this| this.text_color(theme::text()))
+                .child(label)
+                .on_click(move |_, _, cx| cx.open_url(url))
+        };
+        let version = match &self.cli {
+            Ok(_) => div()
+                .id("version")
+                .text_color(theme::faint())
+                .child(format!("Orrin {}", env!("CARGO_PKG_VERSION"))),
+            Err(error) => {
+                let error = SharedString::from(error.clone());
+                div()
+                    .id("version")
+                    .text_color(theme::warning())
+                    .child("The orrin CLI was not found")
+                    .tooltip(move |window, cx| Tooltip::new(error.clone()).build(window, cx))
+            }
+        };
+        v_flex()
+            .w(px(220.))
+            .flex_none()
+            .child(
+                panel()
+                    .p_2()
+                    .gap_1()
+                    .child(nav(Page::Projects, IconName::Folder, "Projects"))
+                    .child(nav(Page::Learn, IconName::Lightbulb, "Learn")),
+            )
+            .child(div().flex_1())
+            .child(
+                v_flex()
+                    .px_2()
+                    .gap_1()
+                    .text_size(px(12.))
+                    .child(
+                        h_flex()
+                            .gap_3()
+                            .child(link("Docs", DOCS))
+                            .child(link("Discord", DISCORD)),
+                    )
+                    .child(version),
+            )
     }
 
-    fn projects(&mut self, ui: &mut egui::Ui) {
-        let ctx = ui.ctx().clone();
+    fn notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let notice = self.notice.as_ref()?;
+        let (colour, icon) = if notice.error {
+            (theme::danger(), IconName::TriangleAlert)
+        } else {
+            (theme::success(), IconName::CircleCheck)
+        };
+        Some(
+            h_flex()
+                .mx_5()
+                .mb_3()
+                .px_3()
+                .py_2()
+                .gap_2()
+                .items_center()
+                .rounded(px(6.))
+                .bg(colour.opacity(0.1))
+                .child(Icon::new(icon).small().text_color(colour))
+                .child(div().flex_1().min_w_0().child(notice.text.clone()))
+                .child(
+                    Button::new("dismiss-notice")
+                        .icon(IconName::X)
+                        .ghost()
+                        .xsmall()
+                        .tooltip("Dismiss")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.notice = None;
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn projects(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let busy = self.busy();
-        egui::Frame::new()
-            .inner_margin(egui::Margin {
-                left: 20,
-                right: 20,
-                top: 18,
-                bottom: 14,
-            })
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.heading("Projects");
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        // One height for the whole row: a framed button is
-                        // never shorter than `interact_size`, and the search
-                        // field is given the same.
-                        ui.spacing_mut().interact_size.y = CONTROL_HEIGHT;
-                        if ui
-                            .add_enabled(
-                                !busy,
-                                theme::primary(format!("{}  New project", glyph::PLUS)),
-                            )
-                            .on_disabled_hover_text("Wait for the current task to finish")
-                            .clicked()
-                        {
-                            self.new_draft();
-                        }
-                        ui.menu_button(format!("Add  {}", glyph::CARET_DOWN), |ui| {
-                            ui.set_min_width(220.0);
-                            if ui.button("Add project from disk…").clicked() {
-                                ui.close_menu();
-                                self.add_from_disk();
-                            }
-                        });
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.search)
-                                .hint_text(format!("{}  Search", glyph::SEARCH))
-                                .desired_width(240.0)
-                                .min_size(vec2(240.0, CONTROL_HEIGHT))
-                                .vertical_align(Align::Center)
-                                .margin(vec2(10.0, 0.0)),
-                        );
-                        let chip = match self.platform_filter {
-                            Some(platform) => {
-                                format!("{}  {}", platform_label(platform), glyph::CARET_DOWN)
-                            }
-                            None => format!("Platform  {}", glyph::CARET_DOWN),
-                        };
-                        ui.menu_button(chip, |ui| {
-                            if ui
-                                .selectable_label(self.platform_filter.is_none(), "All platforms")
-                                .clicked()
-                            {
-                                self.platform_filter = None;
-                                ui.close_menu();
-                            }
-                            for platform in Platform::ALL {
-                                let picked = self.platform_filter == Some(platform);
-                                if ui
-                                    .selectable_label(picked, platform_label(platform))
-                                    .clicked()
-                                {
-                                    self.platform_filter = Some(platform);
-                                    ui.close_menu();
-                                }
-                            }
-                        });
-                    });
-                });
-                ui.add_space(4.0);
-                self.notice(ui);
+        let filter_label = match self.platform_filter {
+            Some(platform) => platform_label(platform),
+            None => "Platform",
+        };
+        let weak = cx.weak_entity();
+        let current = self.platform_filter;
+        let filter = Button::new("platform-filter")
+            .label(filter_label)
+            .ghost()
+            .dropdown_caret(true)
+            .dropdown_menu(move |menu, _, _| {
+                let pick = |label: &'static str, platform: Option<Platform>| {
+                    let weak = weak.clone();
+                    PopupMenuItem::new(label)
+                        .checked(platform == current)
+                        .on_click(move |_, _, cx| {
+                            let _ = weak.update(cx, |this, cx| {
+                                this.platform_filter = platform;
+                                cx.notify();
+                            });
+                        })
+                };
+                let mut menu = menu.item(pick("All platforms", None));
+                for platform in Platform::ALL {
+                    menu = menu.item(pick(platform_label(platform), Some(platform)));
+                }
+                menu
             });
+        let weak = cx.weak_entity();
+        let add = Button::new("add")
+            .label("Add")
+            .ghost()
+            .dropdown_caret(true)
+            .dropdown_menu(move |menu, _, _| {
+                let weak = weak.clone();
+                menu.item(
+                    PopupMenuItem::new("Add project from disk…").on_click(move |_, _, cx| {
+                        let _ = weak.update(cx, |this, cx| this.add_from_disk(cx));
+                    }),
+                )
+            });
+        let new = new_project_button("new-project", busy, cx);
 
-        if self.recents.projects.is_empty() {
-            self.empty_state(ui);
-            return;
-        }
+        let header = h_flex()
+            .px_5()
+            .pt_4()
+            .pb_3()
+            .gap_2()
+            .items_center()
+            .child(
+                div()
+                    .text_size(px(20.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Projects"),
+            )
+            .child(div().flex_1())
+            .child(filter)
+            .child(
+                div()
+                    .w(px(240.))
+                    .child(Input::new(&self.search).prefix(Icon::new(IconName::Search).small())),
+            )
+            .child(add)
+            .child(new);
 
-        let columns = Columns::across(ui.available_rect_before_wrap());
-        if let Some(sort) = header(ui, &columns, self.sort, self.ascending) {
-            if sort == self.sort {
-                self.ascending = !self.ascending;
-            } else {
-                self.sort = sort;
-                self.ascending = sort == Sort::Name;
-            }
-        }
+        let body = if self.recents.projects.is_empty() {
+            self.empty_state(busy, cx)
+        } else {
+            self.table(busy, cx)
+        };
+        v_flex()
+            .size_full()
+            .child(header)
+            .children(self.notice(cx))
+            .child(body)
+            .into_any_element()
+    }
 
-        let now = recents::now();
-        let mut chosen = None;
-        let shown: Vec<(Recent, Details)> = recents::order(
+    fn table(&mut self, busy: bool, cx: &mut Context<Self>) -> AnyElement {
+        let search = self.search.read(cx).value();
+        self.shown = recents::order(
             &self.rows,
             self.sort,
             self.ascending,
-            &self.search,
+            &search,
             self.platform_filter,
         )
         .into_iter()
         .cloned()
         .collect();
-        egui::ScrollArea::vertical()
-            .auto_shrink(false)
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                if shown.is_empty() {
-                    ui.add_space(24.0);
-                    ui.vertical_centered(|ui| {
-                        ui.label(RichText::new("No project matches.").color(theme::INK_3));
-                    });
-                }
-                for row in &shown {
-                    if let Some(action) = project_row(ui, row, &columns, now, busy) {
-                        chosen = Some((row.0.path.clone(), action));
-                    }
-                }
+
+        let sortable = |label: &'static str, by: Sort, width: Option<Pixels>| {
+            let arrow = (self.sort == by).then(|| {
+                Icon::new(if self.ascending {
+                    IconName::ArrowUp
+                } else {
+                    IconName::ArrowDown
+                })
+                .xsmall()
             });
-        if let Some((dir, action)) = chosen {
-            self.apply(&ctx, dir, action);
-        }
-    }
-
-    fn empty_state(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(64.0);
-        ui.vertical_centered(|ui| {
-            ui.add(
-                egui::Image::new(egui::include_image!("../../core/assets/logo.svg"))
-                    .fit_to_exact_size(vec2(52.0, 52.0)),
-            );
-            ui.add_space(14.0);
-            ui.label(RichText::new("Make your first game").size(20.0).strong());
-            ui.label(
-                RichText::new(
-                    "A project holds your scenes, your assets and the C# that brings them to life.",
-                )
-                .color(theme::INK_3),
-            );
-            ui.add_space(16.0);
-            if ui
-                .add(theme::primary(format!("{}  New project", glyph::PLUS)))
-                .clicked()
-            {
-                self.new_draft();
-            }
-            ui.add_space(4.0);
-            if ui
-                .add(
-                    egui::Button::new(
-                        RichText::new("or add an existing project").color(theme::ACCENT_HOVER),
-                    )
-                    .frame(false),
-                )
-                .clicked()
-            {
-                self.add_from_disk();
-            }
-        });
-    }
-
-    fn learn(&mut self, ui: &mut egui::Ui) {
-        egui::Frame::new()
-            .inner_margin(egui::Margin::symmetric(20, 18))
-            .show(ui, |ui| {
-                ui.heading("Learn");
-                ui.label(RichText::new("Where to go next.").color(theme::INK_3));
-                ui.add_space(16.0);
-                for (glyph, title, about, url) in [
-                    (
-                        glyph::LIGHTBULB,
-                        "Getting started",
-                        "Make a project, write a Behaviour, and run it.",
-                        DOCS,
-                    ),
-                    (
-                        glyph::GLOBE,
-                        "Roadmap",
-                        "What is built, what is next, and what is not yet.",
-                        ROADMAP,
-                    ),
-                    (
-                        glyph::TERMINAL,
-                        "Source",
-                        "Read the engine, file an issue, or send a fix.",
-                        GITHUB,
-                    ),
-                    (
-                        glyph::PLAY,
-                        "Discord",
-                        "Ask questions and show what you made.",
-                        DISCORD,
-                    ),
-                ] {
-                    let width = ui.available_width();
-                    let (rect, response) =
-                        ui.allocate_exact_size(vec2(width, 64.0), Sense::click());
-                    let fill = if response.hovered() {
-                        theme::HOVER
+            h_flex()
+                .id(label)
+                .gap_1()
+                .items_center()
+                .cursor_pointer()
+                .hover(|this| this.text_color(theme::text()))
+                .map(|this| match width {
+                    Some(width) => this.w(width).flex_none(),
+                    None => this.flex_1().min_w_0(),
+                })
+                .child(label)
+                .children(arrow)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if this.sort == by {
+                        this.ascending = !this.ascending;
                     } else {
-                        theme::PANEL
-                    };
-                    ui.painter().rect(
-                        rect,
-                        CornerRadius::same(theme::RADIUS_MD),
-                        fill,
-                        Stroke::new(1.0_f32, theme::OUTLINE),
-                        egui::StrokeKind::Inside,
-                    );
-                    ui.scope_builder(
-                        egui::UiBuilder::new().max_rect(rect.shrink2(vec2(16.0, 10.0))),
-                        |ui| {
-                            ui.horizontal_centered(|ui| {
-                                ui.label(icon(glyph, 22.0).color(theme::ACCENT_HOVER));
-                                ui.add_space(6.0);
-                                ui.vertical(|ui| {
-                                    ui.label(RichText::new(title).size(15.0).strong());
-                                    ui.label(RichText::new(about).color(theme::INK_3));
-                                });
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    ui.label(icon(glyph::ARROW_OUT, 16.0).color(theme::INK_4));
-                                });
-                            });
-                        },
-                    );
-                    if response
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked()
-                    {
-                        ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                        this.sort = by;
+                        this.ascending = by == Sort::Name;
                     }
-                    ui.add_space(8.0);
-                }
-            });
-    }
-    fn new_project_dialog(&mut self, ctx: &egui::Context) {
-        let Some(draft) = &mut self.draft else {
-            return;
+                    cx.notify();
+                }))
         };
-        let mut create = false;
-        let mut close = false;
-        let folder = draft.location.join(draft.name.trim());
-        let problem = name_problem(draft.name.trim(), &folder);
-        let modal = egui::Modal::new(egui::Id::new("new-project"))
-            .frame(
-                egui::Frame::new()
-                    .fill(theme::PANEL)
-                    .stroke(Stroke::new(1.0_f32, theme::OUTLINE))
-                    .corner_radius(CornerRadius::same(theme::RADIUS_MD))
-                    .inner_margin(egui::Margin::same(24)),
-            )
-            .show(ctx, |ui| {
-                ui.set_width(440.0);
-                ui.label(RichText::new("New project").size(20.0).strong());
-                ui.label(
-                    RichText::new(
-                        "A folder with a manifest, a C# project and a spinning cube to start from.",
+        let fixed = |label: &'static str, width: Pixels| div().w(width).flex_none().child(label);
+        let header = h_flex()
+            .mx_2()
+            .px_3()
+            .h(px(32.))
+            .items_center()
+            .flex_none()
+            .text_size(px(12.))
+            .text_color(theme::muted())
+            .border_b_1()
+            .border_color(theme::hairline())
+            .child(
+                div()
+                    .id("favourites")
+                    .w(STAR_W)
+                    .flex_none()
+                    .child(
+                        Icon::new(IconName::Star)
+                            .xsmall()
+                            .text_color(theme::faint()),
                     )
-                    .color(theme::INK_3),
-                );
-                ui.add_space(18.0);
-
-                ui.label(RichText::new("Name").color(theme::INK_2));
-                let field = ui.add(
-                    egui::TextEdit::singleline(&mut draft.name)
-                        .hint_text("space-shooter")
-                        .desired_width(f32::INFINITY)
-                        .margin(vec2(10.0, 8.0)),
-                );
-                if !draft.focused {
-                    field.request_focus();
-                    draft.focused = true;
-                }
-                if field.lost_focus()
-                    && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                    && problem.is_none()
-                {
-                    create = true;
-                }
-                ui.add_space(12.0);
-
-                ui.label(RichText::new("Location").color(theme::INK_2));
-                ui.horizontal(|ui| {
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(tilde(&draft.location))
-                                .monospace()
-                                .color(theme::INK),
-                        )
-                        .truncate(),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.add(theme::secondary("Change…")).clicked()
-                            && let Some(dir) = rfd::FileDialog::new()
-                                .set_title("Where should the project go?")
-                                .set_directory(&draft.location)
-                                .pick_folder()
-                        {
-                            draft.location = dir;
-                        }
-                    });
-                });
-                ui.add_space(10.0);
-
-                match &problem {
-                    Some(problem) if !draft.name.trim().is_empty() => {
-                        ui.label(RichText::new(problem).color(theme::ERROR));
-                    }
-                    Some(_) => {
-                        ui.label(RichText::new(" ").small());
-                    }
-                    None => {
-                        ui.label(
-                            RichText::new(format!("Creates {}", tilde(&folder)))
-                                .small()
-                                .color(theme::INK_3),
-                        );
-                    }
-                }
-                ui.add_space(8.0);
-                ui.checkbox(
-                    &mut draft.open_after,
-                    "Open it in the editor when it is ready",
-                );
-                ui.add_space(18.0);
-
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui
-                        .add_enabled(problem.is_none(), theme::primary("Create project"))
-                        .clicked()
-                    {
-                        create = true;
-                    }
-                    if ui.add(theme::secondary("Cancel")).clicked() {
-                        close = true;
-                    }
-                });
-            });
-        if modal.should_close() {
-            close = true;
-        }
-        if create {
-            let draft = self.draft.take().expect("the dialog is open");
-            let name = draft.name.trim().to_owned();
-            let dir = draft.location.join(&name);
-            self.run(
-                ctx,
-                vec![
-                    "new".into(),
-                    name.clone().into(),
-                    "--path".into(),
-                    draft.location.clone().into(),
-                ],
-                format!("Creating {name}"),
-                Kind::Create {
-                    dir,
-                    open_after: draft.open_after,
-                },
-            );
-        } else if close {
-            self.draft = None;
-        }
-    }
-
-    fn activity(&mut self, ctx: &egui::Context) {
-        let Some(task) = &self.task else {
-            return;
-        };
-        let mut dismiss = false;
-        let mut cancel = false;
-        let mut reveal_out = None;
-        // A panel of its own on the chrome, like the two above it, rather than
-        // a strip with egui's separator: that line would stop at the sidebar.
-        egui::TopBottomPanel::bottom("activity")
-            .resizable(self.show_output)
-            .show_separator_line(false)
-            .frame(
-                egui::Frame::new()
-                    .fill(theme::CHROME)
-                    .inner_margin(egui::Margin {
-                        left: 0,
-                        right: 12,
-                        top: 0,
-                        bottom: 12,
+                    .tooltip(|window, cx| {
+                        Tooltip::new("Favourites, listed first").build(window, cx)
                     }),
             )
-            .show(ctx, |ui| {
-                theme::panel()
-                    .inner_margin(egui::Margin::symmetric(16, 12))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            ui.vertical(|ui| {
-                                ui.spacing_mut().item_spacing.y = 2.0;
-                                // The mark on the title's own line, so it lines up
-                                // with the words it marks whether or not a detail
-                                // line follows.
-                                ui.horizontal(|ui| {
-                                    match task.state {
-                                        State::Running => {
-                                            ui.add(
-                                                egui::Spinner::new()
-                                                    .size(16.0)
-                                                    .color(theme::ACCENT),
-                                            );
-                                        }
-                                        State::Done => {
-                                            ui.label(
-                                                icon(glyph::CHECK_CIRCLE, 18.0).color(theme::OK),
-                                            );
-                                        }
-                                        State::Failed => {
-                                            ui.label(
-                                                icon(glyph::X_CIRCLE, 18.0).color(theme::ERROR),
-                                            );
-                                        }
-                                        State::Cancelled => {
-                                            ui.label(
-                                                icon(glyph::X_CIRCLE, 18.0).color(theme::INK_4),
-                                            );
-                                        }
-                                    }
-                                    ui.label(RichText::new(status_title(task)).strong());
-                                });
-                                let detail = status_detail(task);
-                                if !detail.is_empty() {
-                                    ui.horizontal(|ui| {
-                                        ui.add_space(26.0);
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(detail).small().color(theme::INK_3),
-                                            )
-                                            .truncate(),
-                                        );
-                                    });
-                                }
-                            });
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if task.state == State::Running {
-                                    if task.kind != Kind::Edit
-                                        && ui.add(theme::secondary("Cancel")).clicked()
-                                    {
-                                        cancel = true;
-                                    }
-                                } else if ui.add(theme::secondary("Dismiss")).clicked() {
-                                    dismiss = true;
-                                }
-                                if let (State::Done, Kind::Export { out, .. }) =
-                                    (task.state, &task.kind)
-                                    && ui
-                                        .add(theme::primary(format!(
-                                            "{}  Show the game",
-                                            glyph::ARROW_OUT
-                                        )))
-                                        .clicked()
-                                {
-                                    reveal_out = Some(out.clone());
-                                }
-                                let label = if self.show_output {
-                                    "Hide output"
-                                } else {
-                                    "Show output"
-                                };
-                                if ui
-                                    .add(
-                                        egui::Button::new(RichText::new(label).color(theme::INK_3))
-                                            .frame(false),
-                                    )
-                                    .clicked()
-                                {
-                                    self.show_output = !self.show_output;
-                                }
-                            });
+            .child(div().w(GIT_W).flex_none())
+            .child(sortable("Name", Sort::Name, None))
+            // Over the label of the button below it, not the button's edge.
+            .child(fixed("Platform", PLATFORM_W).pl_2())
+            .child(fixed("Editor version", VERSION_W))
+            .child(sortable("Modified", Sort::Modified, Some(MODIFIED_W)))
+            .child(div().w(MORE_W).flex_none());
+
+        let count = self.shown.len();
+        let list = if count == 0 {
+            div()
+                .pt_6()
+                .flex()
+                .justify_center()
+                .text_color(theme::muted())
+                .child("No project matches.")
+                .into_any_element()
+        } else {
+            uniform_list(
+                "projects",
+                count,
+                cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                    let now = recents::now();
+                    let mut rows = Vec::with_capacity(range.len());
+                    for ix in range {
+                        let Some(row) = this.shown.get(ix) else {
+                            continue;
+                        };
+                        let weak = cx.weak_entity();
+                        let dir = row.0.path.clone();
+                        let on: OnAction = Rc::new(move |action, _, cx| {
+                            let dir = dir.clone();
+                            let _ = weak.update(cx, |this, cx| this.apply(dir, action, cx));
                         });
-                        if let (State::Running, Some(step)) = (task.state, task.step()) {
-                            ui.add_space(4.0);
-                            ui.add(
-                                egui::ProgressBar::new((step.index as f32 - 0.5) / step.of as f32)
-                                    .desired_height(4.0)
-                                    .fill(theme::ACCENT),
-                            );
+                        rows.push(project_row(ix, row, now, busy, on));
+                    }
+                    rows
+                }),
+            )
+            .flex_1()
+            .px_2()
+            .pt_1()
+            .into_any_element()
+        };
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .pb_2()
+            .child(header)
+            .child(list)
+            .into_any_element()
+    }
+
+    fn empty_state(&self, busy: bool, cx: &mut Context<Self>) -> AnyElement {
+        v_flex()
+            .flex_1()
+            .pt(px(64.))
+            .gap_2()
+            .items_center()
+            .child(img(self.logo.clone()).size(px(52.)))
+            .child(
+                div()
+                    .pt_3()
+                    .text_size(px(20.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Make your first game"),
+            )
+            .child(div().text_color(theme::muted()).child(
+                "A project holds your scenes, your assets and the C# that brings them to life.",
+            ))
+            .child(
+                div()
+                    .pt_3()
+                    .child(new_project_button("first-project", busy, cx)),
+            )
+            .child(
+                Button::new("add-existing")
+                    .label("or add an existing project")
+                    .link()
+                    .on_click(cx.listener(|this, _, _, cx| this.add_from_disk(cx))),
+            )
+            .into_any_element()
+    }
+
+    fn dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let draft = self.draft.as_ref()?;
+        let name = draft.name.read(cx).value().trim().to_owned();
+        let folder = draft.location.join(&name);
+        let problem = name_problem(&name, &folder);
+        let hint = match &problem {
+            Some(problem) if !name.is_empty() => {
+                div().text_color(theme::danger()).child(problem.clone())
+            }
+            // Room for the line, so the dialog does not jump as one appears.
+            Some(_) => div().child("\u{00a0}"),
+            None => div()
+                .text_color(theme::muted())
+                .child(format!("Creates {}", tilde(&folder))),
+        };
+        let label = |text: &'static str| div().pt_3().pb_1().text_color(theme::muted()).child(text);
+        let close = |this: &mut Self, cx: &mut Context<Self>| {
+            this.draft = None;
+            cx.notify();
+        };
+        let card =
+            v_flex()
+                .id("new-project-dialog")
+                .key_context("NewProject")
+                .on_action(cx.listener(move |this, _: &CloseDialog, _, cx| close(this, cx)))
+                .w(px(440.))
+                .p_6()
+                .rounded(px(8.))
+                .bg(theme::popover())
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .text_size(px(18.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("New project"),
+                )
+                .child(div().pt_1().text_color(theme::muted()).child(
+                    "A folder with a manifest, a C# project and a spinning cube to start from.",
+                ))
+                .child(label("Name"))
+                .child(Input::new(&draft.name))
+                .child(label("Location"))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .font_family(theme::MONO)
+                                .child(tilde(&draft.location)),
+                        )
+                        .child(
+                            Button::new("change-location")
+                                .label("Change…")
+                                .outline()
+                                .small()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.pick_folder("Choose", cx, |hub, dir, _| {
+                                        if let Some(draft) = &mut hub.draft {
+                                            draft.location = dir;
+                                        }
+                                    })
+                                })),
+                        ),
+                )
+                .child(div().pt_2().text_size(px(12.)).child(hint))
+                .child(
+                    div().pt_3().child(
+                        Checkbox::new("open-after")
+                            .checked(draft.open_after)
+                            .label("Open it in the editor when it is ready")
+                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                if let Some(draft) = &mut this.draft {
+                                    draft.open_after = *checked;
+                                }
+                                cx.notify();
+                            })),
+                    ),
+                )
+                .child(
+                    h_flex()
+                        .pt_6()
+                        .gap_2()
+                        .justify_end()
+                        .child(
+                            Button::new("cancel-new")
+                                .label("Cancel")
+                                .ghost()
+                                .on_click(cx.listener(move |this, _, _, cx| close(this, cx))),
+                        )
+                        .child(
+                            Button::new("create")
+                                .label("Create project")
+                                .primary()
+                                .disabled(problem.is_some())
+                                .on_click(cx.listener(|this, _, _, cx| this.create(cx))),
+                        ),
+                );
+        Some(
+            div()
+                .id("dialog-backdrop")
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(gpui_kit::rgba(0x0000_0099))
+                .occlude()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| close(this, cx)),
+                )
+                .child(card)
+                .into_any_element(),
+        )
+    }
+
+    fn activity(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let task = self.task.as_ref()?;
+        let (mark, title, detail) = (
+            status_mark(task.state),
+            status_title(task),
+            status_detail(task),
+        );
+        let running = task.state == State::Running;
+        let step = task.step().filter(|_| running);
+        let export = match (task.state, &task.kind) {
+            (State::Done, Kind::Export { out, .. }) => Some(out.clone()),
+            _ => None,
+        };
+        let cancellable = running && task.kind != Kind::Edit;
+        let lines = task.line_count();
+        let received = task.received();
+        if self.show_output && received != self.followed {
+            self.followed = received;
+            if let Some(last) = lines.checked_sub(1) {
+                self.output
+                    .scroll_to_item(last, gpui_kit::ScrollStrategy::Bottom);
+            }
+        }
+
+        let actions = h_flex()
+            .gap_2()
+            .items_center()
+            .child(
+                Button::new("toggle-output")
+                    .label(if self.show_output {
+                        "Hide output"
+                    } else {
+                        "Show output"
+                    })
+                    .ghost()
+                    .small()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.show_output = !this.show_output;
+                        this.followed = 0;
+                        cx.notify();
+                    })),
+            )
+            .children(export.map(|out| {
+                Button::new("show-game")
+                    .label("Show the game")
+                    .icon(IconName::ExternalLink)
+                    .primary()
+                    .small()
+                    .on_click(move |_, _, _| reveal(&out))
+            }))
+            .child(if running {
+                Button::new("cancel-task")
+                    .label("Cancel")
+                    .outline()
+                    .small()
+                    .when(!cancellable, |this| this.invisible())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(task) = &mut this.task {
+                            task.cancel();
                         }
-                        if self.show_output {
-                            ui.add_space(8.0);
-                            egui::Frame::new()
-                                .fill(theme::PANEL)
-                                .corner_radius(CornerRadius::same(theme::RADIUS_SM))
-                                .inner_margin(egui::Margin::same(10))
-                                .show(ui, |ui| {
-                                    egui::ScrollArea::vertical()
-                                        .stick_to_bottom(true)
-                                        .auto_shrink([false, true])
-                                        .max_height(260.0)
-                                        .show(ui, |ui| {
-                                            for line in task.lines() {
-                                                ui.label(
-                                                    RichText::new(line)
-                                                        .monospace()
-                                                        .color(theme::INK_2),
-                                                );
-                                            }
-                                        });
-                                });
-                        }
-                    });
+                        cx.notify();
+                    }))
+            } else {
+                Button::new("dismiss-task")
+                    .label("Dismiss")
+                    .outline()
+                    .small()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.task = None;
+                        this.show_output = false;
+                        cx.notify();
+                    }))
             });
-        if let Some(out) = reveal_out {
-            reveal(&out);
-        }
-        if cancel && let Some(task) = &mut self.task {
-            task.cancel();
-        }
-        if dismiss {
-            self.task = None;
-            self.show_output = false;
-        }
+
+        let summary = v_flex()
+            .flex_1()
+            .min_w_0()
+            .gap_0p5()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(div().w(px(18.)).flex_none().child(mark))
+                    .child(div().font_weight(FontWeight::MEDIUM).child(title)),
+            )
+            .when(!detail.is_empty(), |this| {
+                this.child(
+                    div()
+                        .pl(px(26.))
+                        .truncate()
+                        .text_size(px(12.))
+                        .text_color(theme::muted())
+                        .child(detail),
+                )
+            });
+
+        let output = self.show_output.then(|| {
+            div()
+                .h(px(200.))
+                .rounded(px(6.))
+                .bg(theme::chrome())
+                .py_2()
+                .font_family(theme::MONO)
+                .text_size(px(11.5))
+                .text_color(theme::muted())
+                .child(
+                    uniform_list(
+                        "output",
+                        lines,
+                        cx.processor(|this, range: std::ops::Range<usize>, _, _| {
+                            let Some(task) = &this.task else {
+                                return Vec::new();
+                            };
+                            let start = range.start;
+                            task.lines(range)
+                                .into_iter()
+                                .enumerate()
+                                .map(|(offset, line)| {
+                                    div()
+                                        .id(("line", start + offset))
+                                        .px_3()
+                                        .whitespace_nowrap()
+                                        .child(line)
+                                        .into_any_element()
+                                })
+                                .collect::<Vec<AnyElement>>()
+                        }),
+                    )
+                    .track_scroll(&self.output)
+                    .size_full(),
+                )
+        });
+
+        Some(
+            panel()
+                .flex_none()
+                .px_4()
+                .py_3()
+                .gap_2()
+                .child(
+                    h_flex()
+                        .gap_4()
+                        .items_center()
+                        .child(summary)
+                        .child(actions),
+                )
+                .children(step.map(|step| {
+                    Progress::new("task-progress")
+                        .value((step.index as f32 - 0.5) / step.of as f32 * 100.)
+                        .xsmall()
+                }))
+                .children(output)
+                .into_any_element(),
+        )
     }
 }
 
-#[derive(Debug, PartialEq)]
+/// "New project", off with the reason while a task runs.
+fn new_project_button(id: &'static str, busy: bool, cx: &mut Context<Hub>) -> Button {
+    Button::new(id)
+        .label("New project")
+        .icon(IconName::Plus)
+        .primary()
+        .disabled(busy)
+        .when(busy, |this| this.tooltip(WAIT))
+        .on_click(cx.listener(|this, _, window, cx| this.new_draft(window, cx)))
+}
+
+/// A raised region on the chrome: the sidebar's pages, the projects, the
+/// activity. A fill and no outline, so regions read by space between them.
+fn panel() -> Div {
+    v_flex().bg(theme::surface()).rounded(px(8.))
+}
+
+fn learn() -> AnyElement {
+    let card = |icon: IconName, title: &'static str, about: &'static str, url: &'static str| {
+        h_flex()
+            .id(title)
+            .px_4()
+            .py_3()
+            .gap_4()
+            .items_center()
+            .rounded(px(6.))
+            .cursor_pointer()
+            .hover(|this| this.bg(theme::raised()))
+            .child(
+                Icon::new(icon)
+                    .with_size(px(20.))
+                    .text_color(theme::accent()),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_0p5()
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(title),
+                    )
+                    .child(div().text_color(theme::muted()).child(about)),
+            )
+            .child(
+                Icon::new(IconName::ExternalLink)
+                    .small()
+                    .text_color(theme::faint()),
+            )
+            .on_click(move |_, _, cx| cx.open_url(url))
+    };
+    v_flex()
+        .px_5()
+        .pt_4()
+        .gap_1()
+        .child(
+            div()
+                .text_size(px(20.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child("Learn"),
+        )
+        .child(
+            div()
+                .pb_4()
+                .text_color(theme::muted())
+                .child("Where to go next."),
+        )
+        .child(card(
+            IconName::Lightbulb,
+            "Getting started",
+            "Make a project, write a Behaviour, and run it.",
+            DOCS,
+        ))
+        .child(card(
+            IconName::Globe,
+            "Roadmap",
+            "What is built, what is next, and what is not yet.",
+            ROADMAP,
+        ))
+        .child(card(
+            IconName::Terminal,
+            "Source",
+            "Read the engine, file an issue, or send a fix.",
+            GITHUB,
+        ))
+        .child(card(
+            IconName::MessageCircle,
+            "Discord",
+            "Ask questions and show what you made.",
+            DISCORD,
+        ))
+        .into_any_element()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Action {
     Open,
     Build,
@@ -1019,342 +1299,313 @@ enum Action {
     Forget,
 }
 
-/// Where each column sits, shared by the header and every row so they line up.
-struct Columns {
-    star: Rect,
-    git: Rect,
-    name: Rect,
-    platform: Rect,
-    version: Rect,
-    modified: Rect,
-    more: Rect,
+/// What a row reports a control was used for. The hub's applies it to the
+/// row's project; a test's records it.
+type OnAction = Rc<dyn Fn(Action, &mut Window, &mut App)>;
+
+/// A row's control, in a cell that ends the press it receives: see the
+/// module docs.
+fn guarded(width: Pixels) -> Div {
+    div()
+        .w(width)
+        .flex_none()
+        .flex()
+        .items_center()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
-impl Columns {
-    /// Fixed widths at both ends, and the name taking what is left.
-    fn across(area: Rect) -> Self {
-        const PAD: f32 = 12.0;
-        let left = area.left() + PAD;
-        let right = area.right() - PAD;
-        let span = |from: f32, to: f32| Rect::from_x_y_ranges(from..=to, 0.0..=0.0);
-        let more = span(right - 40.0, right);
-        let modified = span(more.left() - 130.0, more.left());
-        let version = span(modified.left() - 130.0, modified.left());
-        let platform = span(version.left() - 150.0, version.left());
-        let star = span(left, left + 36.0);
-        let git = span(star.right(), star.right() + 36.0);
-        let name = span(
-            git.right() + 8.0,
-            (platform.left() - 12.0).max(git.right() + 120.0),
-        );
-        Self {
-            star,
-            git,
-            name,
-            platform,
-            version,
-            modified,
-            more,
+/// One entry of a row's menu, as data, so a test can find an entry by what
+/// it says.
+enum Entry {
+    Item {
+        label: &'static str,
+        icon: Option<IconName>,
+        action: Action,
+        /// Starts a task, so it is off while one runs.
+        task: bool,
+        danger: bool,
+    },
+    Label(&'static str),
+    Separator,
+}
+
+fn row_menu(missing: bool) -> Vec<Entry> {
+    let item = |label, icon, action, task| Entry::Item {
+        label,
+        icon,
+        action,
+        task,
+        danger: false,
+    };
+    let mut entries = Vec::new();
+    if !missing {
+        entries.push(item(
+            "Open in the editor",
+            Some(IconName::Play),
+            Action::Open,
+            true,
+        ));
+        entries.push(Entry::Separator);
+        entries.push(Entry::Label("Export a playable game"));
+        for platform in Platform::ALL {
+            entries.push(item(
+                platform_label(platform),
+                Some(IconName::Box),
+                Action::Export(platform),
+                true,
+            ));
         }
+        entries.push(Entry::Separator);
+        entries.push(item(
+            "Build scripts",
+            Some(IconName::Terminal),
+            Action::Build,
+            true,
+        ));
+        entries.push(item(
+            reveal_label(),
+            Some(IconName::Folder),
+            Action::Reveal,
+            false,
+        ));
+        entries.push(item("Copy path", None, Action::CopyPath, false));
+        entries.push(Entry::Separator);
     }
-
-    /// `column`'s span, given the vertical extent of the row it sits in.
-    fn cell(column: Rect, row: Rect) -> Rect {
-        Rect::from_x_y_ranges(column.x_range(), row.y_range())
-    }
+    entries.push(Entry::Item {
+        label: "Remove from list",
+        icon: None,
+        action: Action::Forget,
+        task: false,
+        danger: true,
+    });
+    entries
 }
 
-/// The table's header strip. Returns the column clicked to sort by.
-fn header(ui: &mut egui::Ui, columns: &Columns, sort: Sort, ascending: bool) -> Option<Sort> {
-    let width = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(vec2(width, 40.0), Sense::hover());
-    ui.painter()
-        .rect_filled(rect, CornerRadius::ZERO, theme::HEADER);
-    let dim = |glyph| icon(glyph, 16.0).color(theme::INK_4);
-    ui.put(
-        Columns::cell(columns.star, rect),
-        egui::Label::new(dim(glyph::STAR)),
-    )
-    .on_hover_text("Favourites, listed first");
-    ui.put(
-        Columns::cell(columns.git, rect),
-        egui::Label::new(dim(glyph::GIT_BRANCH)),
-    )
-    .on_hover_text("In a git repository");
-    let mut clicked = None;
-    for (column, label, by) in [
-        (columns.name, "Name", Some(Sort::Name)),
-        (columns.platform, "Platform", None),
-        (columns.version, "Editor version", None),
-        (columns.modified, "Modified", Some(Sort::Modified)),
-    ] {
-        let arrow = match by {
-            Some(by) if by == sort => {
-                format!(
-                    "  {}",
-                    if ascending {
-                        glyph::ARROW_UP
-                    } else {
-                        glyph::ARROW_DOWN
-                    }
-                )
+fn build_row_menu(mut menu: PopupMenu, missing: bool, busy: bool, on: &OnAction) -> PopupMenu {
+    menu = menu.min_w(px(220.));
+    if busy && !missing {
+        menu = menu.label(WAIT).separator();
+    }
+    for entry in row_menu(missing) {
+        menu = match entry {
+            Entry::Item {
+                label,
+                icon,
+                action,
+                task,
+                danger,
+            } => {
+                let on = on.clone();
+                let mut item = PopupMenuItem::new(label)
+                    .disabled(task && busy)
+                    .on_click(move |_, window, cx| on(action, window, cx));
+                if let Some(icon) = icon {
+                    item = item.icon(icon);
+                }
+                if danger {
+                    item = item.danger();
+                }
+                menu.item(item)
             }
-            _ => String::new(),
+            Entry::Label(text) => menu.label(text),
+            Entry::Separator => menu.separator(),
         };
-        let text = RichText::new(format!("{label}{arrow}"))
-            .strong()
-            .color(theme::INK_2);
-        let cell = Columns::cell(column, rect);
-        let response = ui.scope_builder(
-            egui::UiBuilder::new()
-                .max_rect(cell)
-                .layout(Layout::left_to_right(Align::Center)),
-            |ui| match by {
-                Some(_) => ui.add(egui::Button::new(text).frame(false)),
-                None => ui.label(text),
-            },
-        );
-        if let Some(by) = by
-            && response.inner.clicked()
-        {
-            clicked = Some(by);
-        }
     }
-    clicked
+    menu
 }
 
 fn project_row(
-    ui: &mut egui::Ui,
+    ix: usize,
     (recent, details): &(Recent, Details),
-    columns: &Columns,
     now: u64,
     busy: bool,
-) -> Option<Action> {
-    let mut action = None;
+    on: OnAction,
+) -> AnyElement {
     let missing = details.missing;
-    let width = ui.available_width();
-    // Sensed here, before anything is put on it: see the module docs.
-    let (rect, row) = ui.allocate_exact_size(vec2(width, 60.0), Sense::click());
-    if ui.rect_contains_pointer(rect) {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::ZERO, theme::HOVER);
-    }
-    ui.painter().hline(
-        rect.x_range(),
-        rect.bottom() - 0.5,
-        Stroke::new(1.0_f32, theme::RULE),
-    );
-    let cell = |column: Rect| Columns::cell(column, rect);
+    let opens = !missing && !busy;
 
-    let star = if recent.favourite {
-        theme::STAR
-    } else {
-        theme::INK_4
+    let star = {
+        let on = on.clone();
+        let favourite = recent.favourite;
+        div()
+            .id(("star", ix))
+            .test_support()
+            .size(px(28.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(4.))
+            .cursor_pointer()
+            .hover(|this| this.bg(theme::pressed()))
+            .child(
+                Icon::new(if favourite {
+                    IconName::StarFill
+                } else {
+                    IconName::Star
+                })
+                .small()
+                .text_color(if favourite {
+                    theme::warning()
+                } else {
+                    theme::faint()
+                }),
+            )
+            .tooltip(move |window, cx| {
+                Tooltip::new(if favourite {
+                    "Remove from favourites"
+                } else {
+                    "Add to favourites"
+                })
+                .build(window, cx)
+            })
+            .on_click(move |_, window, cx| on(Action::Favourite, window, cx))
     };
-    if ui
-        .put(
-            cell(columns.star),
-            egui::Button::new(icon(glyph::STAR, 18.0).color(star)).frame(false),
-        )
-        .on_hover_text(if recent.favourite {
-            "Remove from favourites"
-        } else {
-            "Add to favourites"
-        })
-        .clicked()
-    {
-        action = Some(Action::Favourite);
-    }
-    if details.git {
-        ui.put(
-            cell(columns.git),
-            egui::Label::new(icon(glyph::GIT_BRANCH, 18.0).color(theme::INK_2)),
-        )
-        .on_hover_text("In a git repository");
-    }
 
-    ui.scope_builder(
-        egui::UiBuilder::new()
-            .max_rect(cell(columns.name))
-            .layout(Layout::top_down(Align::Min)),
-        |ui| {
-            ui.add_space(10.0);
-            ui.spacing_mut().item_spacing.y = 2.0;
-            ui.horizontal(|ui| {
-                let title = RichText::new(&details.name).size(15.0);
-                ui.add(
-                    egui::Label::new(if missing {
-                        title.color(theme::INK_4)
-                    } else {
-                        title
-                    })
-                    .truncate(),
-                );
-                if missing {
-                    ui.label(
-                        RichText::new("Folder not found")
-                            .small()
-                            .color(theme::ERROR),
+    let git = details.git.then(|| {
+        div()
+            .id(("git", ix))
+            .child(
+                Icon::new(IconName::GitBranch)
+                    .small()
+                    .text_color(theme::muted()),
+            )
+            .tooltip(|window, cx| Tooltip::new("In a git repository").build(window, cx))
+    });
+
+    let name = v_flex()
+        .id(("name", ix))
+        .test_support()
+        .flex_1()
+        .min_w_0()
+        .gap_0p5()
+        .child(
+            h_flex()
+                .gap_2()
+                .items_center()
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(13.5))
+                        .text_color(if missing {
+                            theme::faint()
+                        } else {
+                            theme::text()
+                        })
+                        .child(details.name.clone()),
+                )
+                .when(missing, |this| {
+                    this.child(
+                        div()
+                            .flex_none()
+                            .text_size(px(12.))
+                            .text_color(theme::danger())
+                            .child("Folder not found"),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .truncate()
+                .text_size(px(12.))
+                .text_color(theme::muted())
+                .child(tilde(&recent.path)),
+        );
+
+    let platform = (!missing).then(|| {
+        let target = recent.target();
+        let on = on.clone();
+        Button::new(("platform", ix))
+            .label(platform_label(target))
+            .ghost()
+            .small()
+            .text_color(theme::muted())
+            .dropdown_caret(true)
+            .tooltip("What this project's Export builds for")
+            .dropdown_menu(move |mut menu, _, _| {
+                for platform in Platform::ALL {
+                    let on = on.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(platform_label(platform))
+                            .checked(platform == target)
+                            .on_click(move |_, window, cx| {
+                                on(Action::Target(platform), window, cx)
+                            }),
                     );
                 }
-            });
-            ui.add(
-                egui::Label::new(
-                    RichText::new(tilde(&recent.path))
-                        .size(12.5)
-                        .color(theme::INK_3),
-                )
-                .truncate(),
-            );
-        },
-    );
-
-    if !missing {
-        ui.scope_builder(
-            egui::UiBuilder::new()
-                .max_rect(cell(columns.platform).shrink2(vec2(0.0, 14.0)))
-                .layout(Layout::left_to_right(Align::Center)),
-            |ui| {
-                quiet(ui);
-                let target = recent.target();
-                egui::ComboBox::from_id_salt(("platform", &recent.path))
-                    .selected_text(platform_label(target))
-                    .width(126.0)
-                    .show_ui(ui, |ui| {
-                        for platform in Platform::ALL {
-                            if ui
-                                .selectable_label(platform == target, platform_label(platform))
-                                .clicked()
-                            {
-                                action = Some(Action::Target(platform));
-                            }
-                        }
-                    })
-                    .response
-                    .on_hover_text("What this project's Export builds for");
-            },
-        );
-        ui.scope_builder(
-            egui::UiBuilder::new()
-                .max_rect(cell(columns.version))
-                .layout(Layout::left_to_right(Align::Center)),
-            |ui| ui.label(RichText::new(env!("CARGO_PKG_VERSION")).color(theme::INK_2)),
-        );
-        let modified = details
-            .modified
-            .map_or_else(|| "—".to_owned(), |at| recents::ago(at, now));
-        ui.scope_builder(
-            egui::UiBuilder::new()
-                .max_rect(cell(columns.modified))
-                .layout(Layout::left_to_right(Align::Center)),
-            |ui| ui.label(RichText::new(modified).color(theme::INK_2)),
-        );
-    }
-
-    ui.scope_builder(
-        egui::UiBuilder::new()
-            .max_rect(cell(columns.more))
-            .layout(Layout::right_to_left(Align::Center)),
-        |ui| {
-            quiet(ui);
-            ui.menu_button(icon(glyph::ELLIPSIS, 18.0), |ui| {
-                ui.set_min_width(230.0);
-                if !missing {
-                    ui.add_enabled_ui(!busy, |ui| {
-                        if ui
-                            .button(format!("{}  Open in the editor", glyph::PLAY))
-                            .clicked()
-                        {
-                            action = Some(Action::Open);
-                            ui.close_menu();
-                        }
-                        ui.separator();
-                        ui.label(
-                            RichText::new("Export a playable game")
-                                .small()
-                                .color(theme::INK_4),
-                        );
-                        for platform in Platform::ALL {
-                            if ui
-                                .button(format!("{}  {}", glyph::BOX, platform_label(platform)))
-                                .clicked()
-                            {
-                                action = Some(Action::Export(platform));
-                                ui.close_menu();
-                            }
-                        }
-                        ui.separator();
-                        if ui
-                            .button(format!("{}  Build scripts", glyph::TERMINAL))
-                            .clicked()
-                        {
-                            action = Some(Action::Build);
-                            ui.close_menu();
-                        }
-                    });
-                    if ui
-                        .button(format!("{}  {}", glyph::FOLDER, reveal_label()))
-                        .clicked()
-                    {
-                        action = Some(Action::Reveal);
-                        ui.close_menu();
-                    }
-                    if ui.button("Copy path").clicked() {
-                        action = Some(Action::CopyPath);
-                        ui.close_menu();
-                    }
-                    ui.separator();
-                }
-                if ui
-                    .button(RichText::new("Remove from list").color(theme::ERROR))
-                    .clicked()
-                {
-                    action = Some(Action::Forget);
-                    ui.close_menu();
-                }
+                menu
             })
-            .response
-            .on_hover_text("More");
-        },
-    );
+    });
 
-    if action.is_none() && row.clicked() && !missing && !busy {
-        action = Some(Action::Open);
-    }
-    if !missing {
-        row.on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text("Open in the editor");
-    }
-    action
-}
+    let modified = details
+        .modified
+        .map_or_else(|| "—".to_owned(), |at| recents::ago(at, now));
 
-/// A control that reads as text on its row until the pointer reaches it.
-fn quiet(ui: &mut egui::Ui) {
-    let idle = &mut ui.visuals_mut().widgets.inactive;
-    idle.weak_bg_fill = Color32::TRANSPARENT;
-    idle.bg_fill = Color32::TRANSPARENT;
-    idle.bg_stroke = Stroke::NONE;
-}
-
-fn nav_item(ui: &mut egui::Ui, glyph: char, label: &str, selected: bool) -> egui::Response {
-    let (fill, colour) = if selected {
-        (theme::SELECTED, theme::INK)
-    } else {
-        (Color32::TRANSPARENT, theme::INK_2)
+    let more = {
+        let on = on.clone();
+        Button::new(("more", ix))
+            .icon(IconName::Ellipsis)
+            .ghost()
+            .small()
+            .tooltip("More")
+            .dropdown_menu(move |menu, _, _| build_row_menu(menu, missing, busy, &on))
     };
-    let text = RichText::new(format!("{glyph}   {label}")).color(colour);
-    // Justified and aligned to the start, so the label sits at the left of a
-    // full-width row as a sidebar's does, rather than centred in it.
-    ui.with_layout(Layout::top_down_justified(Align::Min), |ui| {
-        ui.add(
-            egui::Button::new(text)
-                .fill(fill)
-                .stroke(Stroke::NONE)
-                .corner_radius(CornerRadius::same(theme::RADIUS_SM + 2))
-                .min_size(vec2(0.0, 36.0)),
+
+    h_flex()
+        .id(("row", ix))
+        .w_full()
+        .h(ROW_HEIGHT)
+        .px_3()
+        .items_center()
+        .rounded(px(6.))
+        .hover(|this| this.bg(theme::raised()))
+        .when(opens, |this| this.cursor_pointer())
+        .child(guarded(STAR_W).child(star))
+        .child(div().w(GIT_W).flex_none().children(git))
+        .child(name)
+        .child(guarded(PLATFORM_W).children(platform))
+        .child(
+            div()
+                .w(VERSION_W)
+                .flex_none()
+                .text_color(theme::muted())
+                .when(!missing, |this| this.child(env!("CARGO_PKG_VERSION"))),
         )
-    })
-    .inner
+        .child(
+            div()
+                .w(MODIFIED_W)
+                .flex_none()
+                .text_color(theme::muted())
+                .when(!missing, |this| this.child(modified)),
+        )
+        .child(guarded(MORE_W).justify_end().child(more))
+        .on_click(move |_, window, cx| {
+            if opens {
+                on(Action::Open, window, cx);
+            }
+        })
+        .into_any_element()
+}
+
+fn status_mark(state: State) -> AnyElement {
+    match state {
+        State::Running => Spinner::new()
+            .small()
+            .color(theme::accent())
+            .into_any_element(),
+        State::Done => Icon::new(IconName::CircleCheck)
+            .small()
+            .text_color(theme::success())
+            .into_any_element(),
+        State::Failed => Icon::new(IconName::CircleX)
+            .small()
+            .text_color(theme::danger())
+            .into_any_element(),
+        State::Cancelled => Icon::new(IconName::CircleX)
+            .small()
+            .text_color(theme::faint())
+            .into_any_element(),
+    }
 }
 
 fn status_title(task: &Task) -> String {
@@ -1490,6 +1741,11 @@ fn find_cli() -> Result<PathBuf, String> {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
+    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{Bounds, TestAppContext, WindowBounds, WindowOptions, point, size};
+
     use super::*;
 
     #[test]
@@ -1516,33 +1772,37 @@ mod tests {
         );
     }
 
-    /// Where `text` was drawn last frame, found in the frame's own shapes, so
-    /// a test can click a widget by what it says.
-    fn drawn_at(output: &egui::FullOutput, text: &str) -> Option<egui::Pos2> {
-        fn walk(shape: &egui::Shape, text: &str) -> Option<egui::Pos2> {
-            match shape {
-                egui::Shape::Text(drawn) if drawn.galley.text() == text => {
-                    Some(drawn.pos + drawn.galley.rect.center().to_vec2())
-                }
-                egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| walk(shape, text)),
-                _ => None,
-            }
-        }
-        output
-            .shapes
-            .iter()
-            .find_map(|clipped| walk(&clipped.shape, text))
+    /// One project's row alone in a window, recording what it reports.
+    struct OneRow {
+        row: (Recent, Details),
+        chosen: Rc<RefCell<Option<Action>>>,
     }
 
-    /// Draw one project's row, then click each label in `steps` in turn — a
-    /// pointer press and release where it was drawn — and return the action
-    /// the row reported.
-    fn clicked_through(steps: &[&str]) -> Option<Action> {
+    impl Render for OneRow {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let chosen = self.chosen.clone();
+            let on: OnAction = Rc::new(move |action, _, _| *chosen.borrow_mut() = Some(action));
+            div()
+                .size_full()
+                .pt_4()
+                .child(project_row(0, &self.row, 0, false, on))
+        }
+    }
+
+    /// Where a click lands: a row's own element, or a numbered entry of the
+    /// menu that is open.
+    enum Click {
+        On(gpui_kit::ElementId),
+        Menu(usize),
+    }
+
+    /// Draw one project's row, click each target in turn through the window's
+    /// own hit testing, and return the action the row reported.
+    fn clicked_through(cx: &mut TestAppContext, steps: &[Click]) -> Option<Action> {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("game");
         let row = (
             Recent {
-                path: path.clone(),
+                path: dir.path().to_path_buf(),
                 platform: Some(Platform::Mac),
                 ..Default::default()
             },
@@ -1553,62 +1813,63 @@ mod tests {
                 modified: Some(0),
             },
         );
-        let ctx = egui::Context::default();
-        crate::theme::install(&ctx);
-        let mut chosen = None;
-        let frame = |events: Vec<egui::Event>, chosen: &mut Option<Action>| {
-            let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    vec2(1100.0, 700.0),
-                )),
-                events,
+        let chosen = Rc::new(RefCell::new(None));
+        let handle = cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::apply(cx);
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: point(px(0.), px(0.)),
+                    size: size(px(1100.), px(700.)),
+                })),
                 ..Default::default()
             };
-            ctx.run(input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    let columns = Columns::across(ui.available_rect_before_wrap());
-                    if let Some(action) = project_row(ui, &row, &columns, 0, false) {
-                        *chosen = Some(action);
-                    }
-                });
-            })
-        };
-        // The first frame installs the fonts; the second is laid out in them.
-        frame(Vec::new(), &mut chosen);
-        let mut output = frame(Vec::new(), &mut chosen);
-        for label in steps {
-            let at = drawn_at(&output, label).unwrap_or_else(|| panic!("`{label}` is not drawn"));
-            let button = |pressed| egui::Event::PointerButton {
-                pos: at,
-                button: egui::PointerButton::Primary,
-                pressed,
-                modifiers: Default::default(),
-            };
-            frame(vec![egui::Event::PointerMoved(at)], &mut chosen);
-            frame(vec![button(true)], &mut chosen);
-            frame(vec![button(false)], &mut chosen);
-            output = frame(Vec::new(), &mut chosen);
-        }
-        chosen
+            let chosen = chosen.clone();
+            gpui_kit::open_window(options, cx, move |_, cx| cx.new(|_| OneRow { row, chosen }))
+                .expect("a test window opens")
+                .0
+        });
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            for step in steps {
+                match step {
+                    Click::On(id) => window.click(id.clone(), cx),
+                    Click::Menu(index) => window.within("popup-menu").click(*index, cx),
+                }
+            }
+        })
+        .unwrap();
+        chosen.borrow_mut().take()
+    }
+
+    /// Where `label` sits in a row's menu, counted as the menu counts.
+    fn menu_entry(label: &str) -> usize {
+        row_menu(false)
+            .iter()
+            .position(|entry| matches!(entry, Entry::Item { label: l, .. } if *l == label))
+            .unwrap_or_else(|| panic!("`{label}` is not in the row's menu"))
     }
 
     /// Every control on a row must receive its own click, and a click anywhere
     /// else on the row opens the project.
-    #[test]
-    fn each_control_on_a_row_receives_its_click_and_the_rest_opens_it() {
-        assert_eq!(clicked_through(&["game"]), Some(Action::Open));
-        assert_eq!(clicked_through(&["\u{e46a}"]), Some(Action::Favourite));
+    #[gpui_kit::test]
+    fn each_control_on_a_row_receives_its_click_and_the_rest_opens_it(cx: &mut TestAppContext) {
+        let at = |name: &'static str| Click::On((name, 0usize).into());
+        assert_eq!(clicked_through(cx, &[at("name")]), Some(Action::Open));
+        assert_eq!(clicked_through(cx, &[at("star")]), Some(Action::Favourite));
         assert_eq!(
-            clicked_through(&["macOS", "Windows"]),
+            clicked_through(cx, &[at("platform"), Click::Menu(2)]),
             Some(Action::Target(Platform::Windows))
         );
         assert_eq!(
-            clicked_through(&["\u{e1fe}", "Remove from list"]),
+            clicked_through(
+                cx,
+                &[at("more"), Click::Menu(menu_entry("Remove from list"))]
+            ),
             Some(Action::Forget)
         );
         assert_eq!(
-            clicked_through(&["\u{e1fe}", "\u{e1da}  Linux"]),
+            clicked_through(cx, &[at("more"), Click::Menu(menu_entry("Linux"))]),
             Some(Action::Export(Platform::Linux))
         );
     }

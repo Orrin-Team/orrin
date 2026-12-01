@@ -41,7 +41,7 @@ fn draw(renderer: &mut VulkanRenderer, material: MaterialHandle) -> Vec<u8> {
 }
 
 fn frame(renderer: &mut VulkanRenderer, subjects: Subjects) {
-    let mut overlay = OverlayFrame {
+    let overlay = OverlayFrame {
         material_previews: subjects,
         ..Default::default()
     };
@@ -71,7 +71,7 @@ fn frame(renderer: &mut VulkanRenderer, subjects: Subjects) {
         0,
         None,
         None,
-        Some(&mut overlay),
+        Some(&overlay),
     );
 }
 
