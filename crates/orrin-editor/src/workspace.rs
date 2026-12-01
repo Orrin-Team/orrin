@@ -1109,6 +1109,8 @@ impl Workspace {
                 None => inspector::render(self, window, cx),
             },
             Kind::Render => inspector::render_settings(self, window, cx),
+            Kind::Scenes => crate::panels::scenes::render(self, cx),
+            Kind::Scripts => crate::panels::scripts::render(self, cx),
             Kind::Console => console::render(self, window, cx),
             Kind::Assets => assets::render(self, window, cx),
             Kind::Profiler => profiler::render(self, cx),
@@ -1324,6 +1326,14 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &commands::ShowAssets, window, cx| {
                 this.layouts.show(Kind::Assets, window, cx);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &commands::ShowScenes, window, cx| {
+                this.layouts.show(Kind::Scenes, window, cx);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &commands::ShowScripts, window, cx| {
+                this.layouts.show(Kind::Scripts, window, cx);
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &commands::ShowShader, window, cx| {

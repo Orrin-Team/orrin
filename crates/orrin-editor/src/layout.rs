@@ -33,7 +33,7 @@ use crate::workspace::Workspace;
 
 /// The saved format. A layout written by another version is replaced by the
 /// default rather than half-read.
-const VERSION: usize = 1;
+const VERSION: usize = 2;
 const FILE: &str = "layouts.json";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -46,10 +46,12 @@ pub enum Kind {
     Profiler,
     Assets,
     Shader,
+    Scenes,
+    Scripts,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 8] = [
+    pub const ALL: [Kind; 10] = [
         Kind::Scene,
         Kind::Viewport,
         Kind::Inspector,
@@ -58,6 +60,8 @@ impl Kind {
         Kind::Profiler,
         Kind::Assets,
         Kind::Shader,
+        Kind::Scenes,
+        Kind::Scripts,
     ];
 
     /// The name a saved layout knows the panel by; never change one.
@@ -71,6 +75,8 @@ impl Kind {
             Kind::Profiler => "orrin.profiler",
             Kind::Assets => "orrin.assets",
             Kind::Shader => "orrin.shader",
+            Kind::Scenes => "orrin.scenes",
+            Kind::Scripts => "orrin.scripts",
         }
     }
 
@@ -84,6 +90,8 @@ impl Kind {
             Kind::Profiler => "Profiler",
             Kind::Assets => "Assets",
             Kind::Shader => "Shader",
+            Kind::Scenes => "Scenes",
+            Kind::Scripts => "Scripts",
         }
     }
 
@@ -94,10 +102,12 @@ impl Kind {
     /// Where a panel opened from the View menu goes when the layout has none.
     fn home(self) -> DockPlacement {
         match self {
-            Kind::Scene => DockPlacement::Left,
+            Kind::Scene | Kind::Scenes => DockPlacement::Left,
             Kind::Inspector | Kind::Render => DockPlacement::Right,
             Kind::Viewport => DockPlacement::Center,
-            Kind::Console | Kind::Profiler | Kind::Assets | Kind::Shader => DockPlacement::Bottom,
+            Kind::Console | Kind::Profiler | Kind::Assets | Kind::Shader | Kind::Scripts => {
+                DockPlacement::Bottom
+            }
         }
     }
 }
@@ -489,12 +499,16 @@ fn default(
         Layout::Scene => {
             let centre = tabs(&[Kind::Viewport], workspace, cx);
             area.set_center(centre, window, cx);
-            let left = tabs(&[Kind::Scene], workspace, cx);
+            let left = tabs(&[Kind::Scene, Kind::Scenes], workspace, cx);
             dock(area, DockPlacement::Left, left, px(260.), window, cx);
             let right = tabs(&[Kind::Inspector, Kind::Render], workspace, cx);
             dock(area, DockPlacement::Right, right, px(300.), window, cx);
             // Assets are the content drawer here, out of the way until asked.
-            let bottom = tabs(&[Kind::Console, Kind::Profiler], workspace, cx);
+            let bottom = tabs(
+                &[Kind::Console, Kind::Profiler, Kind::Scripts],
+                workspace,
+                cx,
+            );
             dock(area, DockPlacement::Bottom, bottom, px(240.), window, cx);
         }
         Layout::Shading => {

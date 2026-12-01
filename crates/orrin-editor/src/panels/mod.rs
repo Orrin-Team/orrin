@@ -8,6 +8,8 @@ pub mod import;
 pub mod inspector;
 pub mod palette;
 pub mod profiler;
+pub mod scenes;
+pub mod scripts;
 pub mod settings;
 pub mod shader;
 pub mod tools;
