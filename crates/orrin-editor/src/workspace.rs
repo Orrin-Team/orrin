@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
 use gpui_kit::component::{Disableable, Selectable, Sizable, h_flex, v_flex};
 use gpui_kit::{
     App, Context, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
@@ -415,8 +416,7 @@ impl Workspace {
         div()
             .id("viewport")
             .track_focus(&self.viewport_focus)
-            .flex_1()
-            .w_full()
+            .size_full()
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::mouse_down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::mouse_down))
@@ -438,25 +438,21 @@ impl Render for Workspace {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let query = self.hierarchy.filter.read(cx).value();
         self.hierarchy.refresh(&mut self.runtime.world, &query);
-        let scene = panel("Scene", LEFT_PANEL)
-            .border_r_1()
-            .child(hierarchy::render(self, cx));
+        let scene = panel("Scene").child(hierarchy::render(self, cx));
         let console = div()
-            .h(BOTTOM_PANEL)
-            .flex_none()
+            .size_full()
             .bg(theme::surface())
-            .border_t_1()
-            .border_color(theme::hairline())
             .child(console::render(self, cx));
-        let centre = v_flex()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .child(self.viewport(cx))
-            .child(console);
-        let inspector = panel("Inspector", RIGHT_PANEL)
-            .border_l_1()
-            .child(inspector::render(self, cx));
+        // The viewport's slot paints nothing: the engine's frame shows through.
+        let centre = v_resizable("centre")
+            .child(resizable_panel().child(self.viewport(cx)))
+            .child(
+                resizable_panel()
+                    .size(BOTTOM_PANEL)
+                    .size_range(px(90.)..px(640.))
+                    .child(console),
+            );
+        let inspector = panel("Inspector").child(inspector::render(self, cx));
         v_flex()
             .id("workspace")
             .key_context(commands::context())
@@ -531,34 +527,38 @@ impl Render for Workspace {
             .text_color(theme::text())
             .child(self.title_bar(cx))
             .child(
-                h_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .child(scene)
-                    .child(centre)
-                    .child(inspector),
+                div().flex_1().min_h_0().child(
+                    h_resizable("columns")
+                        .child(
+                            resizable_panel()
+                                .size(LEFT_PANEL)
+                                .size_range(px(180.)..px(520.))
+                                .child(scene),
+                        )
+                        .child(resizable_panel().child(centre))
+                        .child(
+                            resizable_panel()
+                                .size(RIGHT_PANEL)
+                                .size_range(px(220.)..px(560.))
+                                .child(inspector),
+                        ),
+                ),
             )
     }
 }
 
-fn panel(title: &'static str, width: Pixels) -> gpui_kit::Div {
-    v_flex()
-        .w(width)
-        .flex_none()
-        .h_full()
-        .bg(theme::surface())
-        .border_color(theme::hairline())
-        .child(
-            div()
-                .h(px(34.))
-                .flex_none()
-                .flex()
-                .items_center()
-                .px_3()
-                .text_color(theme::muted())
-                .font_weight(FontWeight::MEDIUM)
-                .child(title),
-        )
+fn panel(title: &'static str) -> gpui_kit::Div {
+    v_flex().size_full().bg(theme::surface()).child(
+        div()
+            .h(px(34.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .px_3()
+            .text_color(theme::muted())
+            .font_weight(FontWeight::MEDIUM)
+            .child(title),
+    )
 }
 
 fn readout(stats: &FrameStats) -> String {
