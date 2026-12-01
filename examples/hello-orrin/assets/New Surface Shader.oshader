@@ -1,0 +1,12 @@
+// A surface shader decides what a material's surface is, and the engine
+// lights it. `o` arrives holding the material's own reading of the surface,
+// so change only what this shader is for.
+//
+// Each `param` line is a value every material drawn through this shader can
+// set in the inspector; a material that sets none gets the default.
+
+param color tint = (1.0, 0.5, 0.2, 1.0);
+
+void surface(in SurfaceIn i, inout SurfaceOut o) {
+    o.albedo *= tint.rgb;
+}
