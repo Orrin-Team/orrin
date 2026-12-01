@@ -1146,7 +1146,7 @@ impl Render for Workspace {
             .child(div().flex_1().min_h_0().child(self.layouts.area.clone()))
             .children(feedback)
             .children(drawer)
-            .children(palette::render(self, cx))
+            .children(palette::render(self, window, cx))
             .children(unsaved::render(self, cx))
     }
 }
