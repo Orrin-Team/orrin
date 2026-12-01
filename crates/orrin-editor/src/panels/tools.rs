@@ -54,9 +54,9 @@ pub fn render(workspace: &Workspace, cx: &mut Context<Workspace>) -> AnyElement 
         .gap(px(2.))
         .items_center()
         .rounded(px(7.))
-        .bg(theme::chrome())
+        .bg(theme::overlay())
         .border_1()
-        .border_color(theme::hairline())
+        .border_color(theme::pressed())
         .occlude()
         .on_hover(cx.listener(|this, hovered: &bool, _, _| this.set_over_tools(*hovered)))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -115,9 +115,8 @@ pub fn render(workspace: &Workspace, cx: &mut Context<Workspace>) -> AnyElement 
         .into_any_element()
 }
 
-/// Unreal's Content Drawer button, at the scene's foot.
-pub fn content_button(workspace: &Workspace, cx: &mut Context<Workspace>) -> AnyElement {
-    let open = workspace.assets.drawer;
+/// A way to the assets from the scene's foot, as Unreal's Content button is.
+pub fn content_button(cx: &mut Context<Workspace>) -> AnyElement {
     div()
         .id("content-button")
         .absolute()
@@ -132,17 +131,17 @@ pub fn content_button(workspace: &Workspace, cx: &mut Context<Workspace>) -> Any
                 .label("Content")
                 .xsmall()
                 .ghost()
-                .selected(open)
-                .tooltip("Content drawer (Ctrl+Space)")
+                .tooltip("Assets (Ctrl+Space)")
                 .on_click(cx.listener(|this, _, window, cx| {
-                    this.assets.toggle_drawer(window, cx);
+                    this.layouts.show(crate::layout::Kind::Assets, window, cx);
+                    cx.notify();
                 })),
         )
         .rounded(px(7.))
         .p(px(3.))
-        .bg(theme::chrome())
+        .bg(theme::overlay())
         .border_1()
-        .border_color(theme::hairline())
+        .border_color(theme::pressed())
         .into_any_element()
 }
 
@@ -218,9 +217,9 @@ pub fn view_menus(workspace: &Workspace, cx: &mut Context<Workspace>) -> AnyElem
         .p(px(3.))
         .gap(px(2.))
         .rounded(px(7.))
-        .bg(theme::chrome())
+        .bg(theme::overlay())
         .border_1()
-        .border_color(theme::hairline())
+        .border_color(theme::pressed())
         .occlude()
         .on_hover(cx.listener(|this, hovered: &bool, _, _| this.set_over_tools(*hovered)))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -300,7 +299,7 @@ pub fn axes(workspace: &Workspace, cx: &mut Context<Workspace>) -> AnyElement {
                     .child(letter)
             })
             .when(!positive, |this| {
-                this.bg(theme::chrome())
+                this.bg(theme::overlay())
                     .border_1()
                     .border_color(colour.opacity(0.7))
             })
@@ -321,7 +320,7 @@ pub fn axes(workspace: &Workspace, cx: &mut Context<Workspace>) -> AnyElement {
         .right(px(8.))
         .size(px(GIZMO))
         .rounded_full()
-        .hover(|this| this.bg(theme::chrome().opacity(0.45)))
+        .hover(|this| this.bg(theme::overlay().opacity(0.5)))
         .occlude()
         .on_hover(cx.listener(|this, hovered: &bool, _, _| this.set_over_tools(*hovered)))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

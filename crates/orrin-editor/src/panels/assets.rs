@@ -1,7 +1,7 @@
-//! The project's assets, drawn two ways from one grid: as a dock panel, and as
-//! Unreal's content drawer — Ctrl+Space slides the same browser up over the
-//! viewport and anything that drops something into the scene or opens it puts
-//! it away again, so the layout needs no permanent room for assets.
+//! The project's assets, as a dock panel like every other: Unity's Project
+//! window, with its folders and Unreal's kind filters in a column on the left
+//! and the grid beside them. Ctrl+Space and the viewport's Content button bring
+//! it forward.
 //!
 //! The grid shows one folder: its subfolders and its entries as tiles, the
 //! path to it as breadcrumbs, and a double-click that opens what can be opened
@@ -21,25 +21,18 @@
 //! to what it lands on. Each is a file operation of the asset database's, with
 //! no undo, as in a file explorer; Delete asks first.
 //!
-//! The drawer's left column is Unreal's: the project's folders as a tree over
-//! the kind filters. Dock in Layout puts the drawer away and brings the docked
-//! Assets panel forward, as Unreal's button of that name does.
-//!
 //! Reads the `AssetDatabase` the runtime opened, which keeps itself current
 //! from the disk. A session with no project has no database, and says so.
 
-use std::time::Duration;
-
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Icon, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, AppContext as _, ClickEvent, Context, FocusHandle,
-    Hsla, InteractiveElement, IntoElement, MouseButton, ObjectFit, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage as _, Window, div, img, px,
+    AnyElement, AppContext as _, ClickEvent, Context, Hsla, InteractiveElement, IntoElement,
+    ObjectFit, ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledImage as _,
+    Window, div, img, px,
 };
 use orrin_core::asset_db::{AssetDatabase, AssetKind};
 
@@ -52,28 +45,14 @@ pub struct Assets {
     /// separators; empty for the root.
     folder: String,
     selected: Option<String>,
-    /// The drawer's kind filter; `None` browses folders.
+    /// The kind filter; `None` browses folders.
     kind: Option<AssetKind>,
     search: Option<gpui_kit::Entity<InputState>>,
     /// The tile being renamed, by path, and its field.
     renaming: Option<(String, gpui_kit::Entity<InputState>)>,
-    /// Whether the content drawer is out.
-    pub drawer: bool,
-    drawer_focus: Option<FocusHandle>,
 }
 
-impl Assets {
-    pub fn toggle_drawer(&mut self, window: &mut Window, cx: &mut Context<Workspace>) {
-        self.drawer = !self.drawer;
-        if self.drawer {
-            let focus = self.drawer_focus.get_or_insert_with(|| cx.focus_handle());
-            window.focus(focus, cx);
-        }
-        cx.notify();
-    }
-}
-
-/// The kinds the drawer filters by, in Unreal's order of how often each is
+/// The kinds the browser filters by, in Unreal's order of how often each is
 /// reached for.
 const FILTERS: [(AssetKind, &str); 8] = [
     (AssetKind::Mesh, "Meshes"),
@@ -270,7 +249,7 @@ fn search_field(
         .clone()
 }
 
-/// The browser's bar and grid, shared by the panel and the drawer.
+/// The browser's bar and grid.
 fn browser(
     workspace: &mut Workspace,
     trailing: Option<AnyElement>,
@@ -428,45 +407,18 @@ pub fn render(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
-    browser(workspace, None, window, cx)
+    let sources = sources(workspace, cx);
+    let browser = browser(workspace, None, window, cx);
+    h_flex()
+        .size_full()
+        .items_start()
+        .child(sources)
+        .child(div().flex_1().min_w_0().h_full().child(browser))
+        .into_any_element()
 }
 
-/// The content drawer, laid over the bottom of the viewport at `area`, or
-/// nothing while it is put away.
-pub fn drawer(
-    workspace: &mut Workspace,
-    area: gpui_kit::Bounds<gpui_kit::Pixels>,
-    window: &mut Window,
-    cx: &mut Context<Workspace>,
-) -> Option<AnyElement> {
-    if !workspace.assets.drawer {
-        return None;
-    }
-    let focus = workspace
-        .assets
-        .drawer_focus
-        .get_or_insert_with(|| cx.focus_handle())
-        .clone();
-    let close = Button::new("close-drawer")
-        .icon(IconName::ChevronDown)
-        .ghost()
-        .xsmall()
-        .tooltip("Put away (Ctrl+Space)")
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.assets.drawer = false;
-            cx.notify();
-        }));
-    let dock = Button::new("dock-assets")
-        .label("Dock in layout")
-        .ghost()
-        .xsmall()
-        .on_click(cx.listener(|this, _, window, cx| {
-            this.assets.drawer = false;
-            this.layouts.show(crate::layout::Kind::Assets, window, cx);
-            cx.notify();
-        }));
-    let trailing = h_flex().gap_1().child(dock).child(close).into_any_element();
-    let body = browser(workspace, Some(trailing), window, cx);
+/// The left column: the project's folders as a tree, over the kind filters.
+fn sources(workspace: &Workspace, cx: &mut Context<Workspace>) -> AnyElement {
     let mut folders: Vec<String> = workspace
         .runtime
         .world
@@ -549,7 +501,7 @@ pub fn drawer(
             }))
     };
     let filters = v_flex()
-        .id("drawer-sources")
+        .id("asset-sources")
         .h_full()
         .w(px(180.))
         .flex_none()
@@ -567,43 +519,7 @@ pub fn drawer(
                 .map(|&(kind, label)| filter(label, label, Some(kind))),
         );
 
-    let height = (area.size.height * 0.62)
-        .max(px(220.))
-        .min(area.size.height);
-    let panel = h_flex()
-        .id("content-drawer")
-        .items_start()
-        .key_context("ContentDrawer")
-        .track_focus(&focus)
-        .absolute()
-        .left(area.origin.x)
-        .w(area.size.width)
-        .top(area.origin.y + area.size.height - height)
-        .h(height)
-        .bg(theme::surface())
-        .border_t_1()
-        .border_color(theme::hairline())
-        .shadow_lg()
-        .occlude()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_action(
-            cx.listener(|this, _: &crate::commands::CloseContentDrawer, _, cx| {
-                this.assets.drawer = false;
-                cx.notify();
-            }),
-        )
-        .child(filters)
-        .child(div().flex_1().min_w_0().h_full().child(body));
-    // Slides up from the viewport's foot, decelerating into place.
-    Some(
-        panel
-            .with_animation(
-                "drawer-in",
-                Animation::new(Duration::from_millis(200)).with_easing(gpui_kit::ease_out_quint()),
-                move |this, delta| this.mt((height * 0.15) * (1. - delta)),
-            )
-            .into_any_element(),
-    )
+    filters.into_any_element()
 }
 
 fn crumb(label: &str, path: String, cx: &mut Context<Workspace>) -> AnyElement {
@@ -712,16 +628,7 @@ fn tile_element(
                 }),
         )
         .when_some(dragged, |this, dragged| {
-            let weak = cx.entity().downgrade();
             this.on_drag(dragged, move |dragged, _, _, cx| {
-                // Unreal's drawer gets out of the way of what it is dragging
-                // into the scene.
-                let _ = weak.update(cx, |this, cx| {
-                    if this.assets.drawer {
-                        this.assets.drawer = false;
-                        cx.notify();
-                    }
-                });
                 cx.new(|_| dragged.clone())
             })
         })
@@ -776,13 +683,11 @@ fn tile_element(
                 if kind == Some(AssetKind::Shader)
                     && let Some(id) = id
                 {
-                    this.assets.drawer = false;
                     this.open_shader(id, name_for_open.clone(), window, cx);
                 } else if folder {
                     this.assets.folder = path.clone();
                     this.assets.selected = None;
                 } else if kind == Some(AssetKind::Scene) {
-                    this.assets.drawer = false;
                     let file = root.join(&path);
                     this.session
                         .state
@@ -881,7 +786,6 @@ fn tile_menu(
         let (workspace, file) = (workspace.clone(), file.clone());
         menu = menu.item(PopupMenuItem::new("Open scene").on_click(move |_, _, cx| {
             let _ = workspace.update(cx, |this, cx| {
-                this.assets.drawer = false;
                 this.session
                     .state
                     .request_open_scene_checked(file.to_string_lossy());
@@ -894,7 +798,6 @@ fn tile_menu(
         menu = menu.item(
             PopupMenuItem::new("Edit shader").on_click(move |_, window, cx| {
                 let _ = workspace.update(cx, |this, cx| {
-                    this.assets.drawer = false;
                     this.open_shader(id, name.clone().into(), window, cx);
                 });
             }),

@@ -122,7 +122,7 @@ pub fn open(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
             titlebar: Some(TitlebarOptions {
                 title: Some("Preferences".into()),
                 appears_transparent: true,
-                traffic_light_position: Some(point(px(14.), px(13.))),
+                traffic_light_position: Some(point(px(14.), px(12.))),
             }),
             window_min_size: Some(size(px(620.), px(420.))),
             ..Default::default()
@@ -379,8 +379,8 @@ fn group(title: &'static str, rows: Vec<AnyElement>) -> AnyElement {
 /// A setting: its name and what it does on the left, its control on the right.
 fn row(label: &'static str, what: Option<&'static str>, control: impl IntoElement) -> AnyElement {
     h_flex()
-        .min_h(px(40.))
-        .py_1p5()
+        .min_h(px(48.))
+        .py_2()
         .gap_4()
         .items_center()
         .child(
@@ -417,8 +417,8 @@ fn stepper(
         let range = range.clone();
         Button::new(id)
             .label(if up { "+" } else { "−" })
-            .ghost()
-            .xsmall()
+            .outline()
+            .small()
             .on_click(move |_, _, cx| {
                 let next = match (times, up) {
                     (true, true) => value * step,
@@ -456,10 +456,11 @@ fn choice<T: PartialEq + Clone + 'static>(
     workspace: &WeakEntity<Workspace>,
     set: fn(&mut Settings, T),
 ) -> AnyElement {
+    // Full-size targets: these are picked with a pointer across a wide page.
     h_flex()
-        .gap_0p5()
-        .p(px(2.))
-        .rounded(px(6.))
+        .gap_1()
+        .p(px(3.))
+        .rounded(px(7.))
         .bg(theme::surface())
         .children(options.into_iter().enumerate().map(|(ix, (value, label))| {
             let workspace = workspace.clone();
@@ -467,7 +468,6 @@ fn choice<T: PartialEq + Clone + 'static>(
             Button::new(SharedString::from(format!("{id}-{ix}")))
                 .label(label)
                 .ghost()
-                .xsmall()
                 .selected(selected)
                 .disabled(!enabled)
                 .on_click(move |_, _, cx| {

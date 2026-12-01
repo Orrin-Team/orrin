@@ -313,11 +313,18 @@ impl Layouts {
                 PanelView::build(kind, &shell, cx)
             });
         }
+        let mut made = None;
         let area = cx.new(|cx| {
             let skin = DockSkin::new(cx);
+            made = Some(skin.clone());
             DockArea::new("orrin-layout", Some(VERSION), window, cx)
                 .with_renderer(Rc::new(Skin(skin)))
         });
+        // Every tab but the viewport's closes from its own ×, as a browser's
+        // or an IDE's does, rather than from the group's menu.
+        if let Some(skin) = made {
+            skin.set_close_button_visible(true, cx);
+        }
         let file = settings_dir.map(|dir| dir.join(FILE));
         let saved = file.as_deref().map(read).unwrap_or_default();
         let mut layouts = Self {
@@ -514,7 +521,6 @@ fn default(
             dock(area, DockPlacement::Left, left, px(260.), window, cx);
             let right = tabs(&[Kind::Inspector, Kind::Render], workspace, cx);
             dock(area, DockPlacement::Right, right, px(300.), window, cx);
-            // Assets are the content drawer here, out of the way until asked.
             let bottom = tabs(
                 &[Kind::Console, Kind::Profiler, Kind::Scripts],
                 workspace,

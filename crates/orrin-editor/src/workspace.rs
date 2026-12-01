@@ -729,7 +729,6 @@ impl Workspace {
             }
             _ => {}
         }
-        self.assets.drawer = false;
         cx.notify();
     }
 
@@ -831,11 +830,6 @@ impl Workspace {
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.viewport_focus, cx);
-        // Unreal's drawer goes away when the scene is touched.
-        if self.assets.drawer {
-            self.assets.drawer = false;
-            cx.notify();
-        }
         if event.button == MouseButton::Left {
             self.scene.down = true;
             self.scene.pressed = true;
@@ -1090,7 +1084,7 @@ impl Workspace {
             .child(measure)
             .when(self.play_state() == PlayState::Editing, |this| {
                 this.child(tools::render(self, cx))
-                    .child(tools::content_button(self, cx))
+                    .child(tools::content_button(cx))
                     .child(tools::view_menus(self, cx))
                     .child(tools::axes(self, cx))
             })
@@ -1153,15 +1147,6 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let feedback = self.feedback_layer();
-        // Over the viewport, or the window's foot when no viewport is shown.
-        let drawer_area = self.placed.unwrap_or_else(|| {
-            let size = window.viewport_size();
-            Bounds::new(
-                gpui_kit::point(px(0.), theme::TITLE_BAR),
-                gpui_kit::size(size.width, size.height - theme::TITLE_BAR),
-            )
-        });
-        let drawer = assets::drawer(self, drawer_area, window, cx);
         v_flex()
             .id("workspace")
             .relative()
@@ -1312,11 +1297,6 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &commands::ImportFiles, window, cx| {
                 assets::import_files(this, window, cx);
             }))
-            .on_action(
-                cx.listener(|this, _: &commands::ToggleContentDrawer, window, cx| {
-                    this.assets.toggle_drawer(window, cx);
-                }),
-            )
             .on_action(cx.listener(|this, _: &commands::ResetLayout, window, cx| {
                 this.layouts.reset(window, cx);
                 cx.notify();
@@ -1380,7 +1360,6 @@ impl Render for Workspace {
             .child(self.title_bar(cx))
             .child(div().flex_1().min_h_0().child(self.layouts.area.clone()))
             .children(feedback)
-            .children(drawer)
             .children(palette::render(self, window, cx))
             .children(unsaved::render(self, cx))
     }

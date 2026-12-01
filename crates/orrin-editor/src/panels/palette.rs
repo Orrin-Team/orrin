@@ -78,7 +78,7 @@ fn command_list() -> Vec<(&'static str, MakeAction)> {
         ("Frame selection", || Box::new(commands::Frame)),
         ("Select all", || Box::new(commands::SelectAll)),
         ("Reload scripts", || Box::new(commands::ReloadScripts)),
-        ("Content drawer", || Box::new(commands::ToggleContentDrawer)),
+        ("Show assets", || Box::new(commands::ShowAssets)),
         ("Preferences…", || Box::new(commands::OpenSettings)),
         ("Reset layout", || Box::new(commands::ResetLayout)),
         ("Show console", || Box::new(commands::ShowConsole)),

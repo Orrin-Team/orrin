@@ -57,6 +57,12 @@ pub fn faint() -> Hsla {
 pub fn accent() -> Hsla {
     hsla(rgb(0x5b8cff))
 }
+/// What floats over the scene — the viewport's toolbars: the panels' raised
+/// surface, a little translucent, so it reads as part of the editor rather than
+/// a hole in the picture.
+pub fn overlay() -> Hsla {
+    hsla(rgb(0x1d1f23)).opacity(0.9)
+}
 /// Unity's prefab blue, for an instance and everything in it.
 pub fn prefab() -> Hsla {
     hsla(rgb(0x7cb7ff))
