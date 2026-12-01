@@ -20,10 +20,13 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Window, WindowControlArea, div, px,
 };
 use orrin_core::camera_controller::{CameraController, Modifiers};
+use orrin_core::editor::flat;
 use orrin_core::editor::session::EditorSession;
 use orrin_core::editor::settings::SettingsStore;
+use orrin_core::editor::viewport::{self, Feedback};
 use orrin_core::gfx::BackendChoice;
 use orrin_core::gfx::RenderBackend;
+use orrin_core::gfx::vulkan::OverlayFrame;
 use orrin_core::gfx::vulkan::VulkanRenderer;
 use orrin_core::runtime::Runtime;
 use orrin_core::scene::{Camera, Diagnostics, InputState, Play, PlayState, PresentSettings};
@@ -64,7 +67,17 @@ pub struct Workspace {
     /// Whether a button is held over the viewport, which defers prefs the
     /// session would otherwise write mid-drag.
     pointer_down: bool,
+    /// What the scene's own tools saw of the primary button since the last
+    /// frame, for `editor::viewport`.
+    scene: ScenePointer,
+    /// The gizmo's strokes and the selection's outline, handed to the
+    /// renderer each frame; kept for its allocations.
+    overlay: OverlayFrame,
+    /// The marquee and the drag readout the scene's tools asked to show.
+    feedback: Feedback,
     shift: bool,
+    /// When the frame last ran, by either driver.
+    last_tick: Instant,
     stats: Readout,
     pub(crate) hierarchy: Hierarchy,
     pub(crate) inspector: Inspector,
@@ -79,6 +92,23 @@ enum Bottom {
     Console,
     Assets,
 }
+
+#[derive(Default)]
+struct ScenePointer {
+    /// Over the viewport and not over the tools floating on it.
+    over: bool,
+    over_tools: bool,
+    down: bool,
+    pressed: bool,
+    press_at: Option<Point<Pixels>>,
+    click: Option<Point<Pixels>>,
+    alt: bool,
+    command: bool,
+}
+
+/// How far a press may travel before its release is a drag rather than a
+/// click, in points.
+const CLICK_SLOP: f32 = 4.;
 
 /// What the title bar says about the frame, refreshed twice a second rather
 /// than every frame so the readout does not make GPUI redraw at 120 Hz.
@@ -134,6 +164,7 @@ impl Workspace {
         camera.sync_from(&runtime.world.resource::<Camera>());
 
         schedule(window, cx);
+        keep_ticking(window, cx);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         Self {
@@ -146,7 +177,11 @@ impl Workspace {
             viewport_focus: cx.focus_handle(),
             pointer: None,
             pointer_down: false,
+            scene: ScenePointer::default(),
+            overlay: OverlayFrame::default(),
+            feedback: Feedback::default(),
             shift: false,
+            last_tick: Instant::now(),
             stats: Readout::default(),
             hierarchy: Hierarchy::new(window, cx),
             inspector: Inspector::default(),
@@ -159,6 +194,12 @@ impl Workspace {
     /// One frame, in the order `App` runs the egui editor's: see `Runtime`'s
     /// header for what each stage has to come after.
     fn frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tick(window, cx);
+        schedule(window, cx);
+    }
+
+    fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.last_tick = Instant::now();
         let extent = extent(window);
         if extent != self.renderer.extent() && extent[0] > 0 && extent[1] > 0 {
             self.renderer.resize(extent);
@@ -169,6 +210,10 @@ impl Workspace {
             runtime,
             camera,
             pointer_down,
+            scene,
+            pointer,
+            overlay,
+            feedback,
             ..
         } = self;
 
@@ -188,6 +233,30 @@ impl Workspace {
         let commanded = session.serve_remote(&mut runtime.world, &runtime.registry);
 
         let play_before = runtime.world.resource::<Play>().state();
+        // Where the egui editor runs it: inside the UI pass, before the edits
+        // that pass raised are applied.
+        let size = window.viewport_size();
+        let to_flat = |at: Point<Pixels>| glam::Vec2::new(f32::from(at.x), f32::from(at.y));
+        let seen = viewport::frame(
+            &runtime.world,
+            &mut session.state,
+            &viewport::Pointer {
+                screen: flat::Rect {
+                    min: glam::Vec2::ZERO,
+                    max: to_flat(gpui_kit::point(size.width, size.height)),
+                },
+                pixels_per_point: window.scale_factor(),
+                pos: pointer.map(to_flat),
+                over_scene: scene.over && !scene.over_tools,
+                down: scene.down,
+                pressed: std::mem::take(&mut scene.pressed),
+                click: scene.click.take().map(to_flat),
+                alt: scene.alt,
+                command: scene.command,
+            },
+        );
+        let feedback_changed = seen.readout != feedback.readout || seen.marquee != feedback.marquee;
+        *feedback = seen;
         // A drag in a panel or the viewport is one gesture until the button
         // comes up: see `scene::edit`.
         session.state.hold(*pointer_down);
@@ -211,7 +280,14 @@ impl Workspace {
         if let Some(view) = session.take_screenshot_request() {
             renderer.request_screenshot(view);
         }
-        runtime.render(renderer, None);
+        std::mem::swap(&mut overlay.gizmo, &mut session.state.gizmo_strokes);
+        session.state.gizmo_strokes.clear();
+        std::mem::swap(&mut overlay.outline, &mut session.state.outline);
+        session.state.outline.clear();
+        overlay.wireframe = session.state.wireframe;
+        overlay.material_previews = std::mem::take(&mut session.state.material_previews);
+        overlay.pixels_per_point = window.scale_factor();
+        runtime.render(renderer, Some(overlay));
         let reading = Instant::now();
         if let Some(taken) = renderer.take_screenshot() {
             session.screenshot_taken(taken, reading.elapsed());
@@ -239,10 +315,9 @@ impl Workspace {
             .resource::<orrin_core::scene::LogBuffer>()
             .next_number()
             != self.console.seen;
-        if readout_due || play_changed || commanded || logged {
+        if readout_due || play_changed || commanded || logged || feedback_changed {
             cx.notify();
         }
-        schedule(window, cx);
     }
 
     /// A click on an entity, here or in the scene: Cmd adds or removes it,
@@ -295,6 +370,59 @@ impl Workspace {
             .into_any_element()
     }
 
+    /// The tools floating on the scene have the pointer, so the scene does not.
+    pub(crate) fn set_over_tools(&mut self, over: bool) {
+        self.scene.over_tools = over;
+    }
+
+    /// The marquee and a gizmo drag's readout, drawn over everything in
+    /// window coordinates, which is the space the scene's tools report in.
+    fn feedback_layer(&self) -> Option<gpui_kit::AnyElement> {
+        let marquee = self.feedback.marquee.map(|rect| {
+            div()
+                .absolute()
+                .left(px(rect.min.x))
+                .top(px(rect.min.y))
+                .w(px(rect.width()))
+                .h(px(rect.height()))
+                .bg(theme::selection())
+                .border_1()
+                .border_color(theme::accent())
+        });
+        let readout = self
+            .feedback
+            .readout
+            .clone()
+            .zip(self.pointer)
+            .map(|(text, at)| {
+                div()
+                    .absolute()
+                    .left(at.x + px(14.))
+                    .top(at.y + px(14.))
+                    .px_1p5()
+                    .py_0p5()
+                    .rounded(px(4.))
+                    .bg(theme::chrome())
+                    .border_1()
+                    .border_color(theme::hairline())
+                    .font_family(theme::MONO)
+                    .text_size(px(11.))
+                    .text_color(theme::text())
+                    .child(SharedString::from(text))
+            });
+        if marquee.is_none() && readout.is_none() {
+            return None;
+        }
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .children(marquee)
+                .children(readout)
+                .into_any_element(),
+        )
+    }
+
     fn play_state(&self) -> PlayState {
         self.runtime.world.resource::<Play>().state()
     }
@@ -305,6 +433,11 @@ impl Workspace {
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.viewport_focus, cx);
+        if event.button == MouseButton::Left {
+            self.scene.down = true;
+            self.scene.pressed = true;
+            self.scene.press_at = Some(event.position);
+        }
         let Some(button) = button_index(event.button) else {
             return;
         };
@@ -312,7 +445,26 @@ impl Workspace {
         self.camera.mouse_button(button, true, false);
     }
 
-    fn mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
+    /// A release over the scene: a press that did not travel is a click.
+    fn mouse_up(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.button == MouseButton::Left
+            && let Some(from) = self.scene.press_at
+        {
+            let travel = event.position - from;
+            let travel = f32::from(travel.x).hypot(f32::from(travel.y));
+            if travel <= CLICK_SLOP {
+                self.scene.click = Some(event.position);
+            }
+        }
+        self.mouse_up_out(event, window, cx);
+    }
+
+    /// A release anywhere, which ends a press without being a click.
+    fn mouse_up_out(&mut self, event: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
+        if event.button == MouseButton::Left {
+            self.scene.down = false;
+            self.scene.press_at = None;
+        }
         let Some(button) = button_index(event.button) else {
             return;
         };
@@ -379,6 +531,8 @@ impl Workspace {
 
     fn modifiers(&mut self, event: &ModifiersChangedEvent, _: &mut Window, _: &mut Context<Self>) {
         let held = event.modifiers;
+        self.scene.alt = held.alt;
+        self.scene.command = held.platform;
         self.camera.set_modifiers(Modifiers {
             control: held.control,
             alt: held.alt,
@@ -484,9 +638,10 @@ impl Workspace {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_up(MouseButton::Right, cx.listener(Self::mouse_up))
             .on_mouse_up(MouseButton::Middle, cx.listener(Self::mouse_up))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
-            .on_mouse_up_out(MouseButton::Right, cx.listener(Self::mouse_up))
-            .on_mouse_up_out(MouseButton::Middle, cx.listener(Self::mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up_out))
+            .on_mouse_up_out(MouseButton::Right, cx.listener(Self::mouse_up_out))
+            .on_mouse_up_out(MouseButton::Middle, cx.listener(Self::mouse_up_out))
+            .on_hover(cx.listener(|this, hovered: &bool, _, _| this.scene.over = *hovered))
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_scroll(cx.listener(Self::scroll))
             .on_key_down(cx.listener(Self::key_down))
@@ -519,8 +674,10 @@ impl Render for Workspace {
                     .child(console),
             );
         let inspector = panel("Inspector").child(inspector::render(self, cx));
+        let feedback = self.feedback_layer();
         v_flex()
             .id("workspace")
+            .relative()
             .key_context(commands::context())
             .track_focus(&self.focus)
             .size_full()
@@ -610,6 +767,7 @@ impl Render for Workspace {
                         ),
                 ),
             )
+            .children(feedback)
     }
 }
 
@@ -651,6 +809,32 @@ fn extent(window: &Window) -> [u32; 2] {
         (f32::from(size.width) * scale).round() as u32,
         (f32::from(size.height) * scale).round() as u32,
     ]
+}
+
+/// The frame's second driver. GPUI stops a window's display link while the
+/// window is covered, and the frame is more than a picture: play mode, audio,
+/// a script reload and the remote all advance on it, and an agent driving the
+/// editor is exactly the case where the window is behind another. So when the
+/// display link has been quiet for a while, a timer ticks the frame instead,
+/// at a rate that keeps the session alive without spending a visible
+/// window's budget.
+fn keep_ticking(window: &mut Window, cx: &mut Context<Workspace>) {
+    const QUIET: Duration = Duration::from_millis(100);
+    const INTERVAL: Duration = Duration::from_millis(33);
+    cx.spawn_in(window, async move |this, cx| {
+        loop {
+            cx.background_executor().timer(INTERVAL).await;
+            let ticked = this.update_in(cx, |workspace, window, cx| {
+                if workspace.last_tick.elapsed() >= QUIET {
+                    workspace.tick(window, cx);
+                }
+            });
+            if ticked.is_err() {
+                break;
+            }
+        }
+    })
+    .detach();
 }
 
 fn schedule(window: &mut Window, cx: &mut Context<Workspace>) {
