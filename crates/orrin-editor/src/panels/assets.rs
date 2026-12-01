@@ -8,7 +8,13 @@
 //! — a folder, a shader, or a scene through the same checked request, so
 //! unsaved work is asked about first. A kind filter or a search instead lists
 //! every match in the project, flat, as Unreal's filters do. A texture's tile
-//! is the image itself; every other kind is its icon.
+//! is the image itself; every other kind is its icon. Each tile carries
+//! Unreal's colour strip for its kind under the picture and the kind's name
+//! under its own, and the foot counts what is shown.
+//!
+//! The drawer's left column is Unreal's: the project's folders as a tree over
+//! the kind filters. Dock in Layout puts the drawer away and brings the docked
+//! Assets panel forward, as Unreal's button of that name does.
 //!
 //! Reads the `AssetDatabase` the runtime opened, which keeps itself current
 //! from the disk. A session with no project has no database, and says so.
@@ -94,6 +100,36 @@ fn kind_icon(kind: AssetKind) -> (IconName, Hsla) {
         AssetKind::Shader => (IconName::FileCode, hsla_of(0xb193f0)),
         #[allow(unreachable_patterns)]
         _ => (IconName::File, theme::muted()),
+    }
+}
+
+/// Unreal's habit of a colour per asset type, under each tile's picture.
+fn kind_colour(kind: AssetKind) -> Hsla {
+    hsla_of(match kind {
+        AssetKind::Mesh => 0x35c3c3,
+        AssetKind::Material => 0x5fb55a,
+        AssetKind::Texture => 0xd05a5a,
+        AssetKind::Prefab => 0x5b8cff,
+        AssetKind::Scene => 0xe8b34a,
+        AssetKind::Shader => 0xb193f0,
+        AssetKind::Audio => 0xf09a5e,
+        _ => 0x5b5f67,
+    })
+}
+
+fn kind_name(kind: AssetKind) -> &'static str {
+    match kind {
+        AssetKind::Texture => "Texture",
+        AssetKind::Mesh => "Mesh",
+        AssetKind::Prefab => "Prefab",
+        AssetKind::Material => "Material",
+        AssetKind::Scene => "Scene",
+        AssetKind::Font => "Font",
+        AssetKind::Audio => "Audio",
+        AssetKind::Folder => "Folder",
+        AssetKind::Shader => "Shader",
+        #[allow(unreachable_patterns)]
+        _ => "File",
     }
 }
 
@@ -233,6 +269,7 @@ fn browser(
 
     let selected = workspace.assets.selected.clone();
     let empty = tiles.is_empty();
+    let count = tiles.len();
     let grid = div()
         .id("asset-grid")
         .flex_1()
@@ -275,6 +312,25 @@ fn browser(
                 .children(trailing),
         )
         .child(grid)
+        .child(
+            h_flex()
+                .h(px(24.))
+                .flex_none()
+                .px_3()
+                .border_t_1()
+                .border_color(theme::hairline())
+                .text_size(px(11.))
+                .text_color(theme::faint())
+                .child(SharedString::from(format!(
+                    "{count} item{}{}",
+                    if count == 1 { "" } else { "s" },
+                    if selected.is_some() {
+                        " (1 selected)"
+                    } else {
+                        ""
+                    }
+                ))),
+        )
         .into_any_element()
 }
 
@@ -311,7 +367,77 @@ pub fn drawer(
             this.assets.drawer = false;
             cx.notify();
         }));
-    let body = browser(workspace, Some(close.into_any_element()), window, cx);
+    let dock = Button::new("dock-assets")
+        .label("Dock in layout")
+        .ghost()
+        .xsmall()
+        .on_click(cx.listener(|this, _, window, cx| {
+            this.assets.drawer = false;
+            this.layouts.show(crate::layout::Kind::Assets, window, cx);
+            cx.notify();
+        }));
+    let trailing = h_flex().gap_1().child(dock).child(close).into_any_element();
+    let body = browser(workspace, Some(trailing), window, cx);
+    let mut folders: Vec<String> = workspace
+        .runtime
+        .world
+        .get_resource::<AssetDatabase>()
+        .map(|db| {
+            db.folders()
+                .iter()
+                .map(|folder| folder.path.clone())
+                .filter(|path| !path.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    folders.sort();
+    let here = workspace.assets.folder.clone();
+    let browsing = workspace.assets.kind.is_none();
+    let folder_row = |path: String, label: String, depth: usize| {
+        let on = browsing && here == path;
+        h_flex()
+            .id(SharedString::from(format!("source:{path}")))
+            .h(theme::ROW)
+            .pl(px(8. + depth as f32 * 12.))
+            .pr_2()
+            .gap_2()
+            .items_center()
+            .rounded(px(4.))
+            .text_color(if on { theme::text() } else { theme::muted() })
+            .when(on, |this| this.bg(theme::selection()))
+            .when(!on, |this| this.hover(|this| this.bg(theme::raised())))
+            .child(
+                Icon::new(IconName::Folder)
+                    .xsmall()
+                    .text_color(theme::muted()),
+            )
+            .child(div().truncate().child(SharedString::from(label)))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.assets.folder = path.clone();
+                this.assets.kind = None;
+                this.assets.selected = None;
+                cx.notify();
+            }))
+    };
+    let heading = |label: &'static str| {
+        div()
+            .px_2()
+            .pt_1p5()
+            .pb_0p5()
+            .text_size(px(11.))
+            .font_weight(gpui_kit::FontWeight::MEDIUM)
+            .text_color(theme::faint())
+            .child(label)
+    };
+    let sources = v_flex()
+        .gap_0p5()
+        .child(heading("Folders"))
+        .child(folder_row(String::new(), "Assets".to_owned(), 0))
+        .children(folders.into_iter().map(|path| {
+            let depth = path.matches('/').count() + 1;
+            let label = name(&path).to_owned();
+            folder_row(path, label, depth)
+        }));
     let current = workspace.assets.kind;
     let filter = |id: &'static str, label: &'static str, kind: Option<AssetKind>| {
         let (icon, tint) = kind.map_or((IconName::LayoutDashboard, theme::muted()), kind_icon);
@@ -334,13 +460,17 @@ pub fn drawer(
             }))
     };
     let filters = v_flex()
+        .id("drawer-sources")
         .h_full()
-        .w(px(150.))
+        .w(px(180.))
         .flex_none()
+        .overflow_y_scroll()
         .p_1()
         .gap_0p5()
         .border_r_1()
         .border_color(theme::hairline())
+        .child(sources)
+        .child(heading("Filters"))
         .child(filter("filter-all", "All", None))
         .children(
             FILTERS
@@ -434,7 +564,7 @@ fn tile_element(
     v_flex()
         .id(("asset", ix))
         .w(px(88.))
-        .h(px(92.))
+        .h(px(104.))
         .p_1()
         .gap_1()
         .items_center()
@@ -467,6 +597,16 @@ fn tile_element(
                     None => this.child(Icon::new(icon).size(px(28.)).text_color(tint)),
                 }),
         )
+        .when_some(kind.filter(|_| !folder), |this, kind| {
+            this.child(
+                div()
+                    .w(px(54.))
+                    .h(px(2.))
+                    .mt(px(-3.))
+                    .rounded(px(1.))
+                    .bg(kind_colour(kind)),
+            )
+        })
         .child(
             div()
                 .w_full()
@@ -479,6 +619,16 @@ fn tile_element(
                     theme::muted()
                 })
                 .child(name),
+        )
+        .child(
+            div()
+                .text_size(px(10.))
+                .text_color(theme::faint())
+                .child(if folder {
+                    "Folder"
+                } else {
+                    kind.map_or("File", kind_name)
+                }),
         )
         .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
             if event.click_count() >= 2 {
