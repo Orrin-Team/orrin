@@ -12,6 +12,15 @@
 //! Unreal's colour strip for its kind under the picture and the kind's name
 //! under its own, and the foot counts what is shown.
 //!
+//! What a project browser does with files is here too, as Unity's Project
+//! window and Unreal's Content Browser do it: a right-click on the background
+//! makes a folder, a material or a shader, or imports files into the folder
+//! shown; a right-click on a tile opens, renames, deletes or reveals it; a
+//! tile dragged onto a folder or a breadcrumb moves it there; and a tile
+//! dropped into the scene places a prefab where it lands or gives a material
+//! to what it lands on. Each is a file operation of the asset database's, with
+//! no undo, as in a file explorer; Delete asks first.
+//!
 //! The drawer's left column is Unreal's: the project's folders as a tree over
 //! the kind filters. Dock in Layout puts the drawer away and brings the docked
 //! Assets panel forward, as Unreal's button of that name does.
@@ -24,6 +33,7 @@ use std::time::Duration;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Icon, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -45,6 +55,8 @@ pub struct Assets {
     /// The drawer's kind filter; `None` browses folders.
     kind: Option<AssetKind>,
     search: Option<gpui_kit::Entity<InputState>>,
+    /// The tile being renamed, by path, and its field.
+    renaming: Option<(String, gpui_kit::Entity<InputState>)>,
     /// Whether the content drawer is out.
     pub drawer: bool,
     drawer_focus: Option<FocusHandle>,
@@ -83,8 +95,16 @@ const PICTURES: [&str; 6] = ["png", "jpg", "jpeg", "gif", "bmp", "webp"];
 pub struct AssetDrag {
     pub id: orrin_registry::AssetId,
     pub kind: AssetKind,
+    path: String,
     name: SharedString,
     picture: Option<crate::previews::Picture>,
+}
+
+impl AssetDrag {
+    /// Where the asset is, relative to the assets folder.
+    pub fn path(&self) -> &str {
+        &self.path
+    }
 }
 
 impl gpui_kit::Render for AssetDrag {
@@ -307,6 +327,8 @@ fn browser(
     let selected = workspace.assets.selected.clone();
     let empty = tiles.is_empty();
     let count = tiles.len();
+    let here_for_menu = here.clone();
+    let weak = cx.entity().downgrade();
     let grid = div()
         .id("asset-grid")
         .flex_1()
@@ -319,7 +341,36 @@ fn browser(
         .gap_1()
         .children(tiles.into_iter().enumerate().map(|(ix, tile)| {
             let is_selected = selected.as_deref() == Some(tile.path.as_str());
-            tile_element(ix, tile, is_selected, root.clone(), cx)
+            let renaming = workspace
+                .assets
+                .renaming
+                .as_ref()
+                .filter(|(path, _)| *path == tile.path)
+                .map(|(_, field)| field.clone());
+            let menu_path = tile.path.clone();
+            let (menu_folder, menu_kind, menu_id) = (tile.folder, tile.kind, tile.id);
+            let weak = cx.entity().downgrade();
+            let root_for_menu = root.clone();
+            div()
+                .child(tile_element(
+                    ix,
+                    tile,
+                    is_selected,
+                    renaming,
+                    root.clone(),
+                    cx,
+                ))
+                .context_menu(move |menu, _, _| {
+                    tile_menu(
+                        menu,
+                        weak.clone(),
+                        menu_path.clone(),
+                        menu_folder,
+                        menu_kind,
+                        menu_id,
+                        root_for_menu.clone(),
+                    )
+                })
         }))
         .when(empty, |this| {
             this.child(div().p_2().text_color(theme::faint()).child(
@@ -329,7 +380,8 @@ fn browser(
                     "Nothing matches"
                 },
             ))
-        });
+        })
+        .context_menu(move |menu, _, _| background_menu(menu, weak.clone(), here_for_menu.clone()));
 
     v_flex()
         .size_full()
@@ -562,6 +614,14 @@ fn crumb(label: &str, path: String, cx: &mut Context<Workspace>) -> AnyElement {
         .text_color(theme::muted())
         .hover(|this| this.text_color(theme::text()).bg(theme::raised()))
         .child(SharedString::from(label.to_owned()))
+        .drag_over::<AssetDrag>(|this, _, _, _| this.bg(theme::selection()))
+        .on_drop({
+            let into = path.clone();
+            cx.listener(move |this, dragged: &AssetDrag, _, cx| {
+                move_into(this, &dragged.path, &into);
+                cx.notify();
+            })
+        })
         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
             this.assets.folder = path.clone();
             this.assets.selected = None;
@@ -578,6 +638,7 @@ fn tile_element(
     ix: usize,
     tile: Tile,
     selected: bool,
+    renaming: Option<gpui_kit::Entity<InputState>>,
     root: std::path::PathBuf,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
@@ -607,6 +668,7 @@ fn tile_element(
         .map(|(id, kind)| AssetDrag {
             id,
             kind,
+            path: path.clone(),
             name: name.clone(),
             picture: thumbnail.clone(),
         });
@@ -650,7 +712,26 @@ fn tile_element(
                 }),
         )
         .when_some(dragged, |this, dragged| {
-            this.on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+            let weak = cx.entity().downgrade();
+            this.on_drag(dragged, move |dragged, _, _, cx| {
+                // Unreal's drawer gets out of the way of what it is dragging
+                // into the scene.
+                let _ = weak.update(cx, |this, cx| {
+                    if this.assets.drawer {
+                        this.assets.drawer = false;
+                        cx.notify();
+                    }
+                });
+                cx.new(|_| dragged.clone())
+            })
+        })
+        .when(folder, |this| {
+            let into = path.clone();
+            this.drag_over::<AssetDrag>(|this, _, _, _| this.bg(theme::selection()))
+                .on_drop(cx.listener(move |this, dragged: &AssetDrag, _, cx| {
+                    move_into(this, &dragged.path, &into);
+                    cx.notify();
+                }))
         })
         .when_some(kind.filter(|_| !folder), |this, kind| {
             this.child(
@@ -662,8 +743,12 @@ fn tile_element(
                     .bg(kind_colour(kind)),
             )
         })
-        .child(
-            div()
+        .child(match renaming {
+            Some(field) => div()
+                .w_full()
+                .child(Input::new(&field).xsmall())
+                .into_any_element(),
+            None => div()
                 .w_full()
                 .text_center()
                 .truncate()
@@ -673,8 +758,9 @@ fn tile_element(
                 } else {
                     theme::muted()
                 })
-                .child(name),
-        )
+                .child(name)
+                .into_any_element(),
+        })
         .child(
             div()
                 .text_size(px(10.))
@@ -711,4 +797,234 @@ fn tile_element(
             cx.notify();
         }))
         .into_any_element()
+}
+
+/// Move the asset or folder at `path` into `folder`, by the database, which
+/// takes its sidecar along so its id survives.
+fn move_into(workspace: &mut Workspace, path: &str, folder: &str) {
+    if parent(path) == folder || path == folder {
+        return;
+    }
+    if let Some(mut db) = workspace.runtime.world.get_resource_mut::<AssetDatabase>()
+        && let Err(error) = db.move_into(path, folder)
+    {
+        tracing::error!("{error}");
+    }
+}
+
+/// The background's menu: what can be made in, or brought into, the folder
+/// shown.
+fn background_menu(
+    menu: PopupMenu,
+    workspace: gpui_kit::WeakEntity<Workspace>,
+    folder: String,
+) -> PopupMenu {
+    let make = |label: &'static str, act: fn(&mut AssetDatabase, &str) -> Result<(), String>| {
+        let (workspace, folder) = (workspace.clone(), folder.clone());
+        PopupMenuItem::new(label).on_click(move |_, _, cx| {
+            let _ = workspace.update(cx, |this, cx| {
+                if let Some(mut db) = this.runtime.world.get_resource_mut::<AssetDatabase>()
+                    && let Err(error) = act(&mut db, &folder)
+                {
+                    tracing::error!("{error}");
+                }
+                cx.notify();
+            });
+        })
+    };
+    let import = {
+        let (workspace, folder) = (workspace.clone(), folder.clone());
+        PopupMenuItem::new("Import files…").on_click(move |_, window, cx| {
+            let picked = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: true,
+                prompt: Some("Import".into()),
+            });
+            let (workspace, folder) = (workspace.clone(), folder.clone());
+            window
+                .spawn(cx, async move |cx| {
+                    let Ok(Ok(Some(files))) = picked.await else {
+                        return;
+                    };
+                    let _ = workspace.update(cx, |this, cx| {
+                        if let Some(mut db) = this.runtime.world.get_resource_mut::<AssetDatabase>()
+                        {
+                            let (_, errors) = db.bring_in(&files, &folder);
+                            for error in errors {
+                                tracing::error!("{error}");
+                            }
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+        })
+    };
+    let reveal = {
+        let (workspace, folder) = (workspace.clone(), folder.clone());
+        PopupMenuItem::new("Show in Finder").on_click(move |_, _, cx| {
+            let dir = workspace.upgrade().and_then(|this| {
+                let this = this.read(cx);
+                let db = this.runtime.world.get_resource::<AssetDatabase>()?;
+                Some(db.dir().join(&folder))
+            });
+            if let Some(dir) = dir {
+                cx.reveal_path(&dir);
+            }
+        })
+    };
+    menu.item(make("New folder", |db, folder| {
+        db.create_folder(folder).map(drop)
+    }))
+    .item(make("New material", |db, folder| {
+        db.create_material(folder).map(drop)
+    }))
+    .item(make("New surface shader", |db, folder| {
+        db.create_shader(folder).map(drop)
+    }))
+    .item(PopupMenuItem::separator())
+    .item(import)
+    .item(reveal)
+}
+
+/// A tile's menu: open what opens, then rename, reveal and delete.
+fn tile_menu(
+    menu: PopupMenu,
+    workspace: gpui_kit::WeakEntity<Workspace>,
+    path: String,
+    folder: bool,
+    kind: Option<AssetKind>,
+    id: Option<orrin_registry::AssetId>,
+    root: std::path::PathBuf,
+) -> PopupMenu {
+    let file = root.join(&path);
+    let mut menu = menu;
+    if let (Some(AssetKind::Scene), false) = (kind, folder) {
+        let (workspace, file) = (workspace.clone(), file.clone());
+        menu = menu.item(PopupMenuItem::new("Open scene").on_click(move |_, _, cx| {
+            let _ = workspace.update(cx, |this, cx| {
+                this.assets.drawer = false;
+                this.session
+                    .state
+                    .request_open_scene_checked(file.to_string_lossy());
+                cx.notify();
+            });
+        }));
+    }
+    if let (Some(AssetKind::Shader), Some(id)) = (kind, id) {
+        let (workspace, name) = (workspace.clone(), name(&path).to_owned());
+        menu = menu.item(
+            PopupMenuItem::new("Edit shader").on_click(move |_, window, cx| {
+                let _ = workspace.update(cx, |this, cx| {
+                    this.assets.drawer = false;
+                    this.open_shader(id, name.clone().into(), window, cx);
+                });
+            }),
+        );
+    }
+    if let Some(id) = id {
+        let workspace = workspace.clone();
+        menu = menu.item(
+            PopupMenuItem::new("Show in inspector").on_click(move |_, window, cx| {
+                let _ = workspace.update(cx, |this, cx| {
+                    this.inspecting_asset = Some(id);
+                    this.layouts
+                        .show(crate::layout::Kind::Inspector, window, cx);
+                    cx.notify();
+                });
+            }),
+        );
+    }
+    let rename = {
+        let (workspace, path) = (workspace.clone(), path.clone());
+        PopupMenuItem::new("Rename").on_click(move |_, window, cx| {
+            let _ = workspace.update(cx, |this, cx| begin_rename(this, path.clone(), window, cx));
+        })
+    };
+    let reveal = PopupMenuItem::new("Show in Finder").on_click(move |_, _, cx| {
+        cx.reveal_path(&file);
+    });
+    let delete = {
+        let (workspace, path) = (workspace.clone(), path.clone());
+        PopupMenuItem::new("Delete…").on_click(move |_, window, cx| {
+            let answer = window.prompt(
+                gpui_kit::PromptLevel::Warning,
+                &format!("Delete {}?", name(&path)),
+                Some(
+                    "The file and its settings go, and this cannot be undone. Anything that \
+                     used it draws a placeholder until it is given another.",
+                ),
+                &["Delete", "Cancel"],
+                cx,
+            );
+            let (workspace, path) = (workspace.clone(), path.clone());
+            window
+                .spawn(cx, async move |cx| {
+                    if answer.await != Ok(0) {
+                        return;
+                    }
+                    let _ = workspace.update(cx, |this, cx| {
+                        if let Some(mut db) = this.runtime.world.get_resource_mut::<AssetDatabase>()
+                            && let Err(error) = db.delete(&path)
+                        {
+                            tracing::error!("{error}");
+                        }
+                        this.assets.selected = None;
+                        cx.notify();
+                    });
+                })
+                .detach();
+        })
+    };
+    menu.item(PopupMenuItem::separator())
+        .item(rename)
+        .item(reveal)
+        .item(PopupMenuItem::separator())
+        .item(delete)
+}
+
+/// Rename the tile at `path` in place, kept on Enter or when the field loses
+/// the keys, and nothing if it is left empty or unchanged.
+fn begin_rename(
+    workspace: &mut Workspace,
+    path: String,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let current = name(&path).to_owned();
+    let field = cx.new(|cx| InputState::new(window, cx).default_value(current.clone()));
+    field.update(cx, |field, cx| field.focus(window, cx));
+    let renamed = path.clone();
+    cx.subscribe(
+        &field,
+        move |this: &mut Workspace, field, event: &InputEvent, cx| {
+            if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                return;
+            }
+            if this
+                .assets
+                .renaming
+                .as_ref()
+                .is_none_or(|(path, _)| *path != renamed)
+            {
+                return;
+            }
+            let typed = field.read(cx).value().trim().to_owned();
+            this.assets.renaming = None;
+            if !typed.is_empty()
+                && typed != current
+                && let Some(mut db) = this.runtime.world.get_resource_mut::<AssetDatabase>()
+            {
+                match db.rename(&renamed, &typed) {
+                    Ok(to) => this.assets.selected = Some(to),
+                    Err(error) => tracing::error!("{error}"),
+                }
+            }
+            cx.notify();
+        },
+    )
+    .detach();
+    workspace.assets.renaming = Some((path, field));
+    cx.notify();
 }

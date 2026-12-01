@@ -632,6 +632,70 @@ impl Workspace {
             .sync_from(&self.runtime.world.resource::<Camera>());
     }
 
+    /// A tile from the asset browser let go over the scene, as Unity takes one:
+    /// a prefab is placed on the surface under the pointer, or on the ground
+    /// where there is none; a material is given to what the pointer is over;
+    /// a scene is opened, asking about unsaved work first.
+    fn drop_asset(&mut self, dragged: &assets::AssetDrag, _: &mut Window, cx: &mut Context<Self>) {
+        use orrin_core::asset_db::AssetKind;
+        use orrin_core::editor::pick;
+        let (Some(area), Some(pointer)) = (self.placed, self.pointer) else {
+            return;
+        };
+        let screen = flat::Rect {
+            min: glam::Vec2::ZERO,
+            max: glam::Vec2::new(f32::from(area.size.width), f32::from(area.size.height)),
+        };
+        let at = glam::Vec2::new(
+            f32::from(pointer.x - area.origin.x),
+            f32::from(pointer.y - area.origin.y),
+        );
+        let camera = *self.runtime.world.resource::<Camera>();
+        match dragged.kind {
+            AssetKind::Prefab => {
+                let point = pick::surface_at(&self.runtime.world, &camera, screen, at)
+                    .or_else(|| {
+                        let ndc = at / screen.size() * 2.0 - glam::Vec2::ONE;
+                        let (origin, direction) = pick::ray(&camera, screen.aspect_ratio(), ndc);
+                        // The ground plane, when the ray comes down to it.
+                        (direction.y < -1e-4)
+                            .then(|| origin + direction * (-origin.y / direction.y))
+                    })
+                    .unwrap_or(camera.target);
+                self.session.state.request_instantiate_at(dragged.id, point);
+            }
+            AssetKind::Material => {
+                if let Some(entity) = pick::pick_at(&self.runtime.world, &camera, screen, at)
+                    && self
+                        .runtime
+                        .world
+                        .has::<orrin_core::scene::MaterialHandle>(entity)
+                {
+                    self.session.state.edit(
+                        entity,
+                        orrin_core::scene::registry::MATERIAL,
+                        orrin_registry::Value::Asset(dragged.id),
+                    );
+                }
+            }
+            AssetKind::Scene => {
+                let file = self
+                    .runtime
+                    .world
+                    .get_resource::<orrin_core::asset_db::AssetDatabase>()
+                    .map(|db| db.dir().join(dragged.path()));
+                if let Some(file) = file {
+                    self.session
+                        .state
+                        .request_open_scene_checked(file.to_string_lossy());
+                }
+            }
+            _ => {}
+        }
+        self.assets.drawer = false;
+        cx.notify();
+    }
+
     /// The tools floating on the scene have the pointer, so the scene does not.
     pub(crate) fn set_over_tools(&mut self, over: bool) {
         self.scene.over_tools = over;
@@ -973,6 +1037,10 @@ impl Workspace {
             .on_key_down(cx.listener(Self::key_down))
             .on_key_up(cx.listener(Self::key_up))
             .on_modifiers_changed(cx.listener(Self::modifiers))
+            .drag_over::<assets::AssetDrag>(|this, _, _, _| {
+                this.border_2().border_color(theme::accent())
+            })
+            .on_drop(cx.listener(Self::drop_asset))
             .child(measure)
             .when(self.play_state() == PlayState::Editing, |this| {
                 this.child(tools::render(self, cx))
