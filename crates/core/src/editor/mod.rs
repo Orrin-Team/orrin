@@ -8,7 +8,7 @@
 mod autosave;
 pub(crate) mod blender;
 mod cadence;
-pub(crate) mod catalog;
+pub mod catalog;
 mod commands;
 mod dock;
 mod export;

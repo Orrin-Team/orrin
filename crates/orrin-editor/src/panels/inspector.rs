@@ -11,12 +11,20 @@
 //! What a `Value` cannot say — a variant's alternatives, a list element's
 //! default — is not offered: an enum shows its variant and a list its
 //! elements, and neither changes shape here.
+//!
+//! A component is added from every registered one the entity lacks, grouped
+//! as `editor::catalog` files them, and removed from its section's header;
+//! both are the session's requests. A text value is a field that keeps its
+//! text on Enter or when it loses the keys.
 
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::{Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, Context, CursorStyle, FontWeight, Hsla, InteractiveElement, IntoElement,
-    MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, SharedString,
+    AnyElement, AppContext, Context, CursorStyle, FontWeight, Hsla, InteractiveElement,
+    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, px,
 };
 use orrin_registry::{ComponentId, Value};
@@ -52,6 +60,10 @@ pub struct Drag {
 #[derive(Default)]
 pub struct Inspector {
     pub drag: Option<Drag>,
+    /// The text fields of the entity shown, by component and path, made the
+    /// first time each is drawn and let go when the entity changes.
+    fields: std::collections::HashMap<String, gpui_kit::Entity<InputState>>,
+    fields_of: Option<orrin_ecs::Entity>,
 }
 
 impl Inspector {
@@ -90,6 +102,11 @@ pub fn render(workspace: &mut Workspace, cx: &mut Context<Workspace>) -> AnyElem
             .into_any_element();
     };
 
+    if workspace.inspector.fields_of != Some(entity) {
+        workspace.inspector.fields.clear();
+        workspace.inspector.fields_of = Some(entity);
+    }
+    let world = &workspace.runtime.world;
     let name: SharedString = world
         .get::<orrin_core::scene::Name>(entity)
         .map(|name| name.0.clone())
@@ -127,11 +144,26 @@ pub fn render(workspace: &mut Workspace, cx: &mut Context<Workspace>) -> AnyElem
                     .child(name),
             ),
     );
-    for (component, title, value) in sections {
+    let mut missing: Vec<(orrin_core::editor::catalog::Group, ComponentId, String)> = workspace
+        .runtime
+        .registry
+        .components()
+        .filter(|vtable| !vtable.has(&workspace.runtime.world, entity))
+        .map(|vtable| {
+            (
+                orrin_core::editor::catalog::group(vtable),
+                vtable.id.clone(),
+                vtable.name.to_string(),
+            )
+        })
+        .collect();
+    missing.sort_by(|a, b| (a.0, &a.2).cmp(&(b.0, &b.2)));
+
+    for (index, (component, title, value)) in sections.into_iter().enumerate() {
         let mut rows = Vec::new();
         fields(
             &mut rows,
-            world,
+            workspace,
             entity,
             &component,
             &value,
@@ -139,6 +171,8 @@ pub fn render(workspace: &mut Workspace, cx: &mut Context<Workspace>) -> AnyElem
             0,
             cx,
         );
+        let group = SharedString::from(format!("section-{index}"));
+        let removed = component.clone();
         body = body.child(
             v_flex()
                 .border_t_1()
@@ -146,18 +180,77 @@ pub fn render(workspace: &mut Workspace, cx: &mut Context<Workspace>) -> AnyElem
                 .pt_2()
                 .pb_2()
                 .child(
-                    div()
+                    h_flex()
+                        .group(group.clone())
                         .px_3()
                         .h(px(24.))
-                        .flex()
                         .items_center()
-                        .text_color(theme::muted())
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(title),
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_color(theme::muted())
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .invisible()
+                                .group_hover(group, |this| this.visible())
+                                .child(
+                                    Button::new(SharedString::from(format!("remove-{index}")))
+                                        .icon(gpui_kit::assets::IconName::Minus)
+                                        .ghost()
+                                        .xsmall()
+                                        .tooltip("Remove component")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.session
+                                                .state
+                                                .request_remove_component(entity, removed.clone());
+                                            cx.notify();
+                                        })),
+                                ),
+                        ),
                 )
                 .children(rows),
         );
     }
+
+    let weak = cx.entity().downgrade();
+    body = body.child(
+        div()
+            .border_t_1()
+            .border_color(theme::hairline())
+            .p_3()
+            .child(
+                Button::new("add-component")
+                    .label("Add component")
+                    .icon(gpui_kit::assets::IconName::Plus)
+                    .ghost()
+                    .small()
+                    .w_full()
+                    .dropdown_menu(move |mut menu, _, _| {
+                        let mut heading = None;
+                        for (group, id, name) in &missing {
+                            if heading != Some(*group) {
+                                heading = Some(*group);
+                                menu = menu.label(group.label());
+                            }
+                            let (workspace, id) = (weak.clone(), id.clone());
+                            menu = menu.item(PopupMenuItem::new(name.clone()).on_click(
+                                move |_, _, cx| {
+                                    let _ = workspace.update(cx, |this, cx| {
+                                        this.session
+                                            .state
+                                            .request_add_component(entity, id.clone());
+                                        cx.notify();
+                                    });
+                                },
+                            ));
+                        }
+                        menu
+                    }),
+            ),
+    );
     div()
         .id("inspector")
         .flex_1()
@@ -171,7 +264,7 @@ pub fn render(workspace: &mut Workspace, cx: &mut Context<Workspace>) -> AnyElem
 #[allow(clippy::too_many_arguments)]
 fn fields(
     rows: &mut Vec<AnyElement>,
-    world: &orrin_ecs::World,
+    workspace: &mut Workspace,
     entity: orrin_ecs::Entity,
     component: &ComponentId,
     value: &Value,
@@ -191,9 +284,18 @@ fn fields(
                 path.push(Step::Field(name.clone()));
                 if is_group(member) {
                     rows.push(row(pretty(name), depth, div().into_any_element()));
-                    fields(rows, world, entity, component, member, path, depth + 1, cx);
+                    fields(
+                        rows,
+                        workspace,
+                        entity,
+                        component,
+                        member,
+                        path,
+                        depth + 1,
+                        cx,
+                    );
                 } else {
-                    fields(rows, world, entity, component, member, path, depth, cx);
+                    fields(rows, workspace, entity, component, member, path, depth, cx);
                 }
                 path.pop();
             }
@@ -206,12 +308,24 @@ fn fields(
             ));
             for (index, item) in items.iter().enumerate() {
                 path.push(Step::Index(index));
-                fields(rows, world, entity, component, item, path, depth + 1, cx);
+                fields(
+                    rows,
+                    workspace,
+                    entity,
+                    component,
+                    item,
+                    path,
+                    depth + 1,
+                    cx,
+                );
                 path.pop();
             }
         }
         leaf => {
-            let editor = leaf_editor(world, entity, component, leaf, path, cx);
+            let editor = match leaf {
+                Value::String(text) => text_field(workspace, entity, component, text, path, cx),
+                _ => leaf_editor(&workspace.runtime.world, entity, component, leaf, path, cx),
+            };
             rows.push(row(label_of(path), depth, editor));
         }
     }
@@ -301,6 +415,64 @@ fn leaf_editor(
         Value::Asset(id) => text(&asset_label(world, *id)),
         Value::Struct(_) | Value::Enum { .. } | Value::List(_) => div().into_any_element(),
     }
+}
+
+/// A text value as a field, kept on Enter or when it loses the keys.
+fn text_field(
+    workspace: &mut Workspace,
+    entity: orrin_ecs::Entity,
+    component: &ComponentId,
+    text: &str,
+    path: &[Step],
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
+    let key = format!("{}:{:?}", component.as_str(), path);
+    let field = match workspace.inspector.fields.get(&key) {
+        Some(field) => field.clone(),
+        None => {
+            let Some(window) = workspace.window_handle() else {
+                return self::text(text);
+            };
+            let initial = text.to_owned();
+            let field = window
+                .update(cx, |_, window, cx| {
+                    cx.new(|cx| InputState::new(window, cx).default_value(initial))
+                })
+                .ok();
+            let Some(field) = field else {
+                return self::text(text);
+            };
+            let (component, path) = (component.clone(), path.to_vec());
+            cx.subscribe(
+                &field,
+                move |this: &mut Workspace, field, event: &InputEvent, cx| {
+                    if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                        return;
+                    }
+                    let typed = field.read(cx).value().to_string();
+                    let Some(mut value) = this
+                        .runtime
+                        .registry
+                        .get(&component)
+                        .and_then(|vtable| vtable.read(&this.runtime.world, entity))
+                    else {
+                        return;
+                    };
+                    if let Some(Value::String(stored)) = leaf_mut(&mut value, &path)
+                        && *stored != typed
+                    {
+                        *stored = typed;
+                        this.session.state.edit(entity, component.clone(), value);
+                        cx.notify();
+                    }
+                },
+            )
+            .detach();
+            workspace.inspector.fields.insert(key, field.clone());
+            field
+        }
+    };
+    Input::new(&field).xsmall().into_any_element()
 }
 
 fn axes(

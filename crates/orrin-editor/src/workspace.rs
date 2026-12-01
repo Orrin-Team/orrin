@@ -80,6 +80,8 @@ pub struct Workspace {
     motion: RawMotion,
     /// Whether the cursor is held now, so a change is applied once.
     cursor_held: bool,
+    /// The window this workspace lives in.
+    window: Option<gpui_kit::AnyWindowHandle>,
     /// When the frame last ran, by either driver.
     last_tick: Instant,
     stats: Readout,
@@ -198,6 +200,7 @@ impl Workspace {
             motion: RawMotion::install(),
             cursor_held: false,
             last_tick: Instant::now(),
+            window: Some(window.window_handle()),
             stats: Readout::default(),
             hierarchy: Hierarchy::new(window, cx),
             inspector: Inspector::default(),
@@ -404,6 +407,12 @@ impl Workspace {
             .child(tab("tab-console", "Console", Bottom::Console))
             .child(tab("tab-assets", "Assets", Bottom::Assets))
             .into_any_element()
+    }
+
+    /// The window this workspace is drawn in, for a panel making a field
+    /// outside a render's own window borrow.
+    pub(crate) fn window_handle(&self) -> Option<gpui_kit::AnyWindowHandle> {
+        self.window
     }
 
     /// The tools floating on the scene have the pointer, so the scene does not.

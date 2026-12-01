@@ -74,6 +74,11 @@ pub fn describe(vtable: &ComponentVtable) -> (Group, Icon) {
     lookup(&vtable.id).unwrap_or((Group::General, icons::layers()))
 }
 
+/// The group alone, for a view that draws its own icons.
+pub fn group(vtable: &ComponentVtable) -> Group {
+    describe(vtable).0
+}
+
 /// The icon of the engine component `id`, for a section drawn by hand.
 pub fn icon(id: &ComponentId) -> Icon {
     lookup(id).map_or(icons::layers(), |(_, icon)| icon)
