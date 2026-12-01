@@ -91,6 +91,8 @@ pub struct Workspace {
     pub(crate) profiler: profiler::ProfilerPanel,
     /// The selected entity's material on the renderer's sphere.
     pub(crate) inspector_sphere: crate::sphere::Sphere,
+    /// A material asset's, on its page.
+    pub(crate) browser_sphere: crate::sphere::Sphere,
     pub(crate) previews: crate::previews::Previews,
     pub(crate) layouts: Layouts,
     /// A control raised a request whose effect shows only once the session
@@ -245,6 +247,9 @@ impl Workspace {
             profiler: profiler::ProfilerPanel::default(),
             inspector_sphere: crate::sphere::Sphere::new(
                 orrin_core::gfx::vulkan::material_preview::Viewer::Inspector,
+            ),
+            browser_sphere: crate::sphere::Sphere::new(
+                orrin_core::gfx::vulkan::material_preview::Viewer::Browser,
             ),
             previews: crate::previews::Previews::default(),
             layouts,
@@ -415,7 +420,7 @@ impl Workspace {
             .as_ref()
             .map(|doc| &doc.sphere)
             .into_iter()
-            .chain([&self.inspector_sphere])
+            .chain([&self.inspector_sphere, &self.browser_sphere])
         {
             overlay.material_previews[sphere.viewer() as usize] = sphere.subject();
         }
@@ -429,7 +434,8 @@ impl Workspace {
             .shader
             .as_mut()
             .is_some_and(|doc| doc.sphere.refresh(renderer))
-            | self.inspector_sphere.refresh(renderer);
+            | self.inspector_sphere.refresh(renderer)
+            | self.browser_sphere.refresh(renderer);
         if let Some(taken) = renderer.take_screenshot() {
             session.screenshot_taken(taken, reading.elapsed());
         }

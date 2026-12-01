@@ -1283,4 +1283,5 @@ mod light;
 mod material;
 mod render_tab;
 mod widgets;
+pub(in crate::panels) use material::{Sphere, material_card};
 pub use render_tab::render_settings;

@@ -125,7 +125,13 @@ pub(super) fn cards(
     }
     match material {
         Some(handle) if query.is_empty() || "material".contains(query) => {
-            cards.push(material_card(workspace, handle, window, cx));
+            cards.push(material_card(
+                workspace,
+                handle,
+                Sphere::Inspector,
+                window,
+                cx,
+            ));
         }
         _ => workspace.inspector_sphere.put_away(),
     }
@@ -616,10 +622,30 @@ fn list(
         .into_any_element()
 }
 
-/// The material, its sphere and everything a material is.
-fn material_card(
+/// Which view's sphere a material card draws on: the renderer keeps one per
+/// view, so the inspector and an asset's page can each show a material.
+#[derive(Clone, Copy)]
+pub(in crate::panels) enum Sphere {
+    Inspector,
+    Browser,
+}
+
+impl Sphere {
+    fn of(self, workspace: &mut Workspace) -> &mut crate::sphere::Sphere {
+        match self {
+            Sphere::Inspector => &mut workspace.inspector_sphere,
+            Sphere::Browser => &mut workspace.browser_sphere,
+        }
+    }
+}
+
+/// The material, its sphere and everything a material is: the inspector's
+/// card, and an asset page's for a material asset, so a material can be edited
+/// before anything draws with it.
+pub(in crate::panels) fn material_card(
     workspace: &mut Workspace,
     handle: MaterialHandle,
+    on: Sphere,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
@@ -643,13 +669,21 @@ fn material_card(
         Some((_, file)) => file.textures.albedo.is_some(),
         None => session.is_some_and(|(_, textured, _)| textured),
     };
-    workspace.inspector_sphere.show(Some(handle));
-    let sphere = workspace.inspector_sphere.element(
-        "inspector-sphere",
-        SPHERE,
-        |workspace| Some(&mut workspace.inspector_sphere),
-        cx,
-    );
+    on.of(workspace).show(Some(handle));
+    let sphere = match on {
+        Sphere::Inspector => workspace.inspector_sphere.element(
+            "inspector-sphere",
+            SPHERE,
+            |workspace| Some(&mut workspace.inspector_sphere),
+            cx,
+        ),
+        Sphere::Browser => workspace.browser_sphere.element(
+            "browser-sphere",
+            SPHERE,
+            |workspace| Some(&mut workspace.browser_sphere),
+            cx,
+        ),
+    };
 
     let mut rows = vec![
         div()
