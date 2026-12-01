@@ -96,6 +96,9 @@ pub struct Workspace {
     /// Errors logged when the frame last looked, for the console's Pause on
     /// error.
     errors_seen: u64,
+    /// Whether the run banner is out: it names the drawable's size, which is
+    /// the viewport's and unknown until the first layout.
+    banner_printed: bool,
     /// Where the engine's view was last put, so it moves only on a change.
     placed: Option<Bounds<Pixels>>,
     pub(crate) palette: Option<Palette>,
@@ -167,7 +170,6 @@ impl Workspace {
         settings.drive_blender(&runtime.world);
         runtime.open_scene(&mut renderer);
         let scripts_dir = runtime.boot_scripting();
-        runtime.print_run_banner(&renderer, false);
 
         let mut session = EditorSession::new(
             runtime.project(),
@@ -242,6 +244,7 @@ impl Workspace {
             redraw_after_update: false,
             errors_seen: 0,
             placed: None,
+            banner_printed: false,
             palette: None,
             preferences: None,
             shader: None,
@@ -268,6 +271,9 @@ impl Workspace {
             let extent = extent(bounds, window.scale_factor());
             if extent != self.renderer.extent() && extent[0] > 0 && extent[1] > 0 {
                 self.renderer.resize(extent);
+            } else if !self.banner_printed && extent == self.renderer.extent() {
+                self.runtime.print_run_banner(&self.renderer, false);
+                self.banner_printed = true;
             }
         }
         self.layouts.save_when_settled(cx);
