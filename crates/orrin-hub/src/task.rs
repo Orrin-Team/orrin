@@ -4,10 +4,17 @@
 //! The hub never builds, runs or exports anything itself. It drives the same
 //! CLI a terminal user types, so there is one implementation of each command
 //! and the hub's activity panel shows exactly what the terminal would.
+//!
+//! Nothing here wakes the window. The reader threads only append, and the hub
+//! polls while a task runs: a window toolkit's handle in here would tie the
+//! one part of the hub that is plain process plumbing to whichever toolkit
+//! draws it.
 
 use std::io::{BufRead, BufReader, Read};
+use std::ops::Range;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use orrin_project::export::Platform;
@@ -46,6 +53,9 @@ pub struct Task {
     pub kind: Kind,
     child: Option<Child>,
     lines: Arc<Mutex<Vec<String>>>,
+    /// Every line ever read, including those dropped past [`KEEP`], so a
+    /// change in it means output arrived even once the kept count is flat.
+    received: Arc<AtomicUsize>,
     pub state: State,
 }
 
@@ -56,9 +66,9 @@ impl Task {
         args: &[std::ffi::OsString],
         title: String,
         kind: Kind,
-        ctx: &egui::Context,
     ) -> Self {
         let lines = Arc::new(Mutex::new(Vec::new()));
+        let received = Arc::new(AtomicUsize::new(0));
         let mut command = Command::new(cli);
         command
             .args(args)
@@ -87,7 +97,7 @@ impl Task {
                 .flatten()
                 {
                     let lines = lines.clone();
-                    let ctx = ctx.clone();
+                    let received = received.clone();
                     std::thread::spawn(move || {
                         for line in BufReader::new(stream).lines().map_while(Result::ok) {
                             let mut lines = lines.lock().unwrap_or_else(|p| p.into_inner());
@@ -95,7 +105,7 @@ impl Task {
                             if lines.len() > KEEP {
                                 lines.drain(..KEEP / 4);
                             }
-                            ctx.request_repaint();
+                            received.fetch_add(1, Ordering::Relaxed);
                         }
                     });
                 }
@@ -114,6 +124,7 @@ impl Task {
             kind,
             child,
             lines,
+            received,
             state,
         }
     }
@@ -160,8 +171,20 @@ impl Task {
         }
     }
 
-    pub fn lines(&self) -> Vec<String> {
-        self.lines.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    /// How many lines are kept, for a list that draws only those in view.
+    pub fn line_count(&self) -> usize {
+        self.lines.lock().unwrap_or_else(|p| p.into_inner()).len()
+    }
+
+    /// The kept lines in `range`, clamped to those that exist.
+    pub fn lines(&self, range: Range<usize>) -> Vec<String> {
+        let lines = self.lines.lock().unwrap_or_else(|p| p.into_inner());
+        let end = range.end.min(lines.len());
+        lines[range.start.min(end)..end].to_vec()
+    }
+
+    pub fn received(&self) -> usize {
+        self.received.load(Ordering::Relaxed)
     }
 
     /// The latest step the command announced, if it announces any.
