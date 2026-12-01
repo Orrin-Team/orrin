@@ -268,8 +268,11 @@ jobs:
           - { os: ubuntu-latest, platform: linux }
           - { os: windows-latest, platform: windows }
     runs-on: ${{ matrix.os }}
+    # Linux forces <cstdint> into glslang for the reason `build-and-test` does;
+    # MSVC has no `-include`, and the Mac's headers need no help.
     env:
       CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+      CXXFLAGS: ${{ matrix.platform == 'linux' && '-include cstdint' || '' }}
     steps:
       - uses: actions/checkout@v4
 
