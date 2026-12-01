@@ -6594,6 +6594,7 @@ dependencies = [
  "orrin-project",
  "orrin-registry",
  "raw-window-handle",
+ "serde_json",
  "tracing",
 ]
 

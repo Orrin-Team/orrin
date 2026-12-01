@@ -25,7 +25,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AppContext, Context, CursorStyle, FontWeight, Hsla, InteractiveElement,
     IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, px,
+    StatefulInteractiveElement, Styled, Window, div, px,
 };
 use orrin_registry::{ComponentId, Value};
 
@@ -86,7 +86,11 @@ impl Inspector {
     }
 }
 
-pub fn render(workspace: &mut Workspace, cx: &mut Context<Workspace>) -> AnyElement {
+pub fn render(
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
     let world = &workspace.runtime.world;
     let Some(entity) = workspace
         .session
@@ -169,6 +173,7 @@ pub fn render(workspace: &mut Workspace, cx: &mut Context<Workspace>) -> AnyElem
             &value,
             &mut Vec::new(),
             0,
+            window,
             cx,
         );
         let group = SharedString::from(format!("section-{index}"));
@@ -270,6 +275,7 @@ fn fields(
     value: &Value,
     path: &mut Vec<Step>,
     depth: usize,
+    window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
     match value {
@@ -292,10 +298,13 @@ fn fields(
                         member,
                         path,
                         depth + 1,
+                        window,
                         cx,
                     );
                 } else {
-                    fields(rows, workspace, entity, component, member, path, depth, cx);
+                    fields(
+                        rows, workspace, entity, component, member, path, depth, window, cx,
+                    );
                 }
                 path.pop();
             }
@@ -316,6 +325,7 @@ fn fields(
                     item,
                     path,
                     depth + 1,
+                    window,
                     cx,
                 );
                 path.pop();
@@ -323,7 +333,9 @@ fn fields(
         }
         leaf => {
             let editor = match leaf {
-                Value::String(text) => text_field(workspace, entity, component, text, path, cx),
+                Value::String(text) => {
+                    text_field(workspace, entity, component, text, path, window, cx)
+                }
                 _ => leaf_editor(&workspace.runtime.world, entity, component, leaf, path, cx),
             };
             rows.push(row(label_of(path), depth, editor));
@@ -424,54 +436,42 @@ fn text_field(
     component: &ComponentId,
     text: &str,
     path: &[Step],
+    window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
     let key = format!("{}:{:?}", component.as_str(), path);
-    let field = match workspace.inspector.fields.get(&key) {
-        Some(field) => field.clone(),
-        None => {
-            let Some(window) = workspace.window_handle() else {
-                return self::text(text);
+    if let Some(field) = workspace.inspector.fields.get(&key) {
+        return Input::new(field).xsmall().into_any_element();
+    }
+    let initial = text.to_owned();
+    let field = cx.new(|cx| InputState::new(window, cx).default_value(initial));
+    let (component, path) = (component.clone(), path.to_vec());
+    cx.subscribe(
+        &field,
+        move |this: &mut Workspace, field, event: &InputEvent, cx| {
+            if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                return;
+            }
+            let typed = field.read(cx).value().to_string();
+            let Some(mut value) = this
+                .runtime
+                .registry
+                .get(&component)
+                .and_then(|vtable| vtable.read(&this.runtime.world, entity))
+            else {
+                return;
             };
-            let initial = text.to_owned();
-            let field = window
-                .update(cx, |_, window, cx| {
-                    cx.new(|cx| InputState::new(window, cx).default_value(initial))
-                })
-                .ok();
-            let Some(field) = field else {
-                return self::text(text);
-            };
-            let (component, path) = (component.clone(), path.to_vec());
-            cx.subscribe(
-                &field,
-                move |this: &mut Workspace, field, event: &InputEvent, cx| {
-                    if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                        return;
-                    }
-                    let typed = field.read(cx).value().to_string();
-                    let Some(mut value) = this
-                        .runtime
-                        .registry
-                        .get(&component)
-                        .and_then(|vtable| vtable.read(&this.runtime.world, entity))
-                    else {
-                        return;
-                    };
-                    if let Some(Value::String(stored)) = leaf_mut(&mut value, &path)
-                        && *stored != typed
-                    {
-                        *stored = typed;
-                        this.session.state.edit(entity, component.clone(), value);
-                        cx.notify();
-                    }
-                },
-            )
-            .detach();
-            workspace.inspector.fields.insert(key, field.clone());
-            field
-        }
-    };
+            if let Some(Value::String(stored)) = leaf_mut(&mut value, &path)
+                && *stored != typed
+            {
+                *stored = typed;
+                this.session.state.edit(entity, component.clone(), value);
+                cx.notify();
+            }
+        },
+    )
+    .detach();
+    workspace.inspector.fields.insert(key, field.clone());
     Input::new(&field).xsmall().into_any_element()
 }
 
@@ -716,7 +716,11 @@ fn compact(value: f64) -> String {
 /// The scene's render settings: the one entity carrying `RenderSettings`,
 /// drawn and edited as the inspector draws any component, or the offer to give
 /// the scene some.
-pub fn render_settings(workspace: &mut Workspace, cx: &mut Context<Workspace>) -> AnyElement {
+pub fn render_settings(
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
     let id = orrin_core::scene::registry::RENDER_SETTINGS;
     let world = &workspace.runtime.world;
     let carrier = workspace.runtime.registry.get(&id).and_then(|vtable| {
@@ -755,6 +759,7 @@ pub fn render_settings(workspace: &mut Workspace, cx: &mut Context<Workspace>) -
         &value,
         &mut Vec::new(),
         0,
+        window,
         cx,
     );
     div()

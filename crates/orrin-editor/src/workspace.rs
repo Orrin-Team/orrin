@@ -38,6 +38,7 @@ use crate::panels::console::{self, Console};
 use crate::panels::hierarchy::{self, Hierarchy};
 use crate::panels::inspector::{self, Inspector};
 use crate::panels::palette::{self, Palette};
+use crate::panels::settings::{self, SettingsDialog};
 use crate::panels::{tools, unsaved};
 use crate::{commands, keys, theme};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -81,8 +82,6 @@ pub struct Workspace {
     motion: RawMotion,
     /// Whether the cursor is held now, so a change is applied once.
     cursor_held: bool,
-    /// The window this workspace lives in.
-    window: Option<gpui_kit::AnyWindowHandle>,
     /// When the frame last ran, by either driver.
     last_tick: Instant,
     stats: Readout,
@@ -93,6 +92,7 @@ pub struct Workspace {
     bottom: Bottom,
     side: Side,
     pub(crate) palette: Option<Palette>,
+    pub(crate) settings_dialog: Option<SettingsDialog>,
 }
 
 /// Which tool the region right of the viewport shows.
@@ -173,6 +173,11 @@ impl Workspace {
             settings,
             BackendChoice::Metal,
         );
+        // The panels edit `state.settings`; `settle_model` keeps what they change.
+        let EditorSession {
+            state, settings, ..
+        } = &mut session;
+        settings.begin_model(state);
         session.offer_remote();
 
         let mut camera = CameraController::new();
@@ -210,7 +215,6 @@ impl Workspace {
             motion: RawMotion::install(),
             cursor_held: false,
             last_tick: Instant::now(),
-            window: Some(window.window_handle()),
             stats: Readout::default(),
             hierarchy: Hierarchy::new(window, cx),
             inspector: Inspector::default(),
@@ -219,6 +223,7 @@ impl Workspace {
             bottom: Bottom::Console,
             side: Side::Inspector,
             palette: None,
+            settings_dialog: None,
         }
     }
 
@@ -308,6 +313,12 @@ impl Workspace {
         // comes up: see `scene::edit`.
         session.state.hold(*pointer_down);
         session.update(&mut runtime.world, &runtime.registry, *pointer_down);
+        {
+            let EditorSession {
+                state, settings, ..
+            } = session;
+            settings.settle_model(&runtime.world, state, *pointer_down);
+        }
         session.sync(*pointer_down);
         camera.configure(session.fly_camera());
         if session.take_camera_moved() {
@@ -491,12 +502,6 @@ impl Workspace {
     /// Give the keys back to the window, so the commands reach the workspace.
     pub(crate) fn focus_root(&self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
-    }
-
-    /// The window this workspace is drawn in, for a panel making a field
-    /// outside a render's own window borrow.
-    pub(crate) fn window_handle(&self) -> Option<gpui_kit::AnyWindowHandle> {
-        self.window
     }
 
     /// The tools floating on the scene have the pointer, so the scene does not.
@@ -819,7 +824,7 @@ impl Workspace {
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let query = self.hierarchy.filter.read(cx).value();
         self.hierarchy.refresh(&mut self.runtime.world, &query);
         let scene = panel("Scene").child(hierarchy::render(self, cx));
@@ -840,8 +845,8 @@ impl Render for Workspace {
             );
         let side_tabs = self.side_tabs(cx);
         let side_body = match self.side {
-            Side::Inspector => inspector::render(self, cx),
-            Side::Render => inspector::render_settings(self, cx),
+            Side::Inspector => inspector::render(self, window, cx),
+            Side::Render => inspector::render_settings(self, window, cx),
         };
         let inspector = v_flex()
             .size_full()
@@ -872,6 +877,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &commands::OpenPalette, window, cx| {
                 this.palette = Some(Palette::open(window, cx));
                 cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &commands::OpenSettings, _, cx| {
+                settings::open(this, cx);
             }))
             .on_action(cx.listener(|this, _: &commands::OpenScene, window, cx| {
                 this.open_scene(window, cx);
@@ -970,6 +978,7 @@ impl Render for Workspace {
             )
             .children(feedback)
             .children(palette::render(self, cx))
+            .children(settings::render(self, window, cx))
             .children(unsaved::render(self, cx))
     }
 }

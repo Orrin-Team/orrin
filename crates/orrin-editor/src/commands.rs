@@ -38,6 +38,8 @@ actions!(
         SaveSceneAs,
         OpenPalette,
         ClosePalette,
+        OpenSettings,
+        CloseSettings,
     ]
 );
 
@@ -52,6 +54,8 @@ pub fn install(cx: &mut App) {
         KeyBinding::new("cmd-o", OpenScene, Some(CONTEXT)),
         KeyBinding::new("cmd-k", OpenPalette, Some(CONTEXT)),
         KeyBinding::new("escape", ClosePalette, Some("Palette")),
+        KeyBinding::new("cmd-,", OpenSettings, Some(CONTEXT)),
+        KeyBinding::new("escape", CloseSettings, Some("Settings")),
         KeyBinding::new("cmd-z", Undo, Some(CONTEXT)),
         KeyBinding::new("cmd-shift-z", Redo, Some(CONTEXT)),
         KeyBinding::new("backspace", Delete, Some(SCENE)),
@@ -70,7 +74,11 @@ pub fn install(cx: &mut App) {
         KeyBinding::new("f2", Rename, Some(SCENE)),
     ]);
     cx.set_menus([
-        Menu::new("Orrin").items([MenuItem::action("Quit Orrin", Quit)]),
+        Menu::new("Orrin").items([
+            MenuItem::action("Settings…", OpenSettings),
+            MenuItem::separator(),
+            MenuItem::action("Quit Orrin", Quit),
+        ]),
         Menu::new("File").items([
             MenuItem::action("Open scene…", OpenScene),
             MenuItem::separator(),
