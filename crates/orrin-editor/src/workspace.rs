@@ -565,6 +565,33 @@ impl Workspace {
         .detach();
     }
 
+    /// File ▸ New scene: the system's save panel names it, in the open scene's
+    /// folder, and the session writes it beside the project's others and opens
+    /// it, asking about unsaved work first.
+    fn new_scene(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.session.state.playing() {
+            tracing::warn!("new scene: the game is playing; Stop it first");
+            return;
+        }
+        let picked = cx.prompt_for_new_path(&self.scene_folder(), Some("Untitled.orrin"));
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(file))) = picked.await else {
+                return;
+            };
+            let Some(name) = file
+                .file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+            else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.session.state.request_new_scene(name);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// File ▸ Save scene as: the system's save panel, then the scene's path
     /// set to the one picked and a save requested.
     fn save_scene_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1191,6 +1218,78 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &commands::ReloadScripts, _, _| {
                 this.session.state.request_script_reload();
+            }))
+            .on_action(cx.listener(|this, _: &commands::CreateFolder, _, _| {
+                this.session
+                    .state
+                    .request_spawn(orrin_core::editor::state::SpawnKind::Folder);
+            }))
+            .on_action(cx.listener(|this, _: &commands::CreateCube, _, _| {
+                this.session
+                    .state
+                    .request_spawn(orrin_core::editor::state::SpawnKind::Cube);
+            }))
+            .on_action(cx.listener(|this, _: &commands::CreateSphere, _, _| {
+                this.session
+                    .state
+                    .request_spawn(orrin_core::editor::state::SpawnKind::Sphere);
+            }))
+            .on_action(cx.listener(|this, _: &commands::CreatePlane, _, _| {
+                this.session
+                    .state
+                    .request_spawn(orrin_core::editor::state::SpawnKind::Plane);
+            }))
+            .on_action(cx.listener(|this, _: &commands::CreatePointLight, _, _| {
+                this.session
+                    .state
+                    .request_spawn(orrin_core::editor::state::SpawnKind::PointLight);
+            }))
+            .on_action(cx.listener(|this, _: &commands::CreateSpotLight, _, _| {
+                this.session
+                    .state
+                    .request_spawn(orrin_core::editor::state::SpawnKind::SpotLight);
+            }))
+            .on_action(
+                cx.listener(|this, _: &commands::CreateDirectionalLight, _, _| {
+                    this.session
+                        .state
+                        .request_spawn(orrin_core::editor::state::SpawnKind::DirectionalLight);
+                }),
+            )
+            .on_action(cx.listener(|this, _: &commands::CreateCamera, _, _| {
+                this.session
+                    .state
+                    .request_spawn(orrin_core::editor::state::SpawnKind::Camera);
+            }))
+            .on_action(cx.listener(|this, _: &commands::ExportMac, _, _| {
+                this.session
+                    .state
+                    .request_export(orrin_project::export::Platform::Mac);
+            }))
+            .on_action(cx.listener(|this, _: &commands::ExportLinux, _, _| {
+                this.session
+                    .state
+                    .request_export(orrin_project::export::Platform::Linux);
+            }))
+            .on_action(cx.listener(|this, _: &commands::ExportWindows, _, _| {
+                this.session
+                    .state
+                    .request_export(orrin_project::export::Platform::Windows);
+            }))
+            .on_action(cx.listener(|this, _: &commands::SavePrefab, _, _| {
+                this.session.state.request_save_prefab();
+            }))
+            .on_action(cx.listener(|this, _: &commands::ReloadScene, _, _| {
+                this.session.state.request_reload_checked();
+            }))
+            .on_action(cx.listener(|this, _: &commands::RecoverAutosave, _, _| {
+                this.session.state.request_scene(SceneRequest::Recover);
+            }))
+            .on_action(cx.listener(|this, _: &commands::NewScene, window, cx| {
+                this.new_scene(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &commands::ImportFiles, window, cx| {
+                assets::import_files(this, window, cx);
             }))
             .on_action(
                 cx.listener(|this, _: &commands::ToggleContentDrawer, window, cx| {

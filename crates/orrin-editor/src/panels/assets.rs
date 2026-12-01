@@ -833,32 +833,9 @@ fn background_menu(
         })
     };
     let import = {
-        let (workspace, folder) = (workspace.clone(), folder.clone());
+        let workspace = workspace.clone();
         PopupMenuItem::new("Import files…").on_click(move |_, window, cx| {
-            let picked = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
-                files: true,
-                directories: false,
-                multiple: true,
-                prompt: Some("Import".into()),
-            });
-            let (workspace, folder) = (workspace.clone(), folder.clone());
-            window
-                .spawn(cx, async move |cx| {
-                    let Ok(Ok(Some(files))) = picked.await else {
-                        return;
-                    };
-                    let _ = workspace.update(cx, |this, cx| {
-                        if let Some(mut db) = this.runtime.world.get_resource_mut::<AssetDatabase>()
-                        {
-                            let (_, errors) = db.bring_in(&files, &folder);
-                            for error in errors {
-                                tracing::error!("{error}");
-                            }
-                        }
-                        cx.notify();
-                    });
-                })
-                .detach();
+            let _ = workspace.update(cx, |this, cx| import_files(this, window, cx));
         })
     };
     let reveal = {
@@ -1027,4 +1004,31 @@ fn begin_rename(
     .detach();
     workspace.assets.renaming = Some((path, field));
     cx.notify();
+}
+
+/// File ▸ Import: the system's open panel, then the files copied into the
+/// folder the browser shows, each imported as what it is.
+pub fn import_files(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let folder = workspace.assets.folder.clone();
+    let picked = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+        files: true,
+        directories: false,
+        multiple: true,
+        prompt: Some("Import".into()),
+    });
+    cx.spawn_in(window, async move |this, cx| {
+        let Ok(Ok(Some(files))) = picked.await else {
+            return;
+        };
+        let _ = this.update(cx, |this, cx| {
+            if let Some(mut db) = this.runtime.world.get_resource_mut::<AssetDatabase>() {
+                let (_, errors) = db.bring_in(&files, &folder);
+                for error in errors {
+                    tracing::error!("{error}");
+                }
+            }
+            cx.notify();
+        });
+    })
+    .detach();
 }
