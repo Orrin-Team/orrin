@@ -56,6 +56,10 @@ pub fn faint() -> Hsla {
 pub fn accent() -> Hsla {
     hsla(rgb(0x5b8cff))
 }
+/// Unity's prefab blue, for an instance and everything in it.
+pub fn prefab() -> Hsla {
+    hsla(rgb(0x7cb7ff))
+}
 /// The selection's fill: the accent, quietly.
 pub fn selection() -> Hsla {
     hsla(rgba(0x5b8cff2e))

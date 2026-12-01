@@ -7,8 +7,10 @@
 //! only the rows on screen, so a stress scene of thousands costs the snapshot
 //! and nothing per row off screen.
 //!
-//! The scene file heads the tree, with a dot while it has unsaved changes, as
-//! Unity's Hierarchy names the open scene. Each row has a gutter on its left,
+//! The scene file heads the tree, with a dot while it has unsaved changes and
+//! its own menu to save, save as or go back to the saved file, as Unity's
+//! Hierarchy names the open scene. A prefab instance and everything in it is
+//! drawn in Unity's prefab blue, and its root's menu has Unity's Prefab items. Each row has a gutter on its left,
 //! as Unity's has: an eye that hides the entity from the editor's own view of
 //! the scene and a lock that keeps the viewport's clicks off it. Both show on
 //! hover, and stay shown where they are on — faintly where the state comes
@@ -37,7 +39,7 @@ use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Icon, Sizable, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, AppContext, ClickEvent, Context, Entity, InteractiveElement, IntoElement,
+    AnyElement, App, AppContext, ClickEvent, Context, Entity, InteractiveElement, IntoElement,
     ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px, uniform_list,
 };
 use orrin_core::editor::kind::Kind;
@@ -94,6 +96,33 @@ struct Row {
     open: bool,
     hidden: Held,
     locked: Held,
+    /// A prefab instance's root, or something inside one.
+    prefab: Prefab,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Prefab {
+    None,
+    Root,
+    Member,
+}
+
+/// Whether `entity` is a prefab instance or inside one.
+fn prefab_of(world: &World, entity: orrin_ecs::Entity) -> Prefab {
+    use orrin_core::scene::{Parent, PrefabInstance};
+    if world.has::<PrefabInstance>(entity) {
+        return Prefab::Root;
+    }
+    let mut cursor = entity;
+    // Bounded, as `pick::is_locked` is, against a cycle not yet broken.
+    for _ in 0..4096 {
+        match world.get::<Parent>(cursor).map(|parent| parent.get()) {
+            Some(parent) if world.has::<PrefabInstance>(parent) => return Prefab::Member,
+            Some(parent) => cursor = parent,
+            None => break,
+        }
+    }
+    Prefab::None
 }
 
 impl Hierarchy {
@@ -152,6 +181,7 @@ impl Hierarchy {
                 .get_resource::<orrin_core::scene::EditorHidden>()
                 .is_some_and(|hidden| hidden.contains(entity));
             self.rows.push(Row {
+                prefab: prefab_of(world, entity),
                 hidden: Held::of(own_hidden, pick::is_hidden(world, entity)),
                 locked: Held::of(
                     world.has::<orrin_core::scene::Locked>(entity),
@@ -249,7 +279,11 @@ pub fn begin_rename(workspace: &mut Workspace, window: &mut Window, cx: &mut Con
     cx.notify();
 }
 
-fn row_menu(menu: PopupMenu, workspace: gpui_kit::WeakEntity<Workspace>) -> PopupMenu {
+fn row_menu(
+    menu: PopupMenu,
+    workspace: gpui_kit::WeakEntity<Workspace>,
+    prefab_root: Option<orrin_ecs::Entity>,
+) -> PopupMenu {
     let run = |label: &'static str,
                act: fn(&mut Workspace, &mut Window, &mut Context<Workspace>)| {
         let workspace = workspace.clone();
@@ -268,9 +302,56 @@ fn row_menu(menu: PopupMenu, workspace: gpui_kit::WeakEntity<Workspace>) -> Popu
     .item(run("Paste", |this, _, _| {
         this.session.state.request_paste()
     }))
+    .when_some(prefab_root, |menu, root| {
+        use orrin_core::editor::state::PrefabAction;
+        let prefab = |label: &'static str, action: PrefabAction| {
+            let workspace = workspace.clone();
+            PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                let _ = workspace.update(cx, |this, cx| {
+                    this.session.state.request_prefab_action(action, root);
+                    cx.notify();
+                });
+            })
+        };
+        menu.item(PopupMenuItem::separator())
+            .label("Prefab")
+            .item(prefab("Apply overrides", PrefabAction::Apply))
+            .item(prefab("Revert overrides", PrefabAction::Revert))
+            .item(prefab("Unpack", PrefabAction::Unpack))
+            .item(prefab("Select asset", PrefabAction::Reveal))
+    })
     .item(PopupMenuItem::separator())
     .item(run("Delete", |this, _, _| {
         this.session.state.request_despawn_selection()
+    }))
+}
+
+/// The scene row's menu: Unity's Save Scene, Save Scene As and a way back to
+/// the file as it was saved, which asks about unsaved work first.
+fn scene_menu(menu: PopupMenu, workspace: gpui_kit::WeakEntity<Workspace>) -> PopupMenu {
+    let run = |label: &'static str, act: fn(&mut Workspace, &mut Window, &mut App)| {
+        let workspace = workspace.clone();
+        PopupMenuItem::new(label).on_click(move |_, window, cx| {
+            let _ = workspace.update(cx, |this, cx| {
+                act(this, window, cx);
+                cx.notify();
+            });
+        })
+    };
+    menu.item(run("Save scene", |this, _, _| {
+        this.session
+            .state
+            .request_scene(orrin_core::editor::state::SceneRequest::Save)
+    }))
+    .item(run("Save scene as…", |_, window, cx| {
+        window.dispatch_action(Box::new(crate::commands::SaveSceneAs), cx)
+    }))
+    .item(run("Open scene…", |_, window, cx| {
+        window.dispatch_action(Box::new(crate::commands::OpenScene), cx)
+    }))
+    .item(PopupMenuItem::separator())
+    .item(run("Revert to saved", |this, _, _| {
+        this.session.state.request_reload_checked()
     }))
 }
 
@@ -326,7 +407,7 @@ pub fn render(workspace: &mut Workspace, cx: &mut Context<Workspace>) -> impl In
                         .dropdown_menu(move |menu, _, _| create_menu(menu, weak.clone()))
                 }),
         )
-        .child(scene_row(workspace))
+        .child(scene_row(workspace, cx))
         .child(
             uniform_list(
                 "hierarchy",
@@ -359,7 +440,8 @@ pub fn render(workspace: &mut Workspace, cx: &mut Context<Workspace>) -> impl In
 }
 
 /// The open scene, heading the tree.
-fn scene_row(workspace: &Workspace) -> impl IntoElement {
+fn scene_row(workspace: &Workspace, cx: &mut Context<Workspace>) -> impl IntoElement {
+    let weak = cx.entity().downgrade();
     let state = &workspace.session.state;
     let name: SharedString = std::path::Path::new(&state.scene_path)
         .file_stem()
@@ -380,7 +462,7 @@ fn scene_row(workspace: &Workspace) -> impl IntoElement {
                 .small()
                 .text_color(theme::muted()),
         )
-        .child(div().truncate().child(name))
+        .child(div().flex_1().min_w_0().truncate().child(name))
         .when(state.scene_dirty(), |this| {
             this.child(
                 div()
@@ -395,6 +477,15 @@ fn scene_row(workspace: &Workspace) -> impl IntoElement {
                     }),
             )
         })
+        .child(
+            Button::new("scene-menu")
+                .icon(IconName::EllipsisVertical)
+                .ghost()
+                .xsmall()
+                .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |menu, _, _| {
+                    scene_menu(menu, weak.clone())
+                }),
+        )
 }
 
 /// One square of a row's gutter: shown while the row is hovered, and kept
@@ -449,6 +540,7 @@ fn row_element(
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
     let entity = row.entity;
+    let prefab_root = (row.prefab == Prefab::Root).then_some(entity);
     let weak = cx.entity().downgrade();
     let dragged = Dragged {
         entity,
@@ -517,10 +609,11 @@ fn row_element(
         .child(eye)
         .child(lock)
         .child(div().w(px(row.depth as f32 * INDENT)).flex_none())
-        .text_color(if selected {
-            theme::text()
-        } else {
-            theme::muted()
+        .text_color(match (row.prefab, selected) {
+            (Prefab::None, true) => theme::text(),
+            (Prefab::None, false) => theme::muted(),
+            (_, true) => theme::prefab().opacity(1.),
+            (_, false) => theme::prefab().opacity(0.85),
         })
         .when(selected, |this| this.bg(theme::selection()))
         .when(!selected, |this| {
@@ -560,7 +653,7 @@ fn row_element(
                 .into_any_element(),
             None => div().truncate().child(row.label).into_any_element(),
         })
-        .context_menu(move |menu, _, _| row_menu(menu, weak.clone()))
+        .context_menu(move |menu, _, _| row_menu(menu, weak.clone(), prefab_root))
         .into_any_element()
 }
 
