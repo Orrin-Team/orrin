@@ -422,28 +422,6 @@ Surface read_surface(GpuMaterial m, out float alpha, out vec3 emissive) {
     return s;
 }
 
-// Where the environment is sampled from for the base lobe.
-//
-// A stretched highlight reflects the world along a normal bent toward the
-// stretch, not along the surface normal: without this an anisotropic surface
-// gets the correct elongated response from every analytic light and a perfectly
-// round one from the sky, which reads as the effect failing on exactly the
-// materials it exists for.
-vec3 ibl_reflection(Surface s) {
-    if ((s.flags & MATERIAL_ANISOTROPY) == 0u) {
-        return reflect(-s.V, s.N);
-    }
-    // The lobe stretches *across* its own axis, so the bend is about the other
-    // one — the bitangent for a positive strength, the tangent for a negative.
-    vec3 axis = s.anisotropy >= 0.0 ? s.B : s.T;
-    vec3 tangent = cross(axis, s.V);
-    vec3 bent = cross(tangent, axis);
-    // Rough surfaces bend further, because a wide lobe reaches further around
-    // the stretch before the environment stops changing across it.
-    float amount = abs(s.anisotropy) * clamp(5.0 * s.perceptual_roughness, 0.0, 1.0);
-    return reflect(-s.V, normalize(mix(s.N, normalize(bent), amount)));
-}
-
 #ifdef ORRIN_REFRACTIVE
 // The lit frame as it stood before any refractive surface was drawn, in two
 // forms, because the two ends of the roughness range want opposite things.

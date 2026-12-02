@@ -8,6 +8,11 @@ cull_comp compute cull.comp
 cull_reset_comp compute cull_reset.comp
 deferred_composite_frag fragment deferred_composite.frag
 deferred_light_frag fragment deferred_light.frag
+deferred_light_frag_clear_coat fragment deferred_light.frag ORRIN_SHADING_MODEL=2
+deferred_light_frag_sheen fragment deferred_light.frag ORRIN_SHADING_MODEL=3
+deferred_light_frag_anisotropy fragment deferred_light.frag ORRIN_SHADING_MODEL=4
+deferred_light_frag_subsurface fragment deferred_light.frag ORRIN_SHADING_MODEL=5
+deferred_light_frag_subsurface_diffused fragment deferred_light.frag ORRIN_SHADING_MODEL=5 ORRIN_SUBSURFACE_DIFFUSION=1
 deferred_resolve_frag fragment deferred_resolve.frag
 deferred_stencil_frag fragment deferred_stencil.frag
 dof_composite_comp compute dof_composite.comp

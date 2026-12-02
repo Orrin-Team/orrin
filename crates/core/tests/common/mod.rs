@@ -117,6 +117,24 @@ fn upscaled(upscaling: Upscaling) -> CaptureSettings {
     }
 }
 
+/// Close on the rig's row of optional lobes, along the scene camera's own
+/// bearing so each sphere is lit from the side `scene.png` shows it, with
+/// every light's shadow on: the transmitted lobe reads the far face's.
+fn lobe_row(render_path: RenderPath) -> CaptureSettings {
+    CaptureSettings {
+        extent: [2560, 1080],
+        shadows: true,
+        punctual_shadows: true,
+        render_path,
+        camera: Some(Camera {
+            position: Vec3::new(0.0, 7.0, 20.5),
+            target: Vec3::new(0.0, 6.0, 13.0),
+            ..Camera::default()
+        }),
+        ..CaptureSettings::default()
+    }
+}
+
 /// Into the rooms scene's closed room, toward the thin wall, and into the
 /// room lit by its panel, from a corner; and down onto the red block on its
 /// white sheet in the courtyard, from the sunlit side.
@@ -173,10 +191,12 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
         // from the G-buffer a shading model at a time, composited with the
         // forward pass's fog, and the sky drawn after it over the pixels no
         // surface wrote. The pair should match everywhere — the sky, the haze
-        // on the far walls and the exposure both are metered at — but for the
-        // lobed materials: the coat, sheen, brushed and scattering spheres are
-        // lit as standard ones, which is their expected difference. A surface
-        // brighter or darker otherwise is the lighting's arithmetic, a speckle
+        // on the far walls, the exposure both are metered at, and the coat,
+        // sheen, brushed and scattering spheres and the leaf cards, each lit
+        // by its own model from its material's constants and the scattering
+        // ones diffused. Only a lobe map would differ, and no object in the
+        // rig carries one (`vulkan::deferred` says what the ID-based lighting
+        // drops). A surface brighter or darker is the lighting's arithmetic, a speckle
         // or hole is a pixel no model's stencil caught, and a fringe of sky
         // round a silhouette is the sky's stencil test. Glass and the blended
         // queue draw after the sky as they do after the forward pass.
@@ -338,7 +358,7 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
             },
         ),
         // Every light's shadow through the deferred path, against
-        // `shadows.png`, which it should match but for the lobed spheres: the
+        // `shadows.png`, which it should match throughout: the
         // lighting reconstructs each pixel's position from the resolved depth,
         // so a shadow that moved, swam or lost its soft edge is that position
         // or the plane the sun's search measures from, and a lamp's shadow
@@ -389,6 +409,15 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
                 ..CaptureSettings::default()
             },
         ),
+        // The lobe row from a few metres, through each path: left to right the
+        // clear coat, the velvet's sheen, the brushed metal's stretched
+        // highlight, the two glass spheres, and the marble and the wax, which
+        // scatter. The deferred one lights each opaque sphere by its own
+        // shading model from the material's constants, so the pair should
+        // match on all five; none of them has a lobe map for the ID-based
+        // lighting to drop. The glass draws after both paths' opaque light.
+        ("zoom-lobes", lobe_row(RenderPath::ForwardPlus)),
+        ("deferred-zoom-lobes", lobe_row(RenderPath::Deferred)),
         // The sun alone from twenty metres up and back, over the sphere rows:
         // the distance an editor camera sits at, where a shadow's edge is read
         // from the sun's third view and its texels are several pixels each.
@@ -456,8 +485,7 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
         // The density view through the deferred path, against its partner:
         // the composite tints each pixel as the forward pass does, from the
         // footprint of its quad of the depth rather than of its triangle, so
-        // the two should differ only along silhouettes and on the lobed
-        // spheres.
+        // the two should differ only along silhouettes.
         (
             "deferred-shadow-debug-density",
             CaptureSettings {
@@ -723,7 +751,7 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
         ("fog-volumetric", fog_capture(true)),
         ("fog-analytic", fog_capture(false)),
         // Both through the deferred path, each against its forward partner,
-        // which it should match but for the lobed spheres: the composite fogs
+        // which it should match throughout: the composite fogs
         // each opaque pixel out of the same volume and the same analytic tail
         // at the position its depth gives back, and the sky fogs itself after
         // it. A surface hazier or clearer than its partner is that position; a

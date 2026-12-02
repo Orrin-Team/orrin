@@ -88,6 +88,11 @@
 //!   half of the comparison `TaaSettings::msaa` exists for: multisampled, the
 //!   pass writes and resolves its own targets and cannot depth-test `EQUAL`
 //!   against the prepass, so it rasterises every triangle a second time.
+//! - `ORRIN_PERF_DEFERRED=1` lights the opaque surfaces from a G-buffer
+//!   rather than forward+ (`RenderPath::Deferred`): the `basepass`,
+//!   `deferred_resolve`, `deferred_stencil`, `deferred_lighting`,
+//!   `deferred_composite` and `deferred_sky` rows in the `geometry_prepass` and
+//!   `forward` rows' place.
 //! - `ORRIN_PERF_UPSCALE` is `quality`, `balanced`, `performance` or `ultra`:
 //!   the scene rendered at that fraction of `ORRIN_PERF_EXTENT` and the
 //!   temporal resolve bringing it up. Every pass up to the resolve is then
@@ -374,6 +379,10 @@ fn frame_cost() {
         fitted_cascades: env_usize("ORRIN_PERF_FITTED", 0) as u32,
         ..ShadowSettings::default()
     });
+
+    if env_usize("ORRIN_PERF_DEFERRED", 0) != 0 {
+        renderer.set_render_path(orrin_core::scene::RenderPath::Deferred);
+    }
 
     if env_usize("ORRIN_PERF_RAYS", 0) != 0 {
         renderer.set_ray_tracing(orrin_core::scene::RayTracingSettings {

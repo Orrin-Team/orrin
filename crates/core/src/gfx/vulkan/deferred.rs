@@ -24,11 +24,42 @@
 //!
 //! The light loop is the forward pass's clustered one, and it is a stepping
 //! stone: the draft gives each light a stencil volume and a draw of its own,
-//! and those take this loop's place. Every model is lit as the standard one;
-//! a model's own lobes are read from the material table by the BRDF id, and its
-//! pipeline is its row of [`DeferredPass::lighting`]. A light's channel mask is
-//! tested against the two channels the G-buffer keeps, so an object in none
-//! but the higher channels is lit here by no light.
+//! and those take this loop's place. A light's channel mask is tested against
+//! the two channels the G-buffer keeps, so an object in none but the higher
+//! channels is lit here by no light.
+//!
+//! **Each model is a variant** of `deferred_light.frag`, its row of
+//! [`DeferredPass::lighting`], and runs only its own lobe, so a pixel pays for
+//! the lobe it has and for no test of the others. A variant reads its lobe's
+//! constants from the material table by the BRDF id — the coat's strength and
+//! roughness, the sheen's colour and roughness, the anisotropy's strength, the
+//! scattering tint, mean free path, forward power and thickness — and the
+//! direction it needs, the coat's normal or the stretch's tangent, from the
+//! G-buffer's second normal. It sums each light through the forward pass's
+//! own lobe functions: `brdf_split` beside the standard `brdf` for the first
+//! four models, and `brdf` itself for the subsurface one, whose diffusible
+//! half is all of its diffuse light and whose direct half is then specular.
+//! The foliage's thin translucency is that model's transmitted lobe, as it is
+//! forward.
+//!
+//! That is the draft's ID-based lighting, and it costs two things the forward
+//! pass keeps. A lobe's scalar and colour maps — coat strength and roughness,
+//! sheen colour and roughness, anisotropy strength, scattering tint and
+//! thickness — do not reach lighting, which reads each as the material's
+//! constant; only the two direction maps survive, through the second normal.
+//! And a material with several lobes is lit as one model, the first of
+//! subsurface, clear coat, anisotropy and sheen (`gbuffer.glsl`), dropping the
+//! rest.
+//!
+//! **The subsurface diffusion** runs where the draft draws it, over the
+//! diffuse light alone and at the frame's own resolution: `subsurface.rs`'s
+//! two blurs, unchanged, over the emissive target the lighting added diffuse
+//! light onto, whose alpha is the radius they mask by. Their second image is
+//! what the composite reads as diffuse light, so no composite of their own
+//! follows. A frame that diffuses lights the subsurface model through a
+//! variant whose wrap gives way to the blur, as `forward_sss.frag`'s does.
+//! The emission of a scattering surface is blurred with its light here,
+//! where forward keeps it out; no built-in material has both.
 //!
 //! **The composite** (`deferred_composite`) sums the two into the lit frame,
 //! stencil-tested off the sky, which it clears to the background the forward
@@ -73,6 +104,21 @@ pub(super) const SPECULAR_FORMAT: Format = Format::Rgba16Float;
 /// Shading models 1 to 5 of `gbuffer.glsl`; zero is the sky.
 const MODELS: usize = 5;
 
+/// The models whose lighting reads the G-buffer's second normal: the coat's
+/// and the anisotropic tangent's.
+const CLEAR_COAT: usize = 2;
+const ANISOTROPY: usize = 4;
+const SUBSURFACE: usize = 5;
+
+/// Each model's variant of `deferred_light.frag`, in model order.
+const LIGHTING: [ShaderId; MODELS] = [
+    ShaderId::DeferredLightFrag,
+    ShaderId::DeferredLightFragClearCoat,
+    ShaderId::DeferredLightFragSheen,
+    ShaderId::DeferredLightFragAnisotropy,
+    ShaderId::DeferredLightFragSubsurface,
+];
+
 /// The stencil's high nibble is the model, the low one a light volume's.
 const MODEL_MASK: u8 = 0xF0;
 
@@ -95,13 +141,17 @@ pub(super) struct GbufferViews {
     pub normal: TextureViewId,
     pub albedo: TextureViewId,
     pub surface: TextureViewId,
+    pub dual_normal: TextureViewId,
 }
 
 pub(super) struct DeferredPass {
     stencil: PipelineId,
-    /// Indexed by shading model less one. Every row is the standard model's
-    /// pipeline, which lights every model's pixels as a standard surface.
+    /// Indexed by shading model less one: each model's own variant.
     lighting: [PipelineId; MODELS],
+    /// The subsurface model's, in a frame that diffuses its diffuse light
+    /// afterwards, whose wrap gives way to the diffusion as the forward
+    /// pass's does.
+    subsurface_diffused: PipelineId,
     composite: PipelineId,
     sky: PipelineId,
     lines: PipelineId,
@@ -133,17 +183,19 @@ impl DeferredPass {
             compare_mask: MODEL_MASK,
             write_mask: 0,
         };
-        let standard = device.create_graphics_pipeline(&GraphicsPipelineDesc {
-            depth_format: Some(DEPTH_FORMAT),
-            stencil: Some(tested(StencilCompare::Equal)),
-            attachment_blends: &[Blend::Additive, Blend::None],
-            layout_prefix_from: Some((forward.layout_source(), FORWARD_SETS)),
-            ..GraphicsPipelineDesc::fullscreen(
-                ShaderId::FullscreenVert,
-                ShaderId::DeferredLightFrag,
-                &[EMISSIVE_FORMAT, SPECULAR_FORMAT],
-            )
-        });
+        let lighting = |shader: ShaderId| {
+            device.create_graphics_pipeline(&GraphicsPipelineDesc {
+                depth_format: Some(DEPTH_FORMAT),
+                stencil: Some(tested(StencilCompare::Equal)),
+                attachment_blends: &[Blend::Additive, Blend::None],
+                layout_prefix_from: Some((forward.layout_source(), FORWARD_SETS)),
+                ..GraphicsPipelineDesc::fullscreen(
+                    ShaderId::FullscreenVert,
+                    shader,
+                    &[EMISSIVE_FORMAT, SPECULAR_FORMAT],
+                )
+            })
+        };
         let composite = device.create_graphics_pipeline(&GraphicsPipelineDesc {
             depth_format: Some(DEPTH_FORMAT),
             stencil: Some(tested(StencilCompare::NotEqual)),
@@ -162,7 +214,8 @@ impl DeferredPass {
         let lines = device.create_graphics_pipeline(&line::line_desc(&[HDR_FORMAT], DEPTH_FORMAT));
         Self {
             stencil,
-            lighting: [standard; MODELS],
+            lighting: LIGHTING.map(lighting),
+            subsurface_diffused: lighting(ShaderId::DeferredLightFragSubsurfaceDiffused),
             composite,
             sky,
             lines,
@@ -215,7 +268,12 @@ impl DeferredPass {
 
     /// Every model's pixels lit, into the emissive and specular targets.
     /// `sets` are the forward pass's, whose first five sets this layout lifts,
-    /// and `frame` the prepass's camera block.
+    /// `frame` the prepass's camera block, and `diffused` whether the
+    /// subsurface diffusion runs over the emissive target after this.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "a pass records from the frame's bindings; a params struct only renames the list"
+    )]
     pub(super) fn record_lighting(
         &self,
         device: &Device,
@@ -224,33 +282,45 @@ impl DeferredPass {
         sets: &ForwardSets,
         frame: BufferId,
         gbuffer: GbufferViews,
+        diffused: bool,
     ) {
         let texture = |binding, view| Binding {
             binding,
             resource: BindingResource::Texture(view),
         };
-        let group = device.create_transient_bind_group(
-            self.lighting[0],
-            GBUFFER_SET,
-            &[
-                Binding {
-                    binding: 0,
-                    resource: BindingResource::UniformBuffer(frame),
-                },
-                texture(1, gbuffer.depth),
-                texture(2, gbuffer.normal),
-                texture(3, gbuffer.albedo),
-                texture(4, gbuffer.surface),
-            ],
-        );
+        let bindings = [
+            Binding {
+                binding: 0,
+                resource: BindingResource::UniformBuffer(frame),
+            },
+            texture(1, gbuffer.depth),
+            texture(2, gbuffer.normal),
+            texture(3, gbuffer.albedo),
+            texture(4, gbuffer.surface),
+            texture(5, gbuffer.dual_normal),
+        ];
         set_viewport(encoder, extent);
         for (index, &pipeline) in self.lighting.iter().enumerate() {
+            let model = index + 1;
+            let pipeline = if model == SUBSURFACE && diffused {
+                self.subsurface_diffused
+            } else {
+                pipeline
+            };
+            // A group of each variant's own, since a variant that does not
+            // read the second normal has no binding for it.
+            let reads_dual_normal = model == CLEAR_COAT || model == ANISOTROPY;
+            let group = device.create_transient_bind_group(
+                pipeline,
+                GBUFFER_SET,
+                &bindings[..if reads_dual_normal { 6 } else { 5 }],
+            );
             encoder.bind_pipeline(pipeline);
             for (set, forward) in sets.groups().iter().enumerate() {
                 encoder.bind_group(set as u32, *forward);
             }
             encoder.bind_group(GBUFFER_SET, group);
-            encoder.set_stencil_reference(model_reference(index + 1));
+            encoder.set_stencil_reference(model_reference(model));
             encoder.draw(3, 1, 0, 0);
         }
     }

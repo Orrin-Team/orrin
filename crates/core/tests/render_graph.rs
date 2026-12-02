@@ -1523,6 +1523,7 @@ fn the_basepass_replaces_the_prepass_and_the_resolve_runs_before_its_readers() {
         gbuffer.albedo,
         gbuffer.surface,
         gbuffer.emissive,
+        gbuffer.dual_normal,
     ];
     let mut readers = Vec::new();
     for (slot, &pass) in graph.order().iter().enumerate() {
@@ -1721,6 +1722,113 @@ fn the_deferred_lighting_runs_between_its_inputs_and_the_lit_frames_readers() {
                 .all(|&pass| !forward.graph.pass_name(pass).starts_with("deferred"))
         );
     }
+}
+
+/// The deferred lighting reads the second normal the basepass writes. A
+/// deferred frame that diffuses runs the two blurs between the lighting and
+/// the composite, over the diffuse light alone — the emissive target the
+/// lighting added it onto, never the specular — and the composite reads the
+/// second blur's image in its place, with no composite of the diffusion's own
+/// and the lit frame still the deferred composite's.
+#[test]
+fn the_deferred_diffusion_blurs_the_diffuse_light_between_lighting_and_composite() {
+    use orrin_core::gfx::graph::Access;
+    let config = FrameConfig {
+        deferred: true,
+        subsurface: true,
+        ..reference_config(false, true)
+    };
+    let frame = declare(config).unwrap();
+    let graph = &frame.graph;
+    let order: Vec<&str> = graph
+        .order()
+        .iter()
+        .map(|&pass| graph.pass_name(pass))
+        .collect();
+    let at = |name: &str| {
+        order
+            .iter()
+            .position(|&pass| pass == name)
+            .unwrap_or_else(|| panic!("{name} was not scheduled:\n{order:?}"))
+    };
+    let accesses = |name: &str| graph.accesses(graph.order()[at(name)]).to_vec();
+    let gbuffer = frame.ids.gbuffer.unwrap();
+    let prepass = frame.ids.prepass.unwrap();
+    let specular = frame.ids.deferred_specular.unwrap();
+    let sss = frame
+        .ids
+        .subsurface
+        .expect("a deferred frame that diffuses");
+
+    assert!(accesses("basepass").contains(&(gbuffer.dual_normal, Access::ColorAttachment)));
+    assert!(accesses("deferred_lighting").contains(&(gbuffer.dual_normal, Access::Sampled)));
+
+    assert!(!order.contains(&"subsurface_composite"), "{order:?}");
+    assert!(sss.output.is_none());
+    assert_eq!(sss.diffusible, gbuffer.emissive);
+    assert!(
+        at("deferred_lighting") < at("subsurface_blur_x"),
+        "{order:?}"
+    );
+    assert!(
+        at("subsurface_blur_x") < at("subsurface_blur_y"),
+        "{order:?}"
+    );
+    assert!(
+        at("subsurface_blur_y") < at("deferred_composite"),
+        "{order:?}"
+    );
+    assert_eq!(
+        accesses("subsurface_blur_x"),
+        [
+            (gbuffer.emissive, Access::Sampled),
+            (prepass.depth, Access::Sampled),
+            (sss.blurred_x, Access::StorageWrite),
+        ]
+    );
+    assert_eq!(
+        accesses("subsurface_blur_y"),
+        [
+            (sss.blurred_x, Access::Sampled),
+            (prepass.depth, Access::Sampled),
+            (sss.blurred_y, Access::StorageWrite),
+        ]
+    );
+    let composite = accesses("deferred_composite");
+    assert!(
+        composite.contains(&(sss.blurred_y, Access::Sampled)),
+        "{composite:?}"
+    );
+    assert!(
+        composite.contains(&(specular, Access::Sampled)),
+        "{composite:?}"
+    );
+    assert!(
+        composite
+            .iter()
+            .all(|&(resource, _)| resource != gbuffer.emissive),
+        "{composite:?}"
+    );
+
+    let undiffused = declare(FrameConfig {
+        subsurface: false,
+        ..config
+    })
+    .unwrap();
+    assert!(undiffused.ids.subsurface.is_none());
+    let pass = undiffused
+        .graph
+        .order()
+        .iter()
+        .copied()
+        .find(|&pass| undiffused.graph.pass_name(pass) == "deferred_composite")
+        .unwrap();
+    assert!(
+        undiffused
+            .graph
+            .accesses(pass)
+            .contains(&(undiffused.ids.gbuffer.unwrap().emissive, Access::Sampled))
+    );
 }
 
 /// A deferred frame fogs its opaque surfaces in the composite, so the froxel

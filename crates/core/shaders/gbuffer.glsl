@@ -55,6 +55,13 @@ uint gbuffer_channels(vec4 texel) {
     return uint(round(texel.a * 3.0));
 }
 
+// The second direction a model is lit by — the coat's own normal, or the
+// anisotropic stretch's tangent — encoded as the normal is and decoded by
+// `gbuffer_decode_normal`; the two alpha bits are the subsurface mask.
+vec4 gbuffer_encode_dual_normal(vec3 view_direction, bool subsurface) {
+    return vec4(view_direction * 0.5 + 0.5, subsurface ? 1.0 : 0.0);
+}
+
 // The integer target: what lighting needs of a surface beyond its colour, and
 // the row that names the rest.
 struct GbufferSurface {

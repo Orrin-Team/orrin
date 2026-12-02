@@ -9,12 +9,13 @@
 //!
 //! | target | format | holds |
 //! |---|---|---|
-//! | `gbuffer_depth` | D32 float + S8 | the camera's reversed depth (`gfx::depth`); the stencil is cleared to zero here, and will carry the shading model in its high nibble and a light-volume count in its low one |
+//! | `gbuffer_depth` | D32 float + S8 | the camera's reversed depth (`gfx::depth`); the stencil is cleared to zero here, and carries the shading model in its high nibble once `deferred_stencil` has run, the low one kept for a light volume's count |
 //! | `gbuffer_velocity` | RGBA16 float | `rg` the prepass's UV-space motion, `ba` reserved |
 //! | `gbuffer_normal` | RGB10A2 | `rgb` the view-space normal in the prepass's own encoding, `a` the object's first two light channels |
 //! | `gbuffer_albedo` | RGBA8 sRGB | `rgb` albedo after decals, `a` perceptual roughness |
 //! | `gbuffer_surface` | RGBA16 uint | `r` the BRDF id, `g` a 12-bit depth bias under the 4-bit shading model, `b` metallic over reflectance at 8 bits each, `a` the roughness widened for specular antialiasing |
 //! | `gbuffer_emissive` | RGBA16 float | `rgb` emitted radiance in the units the forward pass adds it in, `a` the subsurface radius in metres |
+//! | `gbuffer_dual_normal` | RGB10A2 | `rgb` the model's second view-space direction in the normal's encoding — the clear coat's own normal, or the tangent an anisotropic highlight stretches along — and the zero vector for the other models; `a` the subsurface mask |
 //!
 //! The formats are the draft's except the surface target's, which it leaves
 //! open: unsigned integers, because every field in it is an index or a packed
@@ -23,7 +24,19 @@
 //! constant — the lobes' colours and strengths, the scattering tint — from the
 //! table rather than from more G-buffer bits, and a 16-bit row is why the table
 //! refuses a material it has no row for. The emissive target is radiance rather
-//! than a factor so deferred lighting can add diffuse light into it in place.
+//! than a factor so deferred lighting can add diffuse light into it in place,
+//! and its alpha is the radius the subsurface diffusion masks by.
+//!
+//! **The second normal** is the draft's "dual normal and skin mask". It is
+//! where a per-pixel *direction* reaches lighting: the basepass reads the
+//! coat's normal map, or the anisotropy direction map, exactly as
+//! `read_surface` does, and stores what it resolves. The coat's normal is a
+//! surface of its own even with no map, since it is the interpolated normal
+//! where the base's is normal-mapped and decalled. The mask is two bits for
+//! the draft's skin; nothing reads it yet, because the radius above is
+//! already the diffusion's mask. Six colour targets are 36 bytes a pixel,
+//! within the eight attachments Vulkan and Metal offer and the 64 bytes an
+//! Apple GPU's tile memory holds per pixel.
 //!
 //! **The basepass** draws what the prepass would: the same vertex shader (with
 //! the light channels passed on), the same surface reading, the same decals,
@@ -66,14 +79,16 @@ pub(super) const NORMAL_FORMAT: Format = Format::Rgb10A2Unorm;
 pub(super) const ALBEDO_FORMAT: Format = Format::Rgba8Srgb;
 pub(super) const SURFACE_FORMAT: Format = Format::Rgba16Uint;
 pub(super) const EMISSIVE_FORMAT: Format = Format::Rgba16Float;
+pub(super) const DUAL_NORMAL_FORMAT: Format = Format::Rgb10A2Unorm;
 
 /// In the order `gbuffer.frag` declares its outputs.
-const COLOR_FORMATS: [Format; 5] = [
+const COLOR_FORMATS: [Format; 6] = [
     VELOCITY_FORMAT,
     NORMAL_FORMAT,
     ALBEDO_FORMAT,
     SURFACE_FORMAT,
     EMISSIVE_FORMAT,
+    DUAL_NORMAL_FORMAT,
 ];
 
 /// The sets the prepass's layout holds, which a twin lifts before its own.

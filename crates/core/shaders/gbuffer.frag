@@ -25,6 +25,7 @@ layout(location = 1) out vec4 f_normal;
 layout(location = 2) out vec4 f_albedo;
 layout(location = 3) out uvec4 f_surface;
 layout(location = 4) out vec4 f_emissive;
+layout(location = 5) out vec4 f_dual_normal;
 
 #include "material.glsl"
 layout(set = 2, binding = 0, std430) readonly buffer Materials {
@@ -123,6 +124,24 @@ void main() {
     // the quad is still running.
     float specular_roughness = filter_roughness(roughness * roughness, view_normal);
 
+    // The second direction, read from the lobe's map as `read_surface` reads
+    // it, since a direction is per pixel in a way the table's constants are
+    // not. Ahead of the cut for the same reason as the filter.
+    uint model = shading_model(m.tex_flags.y);
+    vec3 second = vec3(0.0);
+    if (model == SHADING_MODEL_CLEAR_COAT) {
+        second = normalize(TBN * tangent_normal(sample_tex(m.tex_indices_ext.y, uv)));
+    } else if (model == SHADING_MODEL_ANISOTROPY) {
+        vec2 dir = sample_tex(m.tex_indices_ext.w, uv).rg * 2.0 - 1.0;
+        if (dot(dir, dir) < 1e-8) {
+            dir = vec2(1.0, 0.0);
+        }
+        float c = m.anisotropy.y;
+        float sn = m.anisotropy.z;
+        vec3 stretch = TBN * vec3(dir.x * c - dir.y * sn, dir.x * sn + dir.y * c, 0.0);
+        second = normalize(stretch - view_normal * dot(view_normal, stretch));
+    }
+
 #ifdef ORRIN_MASKED
     // The prepass's cut, on the same line: see `prepass.frag`.
     if (o.alpha < m.alpha.x) {
@@ -132,11 +151,12 @@ void main() {
 
     f_normal = gbuffer_encode_normal(view_normal, v_channels);
     f_albedo = vec4(albedo, roughness);
+    f_dual_normal = gbuffer_encode_dual_normal(second, model == SHADING_MODEL_SUBSURFACE);
 
     GbufferSurface packed;
     packed.brdf = v_material;
     packed.depth_bias = 0u;
-    packed.shading_model = shading_model(m.tex_flags.y);
+    packed.shading_model = model;
     packed.metallic = metallic;
     packed.reflectance = m.params.z;
     packed.specular_roughness = specular_roughness;

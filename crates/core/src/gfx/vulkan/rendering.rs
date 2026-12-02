@@ -256,7 +256,8 @@ pub(super) fn rendering_info(
         // The prepass's clears for the two targets it shares, and zero for the
         // rest: zero is the sky in every field of the albedo, surface and
         // emissive targets, and the resolve decodes it to the black `f0` at
-        // zero roughness the prepass clears its material to.
+        // zero roughness the prepass clears its material to. The second
+        // normal clears to the zero vector, unmasked.
         PassBody::Basepass => {
             let gbuffer = ids.gbuffer.expect("a basepass without its G-buffer");
             RenderTargets {
@@ -266,6 +267,7 @@ pub(super) fn rendering_info(
                     cleared(images.texture(gbuffer.albedo), [0.0; 4]),
                     cleared(images.texture(gbuffer.surface), [0.0; 4]),
                     cleared(images.texture(gbuffer.emissive), [0.0; 4]),
+                    cleared(images.texture(gbuffer.dual_normal), [0.5, 0.5, 0.5, 0.0]),
                 ],
                 depth: Some(depth_stencil_written(images.texture(gbuffer.depth))),
             }

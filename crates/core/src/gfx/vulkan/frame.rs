@@ -266,8 +266,8 @@ pub struct FrameConfig {
     /// resolve writes the prepass images the G-buffer does not hold (see
     /// `vulkan::gbuffer`), and the opaque surfaces are lit by three nodes in
     /// the forward pass's place (see `vulkan::deferred`). One sample, so `msaa`
-    /// is off with it, and no subsurface diffusion, whose input the forward
-    /// pass writes.
+    /// is off with it; the subsurface diffusion runs over the diffuse light
+    /// the lighting leaves, and no composite of its own follows it.
     ///
     /// [`RenderPath`]: crate::scene::RenderPath
     pub deferred: bool,
@@ -799,6 +799,7 @@ pub struct GbufferIds {
     pub albedo: ResourceId,
     pub surface: ResourceId,
     pub emissive: ResourceId,
+    pub dual_normal: ResourceId,
 }
 
 /// The froxel fog's two volumes.
@@ -895,7 +896,9 @@ pub struct SubsurfaceIds {
     /// would report a cycle.
     pub blurred_x: ResourceId,
     pub blurred_y: ResourceId,
-    pub output: ResourceId,
+    /// The lit frame with the diffused light added back. `None` in a deferred
+    /// frame, whose composite reads `blurred_y` as its diffuse light instead.
+    pub output: Option<ResourceId>,
 }
 
 /// Weighted-blended transparency's two targets, and what it was handed.
@@ -1062,6 +1065,43 @@ fn reads_gi(pass: PassBuilder<'_>, gi: Option<GiIds>) -> PassBuilder<'_> {
 /// by side.
 pub fn shadow_atlas_desc(resolution: u32) -> ImageDesc {
     ImageDesc::new(SHADOW_FORMAT).extent(Extent::Fixed(atlas_extent(resolution)))
+}
+
+/// The subsurface diffusion's two separable axes over `source` — diffusible
+/// light in `rgb`, the radius that masks it in `a` — each reading `depth`.
+/// Returns each axis's image; the second's is the diffused light.
+fn subsurface_blurs(
+    builder: &mut GraphBuilder,
+    bodies: &mut Vec<PassBody>,
+    source: ResourceId,
+    depth: ResourceId,
+) -> (ResourceId, ResourceId) {
+    let blurred_x = builder.create_image("subsurface_blur_x", ImageDesc::new(SUBSURFACE_FORMAT));
+    let blurred_y = builder.create_image("subsurface_blur_y", ImageDesc::new(SUBSURFACE_FORMAT));
+    for (name, from, to, body) in [
+        (
+            "subsurface_blur_x",
+            source,
+            blurred_x,
+            PassBody::SubsurfaceBlurHorizontal,
+        ),
+        (
+            "subsurface_blur_y",
+            blurred_x,
+            blurred_y,
+            PassBody::SubsurfaceBlurVertical,
+        ),
+    ] {
+        let id = builder
+            .pass(name, PassKind::Compute)
+            .access(from, Access::Sampled)
+            .access(depth, Access::Sampled)
+            .access(to, Access::StorageWrite)
+            .build();
+        debug_assert_eq!(id.index(), bodies.len());
+        bodies.push(body);
+    }
+    (blurred_x, blurred_y)
 }
 
 pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
@@ -1493,6 +1533,8 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
             albedo: builder.create_image("gbuffer_albedo", ImageDesc::new(g::ALBEDO_FORMAT)),
             surface: builder.create_image("gbuffer_surface", ImageDesc::new(g::SURFACE_FORMAT)),
             emissive: builder.create_image("gbuffer_emissive", ImageDesc::new(g::EMISSIVE_FORMAT)),
+            dual_normal: builder
+                .create_image("gbuffer_dual_normal", ImageDesc::new(g::DUAL_NORMAL_FORMAT)),
         }
     });
     let prepass = wants_prepass.then(|| match gbuffer {
@@ -1578,6 +1620,7 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
             .access(gbuffer.albedo, Access::ColorAttachment)
             .access(gbuffer.surface, Access::ColorAttachment)
             .access(gbuffer.emissive, Access::ColorAttachment)
+            .access(gbuffer.dual_normal, Access::ColorAttachment)
             .access(gbuffer.depth, Access::DepthAttachment)
             .build();
             record(id, PassBody::Basepass, &mut bodies);
@@ -1921,7 +1964,7 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
         )
     });
 
-    let deferred_specular = match (gbuffer, prepass) {
+    let (deferred_specular, deferred_subsurface) = match (gbuffer, prepass) {
         (None, _) => {
             let mut forward = indirect(
                 builder
@@ -1979,7 +2022,7 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
             }
             let id = forward.build();
             record(id, PassBody::Forward, &mut bodies);
-            None
+            (None, None)
         }
         // The forward pass's lighting of the opaque surfaces, from the
         // G-buffer: see `vulkan::deferred`. The stencil is written after the
@@ -2003,7 +2046,8 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
                 .access(prepass.depth, Access::Sampled)
                 .access(gbuffer.normal, Access::Sampled)
                 .access(gbuffer.albedo, Access::Sampled)
-                .access(gbuffer.surface, Access::Sampled);
+                .access(gbuffer.surface, Access::Sampled)
+                .access(gbuffer.dual_normal, Access::Sampled);
             if let Some(ssao) = ssao {
                 lighting = lighting.access(ssao.ao, Access::Sampled);
             }
@@ -2024,10 +2068,28 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
                 .build();
             record(id, PassBody::DeferredLighting, &mut bodies);
 
+            // The diffusion as the draft draws it: over the diffuse light
+            // alone, at the frame's own resolution, and read by the composite
+            // in its place. The emissive target's alpha is the radius the
+            // blurs take as their mask, so they run over it unchanged.
+            let subsurface = config.subsurface.then(|| {
+                let (blurred_x, blurred_y) =
+                    subsurface_blurs(&mut builder, &mut bodies, gbuffer.emissive, prepass.depth);
+                SubsurfaceIds {
+                    source: hdr_color,
+                    msaa_diffusible: None,
+                    diffusible: gbuffer.emissive,
+                    blurred_x,
+                    blurred_y,
+                    output: None,
+                }
+            });
+            let diffuse = subsurface.map_or(gbuffer.emissive, |ids| ids.blurred_y);
+
             // The forward pass's fog and shadow debug views, over the sum.
             let mut composite = builder
                 .pass("deferred_composite", PassKind::Inline)
-                .access(gbuffer.emissive, Access::Sampled)
+                .access(diffuse, Access::Sampled)
                 .access(specular, Access::Sampled)
                 .access(prepass.depth, Access::Sampled);
             if let Some(atlas) = shadow_atlas {
@@ -2054,7 +2116,7 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
                 .build();
             record(id, PassBody::DeferredSky, &mut bodies);
 
-            Some(specular)
+            (Some(specular), subsurface)
         }
         (Some(_), None) => unreachable!("a G-buffer is declared only with the prepass"),
     };
@@ -2065,29 +2127,11 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
     // the refractive queue all sample the frame's colour — a face that scatters
     // should scatter in a mirror beside it too, and the only way to get that for
     // free is to be the frame those passes are handed.
-    let subsurface = subsurface_targets.map(|(msaa_diffusible, diffusible)| {
+    let forward_subsurface = subsurface_targets.map(|(msaa_diffusible, diffusible)| {
         let prepass = prepass.expect("subsurface diffusion reads the geometry prepass");
-        let blurred_x =
-            builder.create_image("subsurface_blur_x", ImageDesc::new(SUBSURFACE_FORMAT));
-        let blurred_y =
-            builder.create_image("subsurface_blur_y", ImageDesc::new(SUBSURFACE_FORMAT));
+        let (blurred_x, blurred_y) =
+            subsurface_blurs(&mut builder, &mut bodies, diffusible, prepass.depth);
         let output = builder.create_image("subsurface_color", ImageDesc::new(HDR_FORMAT));
-
-        let id = builder
-            .pass("subsurface_blur_x", PassKind::Compute)
-            .access(diffusible, Access::Sampled)
-            .access(prepass.depth, Access::Sampled)
-            .access(blurred_x, Access::StorageWrite)
-            .build();
-        record(id, PassBody::SubsurfaceBlurHorizontal, &mut bodies);
-
-        let id = builder
-            .pass("subsurface_blur_y", PassKind::Compute)
-            .access(blurred_x, Access::Sampled)
-            .access(prepass.depth, Access::Sampled)
-            .access(blurred_y, Access::StorageWrite)
-            .build();
-        record(id, PassBody::SubsurfaceBlurVertical, &mut bodies);
 
         let id = builder
             .pass("subsurface_composite", PassKind::Compute)
@@ -2103,14 +2147,15 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
             diffusible,
             blurred_x,
             blurred_y,
-            output,
+            output: Some(output),
         }
     });
+    let subsurface = forward_subsurface.or(deferred_subsurface);
 
     // What everything downstream treats as the lit frame. Named once, so inserting
     // a stage here is a change to this binding rather than to every consumer — the
     // same rule `scene_color` follows at the end of the optical chain.
-    let lit_color = subsurface.map_or(hdr_color, |ids| ids.output);
+    let lit_color = subsurface.and_then(|ids| ids.output).unwrap_or(hdr_color);
 
     // Between shading and the temporal resolve, and it has to be both: a ray can
     // only sample radiance that has been lit, and the reflection has to be

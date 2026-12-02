@@ -17,10 +17,17 @@
 // emissive the basepass wrote, the second into a target of its own, and the
 // composite sums the two and fogs the sum.
 //
-// A model's lighting differs from another's only in `surface_at`, which says
-// which of the material's lobes its `Surface` carries, read from the material
-// table by the BRDF id. The standard model carries none, and every model's
-// pixels are lit by it here.
+// A model's lighting differs from another's in `surface_at`, which says which
+// of the material's lobes its `Surface` carries, read from the material table
+// by the BRDF id, and in which lobe function a light is summed through.
+// `ORRIN_SHADING_MODEL` is the model a variant lights, numbered as
+// `gbuffer.glsl` numbers them, and `ORRIN_SUBSURFACE_DIFFUSION` says the frame
+// diffuses the subsurface model's diffuse light after this, as `shading.glsl`'s
+// `ORRIN_SUBSURFACE` says it of the forward pass.
+
+#ifndef ORRIN_SHADING_MODEL
+#define ORRIN_SHADING_MODEL 1
+#endif
 
 const float PI = 3.14159265359;
 
@@ -34,6 +41,23 @@ const float PI = 3.14159265359;
 #include "clusters.glsl"
 
 #include "material.glsl"
+layout(set = 1, binding = 0, std430) readonly buffer Materials {
+    GpuMaterial materials[];
+};
+
+// The model's one lobe, as the feature bit `read_surface` tests, so every
+// test of `Surface::flags` below folds to a constant in each variant.
+#if ORRIN_SHADING_MODEL == 2
+const uint MODEL_LOBE = MATERIAL_CLEARCOAT;
+#elif ORRIN_SHADING_MODEL == 3
+const uint MODEL_LOBE = MATERIAL_SHEEN;
+#elif ORRIN_SHADING_MODEL == 4
+const uint MODEL_LOBE = MATERIAL_ANISOTROPY;
+#elif ORRIN_SHADING_MODEL == 5
+const uint MODEL_LOBE = MATERIAL_SUBSURFACE;
+#else
+const uint MODEL_LOBE = 0u;
+#endif
 
 layout(set = 3, binding = 0) uniform sampler2D u_ao;
 
@@ -89,6 +113,7 @@ layout(set = 5, binding = 1) uniform texture2D u_depth;
 layout(set = 5, binding = 2) uniform texture2D u_normal;
 layout(set = 5, binding = 3) uniform texture2D u_albedo;
 layout(set = 5, binding = 4) uniform utexture2D u_surface;
+layout(set = 5, binding = 5) uniform texture2D u_dual_normal;
 
 #define ORRIN_GBUFFER_CAMERA
 #include "gbuffer.glsl"
@@ -101,6 +126,18 @@ vec3 position_at(ivec2 pixel) {
     return gbuffer_world_position(uv, texelFetch(u_depth, pixel, 0).r);
 }
 
+// The world step to the nearer neighbour on each axis, so a step at an edge
+// stays on the surface the pixel is on.
+void surface_steps(ivec2 pixel, vec3 P, out vec3 dx, out vec3 dy) {
+    ivec2 last = ivec2(lighting.viewport.xy) - 1;
+    vec3 right = position_at(min(pixel + ivec2(1, 0), last)) - P;
+    vec3 left = P - position_at(max(pixel - ivec2(1, 0), ivec2(0)));
+    vec3 below = position_at(min(pixel + ivec2(0, 1), last)) - P;
+    vec3 above = P - position_at(max(pixel - ivec2(0, 1), ivec2(0)));
+    dx = dot(right, right) < dot(left, left) ? right : left;
+    dy = dot(below, below) < dot(above, above) ? below : above;
+}
+
 // The surface's own plane, which the sun's caster search measures from and
 // the forward pass takes from the interpolated vertex normal: here from the
 // depth, across to whichever neighbour on each axis is nearer, so an edge
@@ -108,13 +145,9 @@ vec3 position_at(ivec2 pixel) {
 // The shading normal where both neighbours are off the surface, as at a pixel
 // of sky either side.
 vec3 geometric_normal(ivec2 pixel, vec3 P, vec3 N) {
-    ivec2 last = ivec2(lighting.viewport.xy) - 1;
-    vec3 right = position_at(min(pixel + ivec2(1, 0), last)) - P;
-    vec3 left = P - position_at(max(pixel - ivec2(1, 0), ivec2(0)));
-    vec3 below = position_at(min(pixel + ivec2(0, 1), last)) - P;
-    vec3 above = P - position_at(max(pixel - ivec2(0, 1), ivec2(0)));
-    vec3 dx = dot(right, right) < dot(left, left) ? right : left;
-    vec3 dy = dot(below, below) < dot(above, above) ? below : above;
+    vec3 dx;
+    vec3 dy;
+    surface_steps(pixel, P, dx, dy);
     vec3 n = cross(dx, dy);
     float length2 = dot(n, n);
     if (!(length2 > 1e-24 && length2 < 1e30)) {
@@ -124,9 +157,28 @@ vec3 geometric_normal(ivec2 pixel, vec3 P, vec3 N) {
     return dot(n, N) < 0.0 ? -n : n;
 }
 
+#if ORRIN_SHADING_MODEL == 5
+// `shading.glsl`'s `subsurface_wrap`, with the world size of a pixel taken
+// across the same neighbours the surface's plane is, in `fwidth`'s place.
+vec3 subsurface_wrap(Surface s, ivec2 pixel, vec3 P) {
+    vec3 w = clamp(s.scatter_radius / max(vec3(s.thickness), s.scatter_radius), 0.0, 1.0);
+#ifdef ORRIN_SUBSURFACE_DIFFUSION
+    vec3 dx;
+    vec3 dy;
+    surface_steps(pixel, P, dx, dy);
+    float pixel_world = max(length(abs(dx) + abs(dy)), 1e-9);
+    float widest = max(max(s.scatter_radius.r, s.scatter_radius.g), s.scatter_radius.b);
+    w *= 1.0 - smoothstep(0.5, 2.0, widest / pixel_world);
+#endif
+    return w;
+}
+#endif
+
 // What `read_surface` resolves, from the G-buffer: everything no light
-// direction changes.
-Surface surface_at(vec3 P, vec3 N, vec4 albedo, GbufferSurface packed) {
+// direction changes. The model's lobe takes its material's constants where
+// `read_surface` multiplies them by a map, and its direction from the second
+// normal the basepass resolved from the map.
+Surface surface_at(ivec2 pixel, vec3 P, vec3 N, vec4 albedo, GbufferSurface packed) {
     Surface s;
     s.N = N;
     s.V = normalize(lighting.camera_pos.xyz - P);
@@ -138,7 +190,7 @@ Surface surface_at(vec3 P, vec3 N, vec4 albedo, GbufferSurface packed) {
     s.n_dot_v = max(dot(s.N, s.V), 1e-4);
     s.a = packed.specular_roughness;
     s.energy = energy_compensation(s.f0, s.perceptual_roughness, s.n_dot_v);
-    s.flags = 0u;
+    s.flags = MODEL_LOBE;
 
     s.T = vec3(0.0);
     s.B = vec3(0.0);
@@ -156,7 +208,57 @@ Surface surface_at(vec3 P, vec3 N, vec4 albedo, GbufferSurface packed) {
     s.thickness = 0.0;
     s.forward_scatter = 1.0;
     s.wrap = vec3(0.0);
+
+#if ORRIN_SHADING_MODEL != 1
+    GpuMaterial m = materials[packed.brdf];
+#endif
+#if ORRIN_SHADING_MODEL == 2 || ORRIN_SHADING_MODEL == 4
+    vec3 second = transpose(mat3(frame.view))
+        * gbuffer_decode_normal(texelFetch(u_dual_normal, pixel, 0));
+#endif
+#if ORRIN_SHADING_MODEL == 2
+    s.coat = clamp(m.clearcoat.x, 0.0, 1.0);
+    s.coat_roughness = clamp(m.clearcoat.y, 0.04, 1.0);
+    s.coat_a = s.coat_roughness * s.coat_roughness;
+    s.coat_N = second;
+#elif ORRIN_SHADING_MODEL == 3
+    s.sheen_color = m.sheen.rgb;
+    s.sheen_a = clamp(m.sheen.a, 0.07, 1.0);
+    s.albedo *= 1.0 - max(max(s.sheen_color.r, s.sheen_color.g), s.sheen_color.b);
+#elif ORRIN_SHADING_MODEL == 4
+    // Square to the normal again, which ten bits a component left it only
+    // nearly.
+    s.T = normalize(second - s.N * dot(s.N, second));
+    s.B = normalize(cross(s.N, s.T));
+    s.anisotropy = clamp(m.anisotropy.x, -1.0, 1.0);
+    s.at = max(s.a * (1.0 + s.anisotropy), MIN_ANISO_ROUGHNESS);
+    s.ab = max(s.a * (1.0 - s.anisotropy), MIN_ANISO_ROUGHNESS);
+#elif ORRIN_SHADING_MODEL == 5
+    s.scatter_color = m.subsurface.rgb;
+    s.scatter_radius = max(m.subsurface_radius.rgb, vec3(1e-6));
+    s.forward_scatter = max(m.subsurface.a, 1e-3);
+    s.thickness = max(m.transmission.y, 0.0);
+    s.wrap = subsurface_wrap(s, pixel, P);
+#endif
     return s;
+}
+
+// One light into the two targets: `brdf_split` for a surface that does not
+// scatter, and for one that does, `brdf`, whose diffusible half is all of its
+// diffuse light and whose direct half is then only specular.
+void add_light(
+    Surface s, vec3 L, vec3 radiance, float shadow, float back_shadow,
+    inout vec3 diffuse, inout vec3 specular
+) {
+#if ORRIN_SHADING_MODEL == 5
+    Lobes lobes = brdf(s, L, radiance, shadow, back_shadow);
+    diffuse += lobes.diffusible;
+    specular += lobes.direct;
+#else
+    SplitLobes lobes = brdf_split(s, L, radiance, shadow);
+    diffuse += lobes.diffuse;
+    specular += lobes.specular;
+#endif
 }
 
 void main() {
@@ -170,8 +272,15 @@ void main() {
     // ones misses a surface here that the forward pass would light.
     uint channels = gbuffer_channels(normal);
     Surface s = surface_at(
-        P, N, texelFetch(u_albedo, pixel, 0), gbuffer_decode_surface(texelFetch(u_surface, pixel, 0))
+        pixel,
+        P,
+        N,
+        texelFetch(u_albedo, pixel, 0),
+        gbuffer_decode_surface(texelFetch(u_surface, pixel, 0))
     );
+    // A scattering surface is lit through from behind, so the facing tests
+    // below let its lights by, as `shade_surface`'s do.
+    const bool scatters = MODEL_LOBE == MATERIAL_SUBSURFACE;
 
     float ao = texture(u_ao, uv).r;
     float contact = texture(u_contact_shadow, uv).r;
@@ -204,8 +313,23 @@ void main() {
     }
     vec3 diffuse = irradiance * s.albedo * (1.0 - s.metallic) * ao;
     vec3 specular = specular_ibl_along(
-        reflect(-s.V, s.N), s.n_dot_v, s.f0, s.perceptual_roughness, s.energy * reflection
+        ibl_reflection(s), s.n_dot_v, s.f0, s.perceptual_roughness, s.energy * reflection
     ) * ao;
+    // `shade_surface`'s environment terms for the sheen and the coat.
+    if ((s.flags & MATERIAL_SHEEN) != 0u) {
+        specular += specular_ibl_along(
+            reflect(-s.V, s.N), s.n_dot_v, s.sheen_color, s.sheen_a, vec3(1.0)
+        ) * reflection * ao;
+    }
+    if ((s.flags & MATERIAL_CLEARCOAT) != 0u) {
+        float coat_n_dot_v = max(dot(s.coat_N, s.V), 1e-4);
+        float Fc = fresnel_schlick(coat_n_dot_v, 0.04) * s.coat;
+        diffuse *= 1.0 - Fc;
+        specular *= 1.0 - Fc;
+        specular += specular_ibl_along(
+            reflect(-s.V, s.coat_N), coat_n_dot_v, vec3(0.04), s.coat_roughness, vec3(1.0)
+        ) * s.coat * reflection * ao;
+    }
 
     float view_dist = length(P - lighting.camera_pos.xyz);
     if ((floatBitsToUint(lighting.sun_direction.w) & channels) != 0u) {
@@ -215,9 +339,8 @@ void main() {
         if (dot(s.N, L) > 0.0) {
             shadow = sun_shadow(P, s.N, geometric_normal(pixel, P, s.N), L, view_dist) * contact;
         }
-        SplitLobes lobes = brdf_split(s, L, radiance, shadow);
-        diffuse += lobes.diffuse;
-        specular += lobes.specular;
+        float back_shadow = scatters ? back_sun_shadow(P, s.N, L, view_dist, s.thickness) : 1.0;
+        add_light(s, L, radiance, shadow, back_shadow, diffuse, specular);
     }
 
     // Where the draft's per-light stencil volumes go: this loop takes every
@@ -233,11 +356,14 @@ void main() {
         float atten = attenuate(dist, light.position.w);
         if (atten <= 0.0) continue;
         vec3 L = to_light / max(dist, 1e-4);
-        if (dot(s.N, L) <= 0.0) continue;
+        if (!scatters && dot(s.N, L) <= 0.0) continue;
         vec3 radiance = light.color.rgb * light.color.w * atten;
-        SplitLobes lobes = brdf_split(s, L, radiance, point_shadow(light, P, s.N, L));
-        diffuse += lobes.diffuse;
-        specular += lobes.specular;
+        float back_shadow = scatters
+            ? point_shadow(light, P - s.N * s.thickness, -s.N, L)
+            : 1.0;
+        add_light(
+            s, L, radiance, point_shadow(light, P, s.N, L), back_shadow, diffuse, specular
+        );
     }
 
     for (uint k = 0u; k < cluster.w; ++k) {
@@ -248,15 +374,16 @@ void main() {
         float atten = attenuate(dist, light.position.w);
         if (atten <= 0.0) continue;
         vec3 L = to_light / max(dist, 1e-4);
-        if (dot(s.N, L) <= 0.0) continue;
+        if (!scatters && dot(s.N, L) <= 0.0) continue;
         atten *= cone_falloff(light, L);
         if (atten <= 0.0) continue;
         vec3 radiance = light.color.rgb * light.color.w * atten;
         int face = int(light.params.y);
         float shadow = face < 0 ? 1.0 : atlas_shadow(face, P, s.N, L);
-        SplitLobes lobes = brdf_split(s, L, radiance, shadow);
-        diffuse += lobes.diffuse;
-        specular += lobes.specular;
+        float back_shadow = (face < 0 || !scatters)
+            ? 1.0
+            : atlas_shadow(face, P - s.N * s.thickness, -s.N, L);
+        add_light(s, L, radiance, shadow, back_shadow, diffuse, specular);
     }
 
     // Zero alpha, so the additive blend leaves the subsurface radius the

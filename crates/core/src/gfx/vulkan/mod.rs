@@ -4535,7 +4535,10 @@ impl FrameRecord<'_> {
                     .expect("subsurface diffusion without its targets");
                 let source = self.texture_of(ids.source);
                 let diffused = self.table.texture(ids.blurred_y);
-                let target = self.table.texture(ids.output);
+                let target = self.table.texture(
+                    ids.output
+                        .expect("the forward path's diffusion composites into its own target"),
+                );
 
                 self.subsurface
                     .record_composite(self.device, encoder, source, diffused, target);
@@ -5011,7 +5014,9 @@ impl FrameRecord<'_> {
                             normal: self.table.texture(ids.normal),
                             albedo: self.table.texture(ids.albedo),
                             surface: self.table.texture(ids.surface),
+                            dual_normal: self.table.texture(ids.dual_normal),
                         },
+                        self.frame.ids.subsurface.is_some(),
                     );
             }
             PassBody::DeferredComposite => {
@@ -5040,7 +5045,14 @@ impl FrameRecord<'_> {
                         self.frame_uniforms
                             .expect("a deferred frame uploads the prepass's camera"),
                         self.table.texture(prepass.depth),
-                        self.table.texture(ids.emissive),
+                        // What `declare` gave the composite as the diffuse
+                        // light: the diffusion's, where it ran.
+                        self.table.texture(
+                            self.frame
+                                .ids
+                                .subsurface
+                                .map_or(ids.emissive, |sss| sss.blurred_y),
+                        ),
                         self.table.texture(specular),
                     );
             }
