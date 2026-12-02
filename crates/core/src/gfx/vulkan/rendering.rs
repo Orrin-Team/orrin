@@ -29,7 +29,8 @@ use vulkano::pipeline::graphics::subpass::PipelineRenderingCreateInfo;
 use super::frame::{FrameIds, PassBody};
 use crate::gfx::images::ImageTable;
 use crate::gfx::rhi::{
-    ColorAttachment, DepthAttachment, LoadOp, RenderTargets, StoreOp, TextureViewId,
+    ColorAttachment, DepthAttachment, LoadOp, RenderTargets, StencilAttachment, StoreOp,
+    TextureViewId,
 };
 
 /// The formats a pipeline will be used with.
@@ -130,6 +131,29 @@ fn depth_written(target: TextureViewId, clear: f32) -> DepthAttachment {
     }
 }
 
+/// The G-buffer's depth: cleared to the far plane, written and kept, with its
+/// stencil cleared to zero (the sky's shading model) and kept beside it.
+fn depth_stencil_written(target: TextureViewId) -> DepthAttachment {
+    DepthAttachment {
+        stencil: Some(StencilAttachment {
+            load: LoadOp::Clear,
+            store: StoreOp::Store,
+            clear: 0,
+            read_only: false,
+        }),
+        ..depth_written(target, crate::gfx::depth::CLEAR)
+    }
+}
+
+/// A depth attachment every pixel of which a full-screen draw writes, and
+/// which is kept.
+fn depth_overwritten(target: TextureViewId) -> DepthAttachment {
+    DepthAttachment {
+        load: LoadOp::DontCare,
+        ..depth_written(target, crate::gfx::depth::CLEAR)
+    }
+}
+
 /// A depth attachment drawn into over what it already holds, and kept: a shadow
 /// atlas, most of whose tiles a frame leaves as they were.
 fn depth_kept(target: TextureViewId) -> DepthAttachment {
@@ -200,6 +224,34 @@ pub(super) fn rendering_info(
                     images.texture(prepass.depth),
                     crate::gfx::depth::CLEAR,
                 )),
+            }
+        }
+        // The prepass's clears for the two targets it shares, and zero for the
+        // rest: zero is the sky in every field of the albedo, surface and
+        // emissive targets, and the resolve decodes it to the black `f0` at
+        // zero roughness the prepass clears its material to.
+        PassBody::Basepass => {
+            let gbuffer = ids.gbuffer.expect("a basepass without its G-buffer");
+            RenderTargets {
+                colors: vec![
+                    cleared(images.texture(gbuffer.velocity), [0.0; 4]),
+                    cleared(images.texture(gbuffer.normal), [0.5, 0.5, 1.0, 0.0]),
+                    cleared(images.texture(gbuffer.albedo), [0.0; 4]),
+                    cleared(images.texture(gbuffer.surface), [0.0; 4]),
+                    cleared(images.texture(gbuffer.emissive), [0.0; 4]),
+                ],
+                depth: Some(depth_stencil_written(images.texture(gbuffer.depth))),
+            }
+        }
+        // One triangle over both targets, which `deferred_resolve.frag` writes
+        // on every path.
+        PassBody::DeferredResolve => {
+            let prepass = ids
+                .prepass
+                .expect("a resolve without the prepass it writes");
+            RenderTargets {
+                colors: vec![overwritten(images.texture(prepass.material))],
+                depth: Some(depth_overwritten(images.texture(prepass.depth))),
             }
         }
         // Not cleared: each of these three is one triangle over its whole
@@ -460,6 +512,7 @@ mod tests {
             ShaderId::SsaoFrag,
             ShaderId::SsaoBlurFrag,
             ShaderId::ContactShadowsFrag,
+            ShaderId::DeferredResolveFrag,
         ] {
             let blob = shader.blob();
             assert_eq!(

@@ -115,16 +115,18 @@ fn a_compile_error_names_the_file_it_was_given() {
 }
 
 /// Every manifest row a custom surface function is stitched into: each variant
-/// of the forward, transparency and refraction passes and of the prepass. The
-/// masked shadow pass tests alpha at the unmarched coordinate and is not one,
-/// and the row that already compiles the custom path is not stitched into.
+/// of the forward, transparency and refraction passes, of the prepass and of
+/// the basepass. The masked shadow pass tests alpha at the unmarched
+/// coordinate and is not one, and the row that already compiles the custom
+/// path is not stitched into.
 fn surface_passes() -> Vec<&'static ShaderBlob> {
-    const FILES: [&str; 5] = [
+    const FILES: [&str; 6] = [
         "forward.frag",
         "forward_sss.frag",
         "oit.frag",
         "refraction.frag",
         "prepass.frag",
+        "gbuffer.frag",
     ];
     let passes: Vec<_> = SHADERS
         .iter()
@@ -143,6 +145,8 @@ fn surface_passes() -> Vec<&'static ShaderBlob> {
         ShaderId::RefractionFrag,
         ShaderId::PrepassFrag,
         ShaderId::PrepassFragMasked,
+        ShaderId::GbufferFrag,
+        ShaderId::GbufferFragMasked,
     ] {
         assert!(passes.iter().any(|blob| blob.name == id.blob().name));
     }

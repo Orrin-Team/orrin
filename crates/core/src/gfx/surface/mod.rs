@@ -65,7 +65,8 @@
 //!
 //! **The time** is not in that buffer. `i.time` comes from a block every pass
 //! that runs the function uploads each frame anyway — `Lighting::params.y` for
-//! the forward family, `Frame::jitter.z` for the prepass — through a
+//! the forward family, `Frame::jitter.z` for the prepass and the basepass that
+//! binds its block — through a
 //! `surface_time()` each includer defines, as it defines `sample_tex`. The
 //! renderer reads [`SurfaceClock`] once a frame and writes that one value into
 //! both, which is what keeps the prepass cutting where the forward pass shades.

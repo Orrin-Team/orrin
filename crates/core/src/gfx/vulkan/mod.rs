@@ -16,6 +16,7 @@ mod forward;
 pub mod frame;
 #[cfg(all(feature = "fsr", windows))]
 mod fsr;
+mod gbuffer;
 mod gi;
 mod gi_gather;
 pub(crate) mod gizmo;
@@ -272,6 +273,9 @@ pub struct VulkanRenderer {
     bloom: BloomPass,
     /// The one geometry pass in front of shading, shared by SSAO and TAA.
     prepass: GeometryPrepass,
+    /// The deferred path's basepass and resolve. Built on the first frame that
+    /// asks for the path, so a session that never does compiles none of it.
+    gbuffer: Option<gbuffer::GbufferPass>,
     ssao: SsaoPass,
     /// The short march toward the sun, and the visibility mask the forward pass
     /// multiplies its sun term by. Holds only a pipeline and the dither's frame
@@ -613,7 +617,11 @@ impl VulkanRenderer {
                 subsurface: self.config.subsurface,
                 masked: false,
             },
-            surface::Twin::Prepass { masked: false },
+            if self.config.deferred {
+                surface::Twin::Basepass { masked: false }
+            } else {
+                surface::Twin::Prepass { masked: false }
+            },
         ]
     }
 
@@ -937,6 +945,7 @@ impl VulkanRenderer {
             exposure,
             bloom,
             prepass,
+            gbuffer: None,
             ssao,
             contact_shadows,
             fog,
@@ -1098,6 +1107,9 @@ impl VulkanRenderer {
         if self.config != config {
             self.frame = frame::declare(config).expect("the engine's frame must compile");
             self.config = config;
+            if config.deferred && self.gbuffer.is_none() {
+                self.gbuffer = Some(gbuffer::GbufferPass::new(&self.device, &self.prepass));
+            }
         } else if !self.backend.is_stale(self.extents()) {
             return;
         }
@@ -1758,6 +1770,16 @@ impl RenderBackend for VulkanRenderer {
     }
 
     fn load_material(&mut self, material: &Material) -> MaterialHandle {
+        // The G-buffer names a material by its row in 16 bits (`gbuffer`), so
+        // a row past that would light as whichever material it wraps onto.
+        if self.materials.len() > usize::from(u16::MAX) {
+            tracing::error!(
+                "material table full ({} rows): the G-buffer names a material by a 16-bit \
+                 row, so this material is refused and draws as the default one",
+                self.materials.len()
+            );
+            return MaterialHandle(0);
+        }
         let handle = MaterialHandle(self.materials.len() as u32);
         self.materials.push(forward::to_gpu_material(material));
         self.blends.push(material.blend);
@@ -2049,7 +2071,24 @@ impl VulkanRenderer {
 
     /// How the frames from here on light their opaque surfaces.
     pub fn set_render_path(&mut self, path: crate::scene::RenderPath) {
+        if path != self.render_path
+            && path == crate::scene::RenderPath::Deferred
+            && !self.device.supports(Feature::Stencil)
+        {
+            tracing::warn!(
+                "this device cannot render into or sample a D32 depth with a stencil, which \
+                 the G-buffer is, so the deferred path draws as forward+"
+            );
+        }
         self.render_path = path;
+    }
+
+    /// Whether the next frame takes the deferred path: asked for, and possible
+    /// on this device. Where it is not, [`set_render_path`](Self::set_render_path)
+    /// said so once.
+    fn deferred(&self) -> bool {
+        self.render_path == crate::scene::RenderPath::Deferred
+            && self.device.supports(Feature::Stencil)
     }
 
     /// Whether the next frame traces and reads the irradiance volumes.
@@ -2306,9 +2345,12 @@ impl VulkanRenderer {
         // The frame's structure, and the only thing that recompiles the graph.
         // Everything else about this call — how many objects, which camera, what
         // exposure — flows through the same compiled schedule.
+        let deferred = self.deferred();
         self.ensure_graph(FrameConfig {
             color_format: self.backend.format(),
-            msaa: taa.msaa,
+            // The G-buffer is single-sample until it has a multisampled shape
+            // of its own, so a deferred frame is too.
+            msaa: taa.msaa && !deferred,
             ssao: ssao.enabled,
             ssao_half_res: ssao.half_resolution,
             contact_shadows: contact_shadows.enabled,
@@ -2386,7 +2428,7 @@ impl VulkanRenderer {
                 0
             },
             skinning: self.skin.live(),
-            deferred: self.render_path == crate::scene::RenderPath::Deferred,
+            deferred,
         });
 
         self.follow_texture_bias();
@@ -2699,6 +2741,7 @@ impl VulkanRenderer {
         if self.surfaces.loaded() > 0 {
             let msaa = self.frame.ids.msaa.is_some();
             let subsurface = self.frame.ids.subsurface.is_some();
+            let deferred = self.frame.ids.gbuffer.is_some();
             let previewed = preview
                 .as_ref()
                 .map(|(_, request)| request.subject.material.0);
@@ -2716,7 +2759,11 @@ impl VulkanRenderer {
                             subsurface,
                             masked,
                         }),
-                        Some(Twin::Prepass { masked }),
+                        Some(if deferred {
+                            Twin::Basepass { masked }
+                        } else {
+                            Twin::Prepass { masked }
+                        }),
                         preview,
                     ],
                     BlendMode::Blend => [Some(Twin::Transparency), None, preview],
@@ -3287,6 +3334,7 @@ impl VulkanRenderer {
             motion_blur: &self.motion_blur,
             oit: &self.oit,
             prepass: &self.prepass,
+            gbuffer: self.gbuffer.as_ref(),
             refraction: &self.refraction,
             shadow: &self.shadow,
             ssao: &self.ssao,
@@ -3650,6 +3698,7 @@ macro_rules! twin_passes {
             device: &$renderer.device,
             forward: &$renderer.forward,
             prepass: &$renderer.prepass,
+            gbuffer: $renderer.gbuffer.as_ref(),
             oit: &$renderer.oit,
             refraction: &$renderer.refraction,
         }
@@ -3661,6 +3710,7 @@ struct TwinPasses<'a> {
     device: &'a Device,
     forward: &'a ForwardPass,
     prepass: &'a GeometryPrepass,
+    gbuffer: Option<&'a gbuffer::GbufferPass>,
     oit: &'a OitPass,
     refraction: &'a RefractionPass,
 }
@@ -3683,6 +3733,12 @@ impl TwinPasses<'_> {
                 .forward
                 .build_twin(self.device, msaa, subsurface, masked, fragment),
             Twin::Prepass { masked } => self.prepass.build_twin(self.device, masked, fragment),
+            // A twin is asked for only in a frame shaped like it, and a
+            // deferred frame builds the pass first.
+            Twin::Basepass { masked } => self
+                .gbuffer
+                .ok_or_else(|| "the basepass is not built: no frame has been deferred".to_string())?
+                .build_twin(self.device, masked, fragment),
             Twin::Transparency => self.oit.build_twin(self.device, fragment),
             Twin::Refraction => self.refraction.build_twin(self.device, fragment),
             Twin::MaterialPreview { masked } => {
@@ -3747,6 +3803,8 @@ struct FrameRecord<'a> {
     motion_blur: &'a MotionBlurPass,
     oit: &'a OitPass,
     prepass: &'a GeometryPrepass,
+    /// Built once a frame has taken the deferred path.
+    gbuffer: Option<&'a gbuffer::GbufferPass>,
     refraction: &'a RefractionPass,
     shadow: &'a ShadowPass,
     ssao: &'a SsaoPass,
@@ -3956,7 +4014,9 @@ impl FrameRecord<'_> {
         match self.frame.bodies[pass_id.index()] {
             // A shadow view records one multi-draw per pipeline variant, which
             // the dispatch filled; its cost does not grow with what it casts.
-            PassBody::GeometryPrepass | PassBody::Forward => self.draws.len() as u32,
+            PassBody::GeometryPrepass | PassBody::Basepass | PassBody::Forward => {
+                self.draws.len() as u32
+            }
             PassBody::OitAccumulate => self.transparent.len() as u32,
             PassBody::RefractionDraw => self.refractive.len() as u32,
             _ => 0,
@@ -4803,6 +4863,39 @@ impl FrameRecord<'_> {
                     self.prepass_texture_set,
                     self.surfaces,
                 );
+            }
+            PassBody::Basepass => {
+                self.gbuffer
+                    .expect("a deferred frame builds its basepass")
+                    .record(
+                        self.device,
+                        encoder,
+                        self.opaque_draws(0),
+                        self.render_extent,
+                        self.frame_uniforms.unwrap(),
+                        self.decal_block,
+                        self.prepass_object_set.unwrap(),
+                        self.prepass_material_set,
+                        self.prepass_texture_set,
+                        self.surfaces,
+                    );
+            }
+            PassBody::DeferredResolve => {
+                let ids = self
+                    .frame
+                    .ids
+                    .gbuffer
+                    .expect("the graph scheduled the resolve with no G-buffer");
+                self.gbuffer
+                    .expect("a deferred frame builds its basepass")
+                    .record_resolve(
+                        self.device,
+                        encoder,
+                        self.render_extent,
+                        self.table.texture(ids.depth),
+                        self.table.texture(ids.albedo),
+                        self.table.texture(ids.surface),
+                    );
             }
             // Both AO passes take their viewport from the target they draw
             // into rather than from the frame, because that target is the

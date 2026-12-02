@@ -1430,7 +1430,174 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 ..reference_config(false, true)
             },
         ),
+        // The deferred path: the basepass in the prepass's place, and the
+        // resolve between it and everything that reads the prepass.
+        (
+            "editor frame, deferred",
+            FrameConfig {
+                deferred: true,
+                ..reference_config(false, true)
+            },
+        ),
+        // And with every kind of reader of the prepass's four images after the
+        // resolve: the depth attached by the forward pass and both blended
+        // queues, the normals sampled by the AO, the contact shadows and the
+        // reflections, the material by the reflections, the motion by the
+        // resolve and the shutter, and the arena's last pose by the basepass.
+        (
+            "editor frame, deferred, skinned, with glass, reflections and every screen-space reader",
+            FrameConfig {
+                deferred: true,
+                skinning: true,
+                shadow_atlas: 4096,
+                contact_shadows: true,
+                subsurface: true,
+                transparency: true,
+                refraction: true,
+                ssr: true,
+                motion_blur: true,
+                dof: true,
+                occlusion_culling: true,
+                ..reference_config(false, true)
+            },
+        ),
     ]
+}
+
+/// The deferred frame draws its geometry once, into the G-buffer, after the
+/// cull; and the resolve that writes the prepass's depth and material from it
+/// runs before every pass that reads either. The passes after it read the
+/// G-buffer's normal and motion in the prepass's place, so those have to
+/// follow the basepass, and nothing but the basepass may write the G-buffer or
+/// the resolve the two images it owns — a second writer would be a pass that
+/// could put a depth under the forward pass's `EQUAL` test that the G-buffer
+/// does not have.
+#[test]
+fn the_basepass_replaces_the_prepass_and_the_resolve_runs_before_its_readers() {
+    use orrin_core::gfx::graph::Access;
+    let frame = declare(FrameConfig {
+        deferred: true,
+        skinning: true,
+        shadow_atlas: 4096,
+        contact_shadows: true,
+        subsurface: true,
+        transparency: true,
+        refraction: true,
+        ssr: true,
+        motion_blur: true,
+        dof: true,
+        occlusion_culling: true,
+        ..reference_config(false, true)
+    })
+    .unwrap();
+    let graph = &frame.graph;
+    let order: Vec<&str> = graph
+        .order()
+        .iter()
+        .map(|&pass| graph.pass_name(pass))
+        .collect();
+    let at = |name: &str| {
+        order
+            .iter()
+            .position(|&pass| pass == name)
+            .unwrap_or_else(|| panic!("{name} was not scheduled:\n{order:?}"))
+    };
+    assert!(!order.contains(&"geometry_prepass"), "{order:?}");
+    assert!(at("cull") < at("basepass"), "{order:?}");
+    assert!(at("basepass") < at("deferred_resolve"), "{order:?}");
+
+    let prepass = frame.ids.prepass.expect("a deferred frame has a prepass");
+    let gbuffer = frame.ids.gbuffer.expect("a deferred frame has a G-buffer");
+    assert_eq!(prepass.normal, gbuffer.normal);
+    assert_eq!(prepass.velocity, gbuffer.velocity);
+    for name in ["prepass_normal", "prepass_velocity"] {
+        assert!(image_desc(graph, name).is_none(), "{name} is declared");
+    }
+
+    let written_by_resolve = [prepass.depth, prepass.material];
+    let gbuffer_images = [
+        gbuffer.depth,
+        gbuffer.velocity,
+        gbuffer.normal,
+        gbuffer.albedo,
+        gbuffer.surface,
+        gbuffer.emissive,
+    ];
+    let mut readers = Vec::new();
+    for (slot, &pass) in graph.order().iter().enumerate() {
+        let name = graph.pass_name(pass);
+        for &(resource, access) in graph.accesses(pass) {
+            if written_by_resolve.contains(&resource) {
+                if name == "deferred_resolve" {
+                    assert!(access.is_write(), "{name} {access:?}");
+                } else {
+                    assert!(
+                        !access.is_write(),
+                        "{name} writes {}",
+                        graph.resource_name(resource)
+                    );
+                    assert!(
+                        slot > at("deferred_resolve"),
+                        "{name} reads before the resolve"
+                    );
+                    readers.push(name);
+                }
+            }
+            if gbuffer_images.contains(&resource) && name != "basepass" {
+                assert!(
+                    !access.is_write(),
+                    "{name} writes {}",
+                    graph.resource_name(resource)
+                );
+                assert!(slot > at("basepass"), "{name} reads before the basepass");
+            }
+        }
+    }
+    for expected in [
+        "forward",
+        "oit_accumulate",
+        "refraction_draw",
+        "ssao_resolve",
+        "ssr_trace",
+        "taa_resolve",
+        "occlusion_hiz",
+    ] {
+        assert!(
+            readers.contains(&expected),
+            "{expected} does not read the resolve's images"
+        );
+    }
+
+    let basepass = graph
+        .order()
+        .iter()
+        .copied()
+        .find(|&pass| graph.pass_name(pass) == "basepass")
+        .unwrap();
+    assert!(
+        graph
+            .accesses(basepass)
+            .iter()
+            .any(
+                |&(resource, access)| graph.resource_name(resource) == "skin_previous"
+                    && access == Access::StorageRead
+            ),
+        "the basepass does not read last frame's pose"
+    );
+    assert_eq!(
+        image_desc(graph, "gbuffer_depth").unwrap().format,
+        Format::D32FloatS8
+    );
+
+    let forward = declare(reference_config(false, true)).unwrap();
+    assert!(forward.ids.gbuffer.is_none());
+    assert!(
+        forward
+            .graph
+            .order()
+            .iter()
+            .all(|&pass| !["basepass", "deferred_resolve"].contains(&forward.graph.pass_name(pass)))
+    );
 }
 
 /// The skin pass writes the arena's vertex streams, so it has to run before

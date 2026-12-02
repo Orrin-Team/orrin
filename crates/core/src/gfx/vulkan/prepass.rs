@@ -189,6 +189,12 @@ impl GeometryPrepass {
         })
     }
 
+    /// The pipeline whose layout the basepass draws with, so the sets built
+    /// for this pass bind to that one too.
+    pub(super) fn layout_source(&self) -> PipelineId {
+        self.pipeline
+    }
+
     /// Upload the camera block once for every pass in the frame that reads it.
     pub(super) fn begin_frame(
         &self,

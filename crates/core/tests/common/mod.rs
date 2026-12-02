@@ -5,7 +5,8 @@ use glam::Vec3;
 use orrin_core::capture::{CaptureSettings, Floor};
 use orrin_core::scene::entities::SceneChoice;
 use orrin_core::scene::{
-    Camera, FogSettings, GiDebugView, GiGatherResolution, RayDebugView, ShadowDebugView, Upscaling,
+    Camera, FogSettings, GiDebugView, GiGatherResolution, RayDebugView, RenderPath,
+    ShadowDebugView, Upscaling,
 };
 
 /// The warm-up of every capture the irradiance volumes light, of the half of
@@ -152,6 +153,21 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
     #[cfg_attr(not(any(feature = "fsr", feature = "dlss")), allow(unused_mut))]
     let mut captures = vec![
         ("scene", CaptureSettings::default()),
+        // The scene through the deferred path, held against `scene.png`. The
+        // forward pass still shades it, over the prepass the resolve derives
+        // from the G-buffer, so the two should be all but identical: a hole or
+        // speckle on a surface is a depth that did not copy to the bit, blotchy
+        // occlusion a normal decoded wrongly, a smear in the antialiasing a
+        // motion vector. What may differ is a little of the occlusion and the
+        // reflections' tint, which read ten-bit normals and an `f0` rebuilt from
+        // eight-bit inputs.
+        (
+            "deferred",
+            CaptureSettings {
+                render_path: RenderPath::Deferred,
+                ..CaptureSettings::default()
+            },
+        ),
         // Five figures posed partway between their walk and their run, each
         // casting onto the ground, and the same five in their bind pose: the
         // second draws through the static path, so the pair is the skin pass,
@@ -171,6 +187,19 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
                 scene: SceneChoice::Animation,
                 shadows: true,
                 bind_pose: true,
+                ..CaptureSettings::default()
+            },
+        ),
+        // The posed figures through the deferred path, against `animation.png`:
+        // the basepass reads the skinned arena and last frame's pose as the
+        // prepass does, so a figure missing, or one smeared, is the basepass
+        // drawing the bind pose or writing the wrong motion.
+        (
+            "deferred-animation",
+            CaptureSettings {
+                scene: SceneChoice::Animation,
+                shadows: true,
+                render_path: RenderPath::Deferred,
                 ..CaptureSettings::default()
             },
         ),
@@ -284,6 +313,18 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
             CaptureSettings {
                 shadows: true,
                 punctual_shadows: true,
+                ..CaptureSettings::default()
+            },
+        ),
+        // Every light's shadow through the deferred path, against
+        // `shadows.png`: the forward pass shades both, so a shadow that moved
+        // or a contact shadow that broke is the resolved depth or normals.
+        (
+            "deferred-shadows",
+            CaptureSettings {
+                shadows: true,
+                punctual_shadows: true,
+                render_path: RenderPath::Deferred,
                 ..CaptureSettings::default()
             },
         ),

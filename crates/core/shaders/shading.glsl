@@ -162,12 +162,6 @@ layout(push_constant) uniform Push {
 // this pass adds. See brdf.glsl for why that has to be one definition.
 #include "brdf.glsl"
 
-// Specular antialiasing: widen linear roughness `a` to cover the normal
-// variance inside this pixel, which the single-sample BRDF below cannot see.
-// MSAA cannot do this — it supersamples coverage, not shader inputs.
-// sigma = 0.5 px, the standard deviation of the pixel filter kernel in image
-// space; the shader wants its square.
-const float SPEC_AA_SIGMA2 = 0.25;
 #include "ambient.glsl"
 
 // The irradiance volumes, which stand in for the environment's diffuse
@@ -196,25 +190,7 @@ vec3 gathered_irradiance(vec3 n) {
     return max(vec3(r.x + dot(r.yzw, n), g.x + dot(g.yzw, n), b.x + dot(b.yzw, n)), vec3(0.0));
 }
 
-// Clamping threshold, from Kaplanyan et al. 2016.
-const float SPEC_AA_KAPPA = 0.18;
-
-// Specular antialiasing, Tokuyoshi & Kaplanyan 2019 listing 2: widen the linear
-// roughness to cover the normal variance inside this pixel, which the
-// single-sample BRDF below cannot see. MSAA does not help — it supersamples
-// coverage, not shader inputs. Filtering off the normal rather than the
-// halfvector costs the same regardless of light count and needs no tangent
-// frame, so it holds up on meshes with degenerate tangents.
-float filter_roughness(float a, vec3 N) {
-    vec3 dndu = dFdx(N);
-    vec3 dndv = dFdy(N);
-    float variance = SPEC_AA_SIGMA2 * (dot(dndu, dndu) + dot(dndv, dndv));
-    // Dropping the 2.0 gives the paper's less conservative variant: less
-    // overfiltering, at the risk of underfiltering.
-    float kernel_roughness2 = min(2.0 * variance, SPEC_AA_KAPPA);
-    // The paper works in squared roughness, so square, widen, and root back.
-    return sqrt(clamp(a * a + kernel_roughness2, 0.0, 1.0));
-}
+#include "specular_aa.glsl"
 
 // How far past the terminator light that entered elsewhere is allowed to leave,
 // per channel, in `[0, 1]`. Resolved once per fragment into `Surface::wrap`.

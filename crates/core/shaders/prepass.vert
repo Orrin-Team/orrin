@@ -40,6 +40,11 @@ layout(location = 8) out vec3 v_world_pos;
 // pipeline variant, so there is no per-draw push to put it in. `flat` because it
 // is a number, not a quantity to interpolate.
 layout(location = 9) flat out uint v_material;
+#ifdef ORRIN_GBUFFER
+// The basepass's build: the object's light channels, which the G-buffer
+// keeps beside the normal for lighting to test a light's mask against.
+layout(location = 10) flat out uint v_channels;
+#endif
 
 layout(set = 0, binding = 0) uniform Frame {
     mat4 view;
@@ -95,6 +100,9 @@ void main() {
     uint object = entry.x;
     v_material = entry.y;
     mat4 model = object_model(objects[object]);
+#ifdef ORRIN_GBUFFER
+    v_channels = objects[object].flags.x;
+#endif
 
     // Same construction as forward.vert, one space along: Gram-Schmidt against
     // the normal, handedness from the tangent's w.

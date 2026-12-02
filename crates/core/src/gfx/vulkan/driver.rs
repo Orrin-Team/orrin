@@ -1370,6 +1370,19 @@ impl VkDriver {
     }
 }
 
+/// A colour clear in the type the target's format reads it as: an unsigned
+/// integer target takes each component as an integer.
+fn color_clear(format: VkFormat, clear: [f32; 4]) -> vulkano::format::ClearValue {
+    use vulkano::format::{ClearValue, NumericType};
+    match format
+        .numeric_format_color()
+        .map(|numeric| numeric.numeric_type())
+    {
+        Some(NumericType::Uint) => ClearValue::Uint(clear.map(|component| component as u32)),
+        _ => clear.into(),
+    }
+}
+
 /// Both faces alike. The reference left here is a placeholder: the pipeline
 /// declares it dynamic.
 fn stencil_state(test: StencilTest) -> StencilState {
@@ -1787,14 +1800,16 @@ impl<'a> VkEncoder<'a> {
             .colors
             .iter()
             .map(|color| {
+                let target = view(color.target.0);
                 Some(RenderingAttachmentInfo {
                     load_op: load(color.load),
                     store_op: store(color.store),
-                    clear_value: (color.load == LoadOp::Clear).then(|| color.clear.into()),
+                    clear_value: (color.load == LoadOp::Clear)
+                        .then(|| color_clear(target.format(), color.clear)),
                     resolve_info: color
                         .resolve
                         .map(|resolve| RenderingAttachmentResolveInfo::image_view(view(resolve.0))),
-                    ..RenderingAttachmentInfo::image_view(view(color.target.0))
+                    ..RenderingAttachmentInfo::image_view(target)
                 })
             })
             .collect();

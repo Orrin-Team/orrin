@@ -1,0 +1,109 @@
+// The G-buffer's layout, once: what the basepass packs and what every pass
+// after it unpacks. `gfx/vulkan/gbuffer.rs` is the design record: which target
+// holds what, and why each has the format it has.
+//
+// An includer that declares the prepass's camera block as `frame` defines
+// ORRIN_GBUFFER_CAMERA before including this file and gets
+// `gbuffer_world_position` with it. A pass with no camera block, like the
+// resolve, has nothing to unproject with and gets the packing alone.
+
+#ifndef ORRIN_GBUFFER_GLSL
+#define ORRIN_GBUFFER_GLSL
+
+#include "material.glsl"
+
+// The high nibble of `gbuffer_surface.g`, and of the stencil once lighting is
+// split by model. Zero is the sky: nothing was rasterised there.
+const uint SHADING_MODEL_SKY = 0u;
+const uint SHADING_MODEL_STANDARD = 1u;
+const uint SHADING_MODEL_CLEAR_COAT = 2u;
+const uint SHADING_MODEL_SHEEN = 3u;
+const uint SHADING_MODEL_ANISOTROPY = 4u;
+const uint SHADING_MODEL_SUBSURFACE = 5u;
+
+// One model per pixel, so a material with several optional lobes is lit as
+// the one that changes its look most when dropped: subsurface, then clear
+// coat, then anisotropy, then sheen.
+uint shading_model(uint material_flags) {
+    if ((material_flags & MATERIAL_SUBSURFACE) != 0u) {
+        return SHADING_MODEL_SUBSURFACE;
+    }
+    if ((material_flags & MATERIAL_CLEARCOAT) != 0u) {
+        return SHADING_MODEL_CLEAR_COAT;
+    }
+    if ((material_flags & MATERIAL_ANISOTROPY) != 0u) {
+        return SHADING_MODEL_ANISOTROPY;
+    }
+    if ((material_flags & MATERIAL_SHEEN) != 0u) {
+        return SHADING_MODEL_SHEEN;
+    }
+    return SHADING_MODEL_STANDARD;
+}
+
+// The view-space normal in the prepass normal target's own encoding, so the
+// passes that read that target read this one unchanged; the two alpha bits
+// carry the object's first two light channels.
+vec4 gbuffer_encode_normal(vec3 view_normal, uint channels) {
+    return vec4(view_normal * 0.5 + 0.5, float(channels & 3u) / 3.0);
+}
+
+vec3 gbuffer_decode_normal(vec4 texel) {
+    return normalize(texel.rgb * 2.0 - 1.0);
+}
+
+uint gbuffer_channels(vec4 texel) {
+    return uint(round(texel.a * 3.0));
+}
+
+// The integer target: what lighting needs of a surface beyond its colour, and
+// the row that names the rest.
+struct GbufferSurface {
+    // The material's row in the material table, so lighting reads every
+    // per-material constant from there rather than from the G-buffer.
+    uint brdf;
+    // Twelve bits, written as zero.
+    uint depth_bias;
+    uint shading_model;
+    float metallic;
+    float reflectance;
+    // Linear roughness, widened for specular antialiasing
+    // (`specular_aa.glsl`).
+    float specular_roughness;
+};
+
+uint gbuffer_unorm(float value, float scale) {
+    return uint(round(clamp(value, 0.0, 1.0) * scale));
+}
+
+uvec4 gbuffer_encode_surface(GbufferSurface s) {
+    return uvec4(
+        s.brdf & 0xFFFFu,
+        (s.depth_bias & 0xFFFu) | ((s.shading_model & 0xFu) << 12),
+        (gbuffer_unorm(s.metallic, 255.0) << 8) | gbuffer_unorm(s.reflectance, 255.0),
+        gbuffer_unorm(s.specular_roughness, 65535.0));
+}
+
+GbufferSurface gbuffer_decode_surface(uvec4 texel) {
+    GbufferSurface s;
+    s.brdf = texel.r;
+    s.depth_bias = texel.g & 0xFFFu;
+    s.shading_model = texel.g >> 12;
+    s.metallic = float(texel.b >> 8) / 255.0;
+    s.reflectance = float(texel.b & 0xFFu) / 255.0;
+    s.specular_roughness = float(texel.a) / 65535.0;
+    return s;
+}
+
+#ifdef ORRIN_GBUFFER_CAMERA
+// Where in the world the surface at `uv` stands, from the depth there, under
+// the jittered projection the depth was written with.
+vec3 gbuffer_world_position(vec2 uv, float depth) {
+    vec4 view_position = frame.inv_proj * vec4(uv * 2.0 - 1.0, depth, 1.0);
+    view_position /= view_position.w;
+    // `view` is rigid, so its inverse is the transposed rotation applied after
+    // the translation is taken back off.
+    return transpose(mat3(frame.view)) * (view_position.xyz - frame.view[3].xyz);
+}
+#endif
+
+#endif

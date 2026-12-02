@@ -262,6 +262,10 @@ pub struct FrameConfig {
     /// Whether the opaque surfaces are lit deferred, from a G-buffer, rather
     /// than forward+ as they are rasterised. See [`RenderPath`].
     ///
+    /// Structural: the basepass takes the geometry prepass's place and a
+    /// resolve writes the prepass images the G-buffer does not hold (see
+    /// `vulkan::gbuffer`). One sample, so `msaa` is off with it.
+    ///
     /// [`RenderPath`]: crate::scene::RenderPath
     pub deferred: bool,
 }
@@ -297,6 +301,10 @@ pub enum PassBody {
     /// survive to their batch's slice of that view's instance list.
     Cull,
     GeometryPrepass,
+    /// Every opaque surface into the G-buffer, in the prepass's place.
+    Basepass,
+    /// The prepass's depth and material targets, from the G-buffer.
+    DeferredResolve,
     /// Reduces the depth this frame rasterised to a max pyramid, for the *next*
     /// frame's cull to test against.
     OcclusionHiz,
@@ -483,6 +491,8 @@ pub struct FrameIds {
     /// Present whenever anything downstream needs depth, normals or motion —
     /// SSAO, TAA, motion blur, depth of field, or any combination of them.
     pub prepass: Option<PrepassIds>,
+    /// The G-buffer, in a deferred frame.
+    pub gbuffer: Option<GbufferIds>,
     pub ssao: Option<SsaoIds>,
     /// The two pyramids occlusion culling carries across the frame boundary.
     /// `None` when the frame does not test against depth, along with the build.
@@ -749,6 +759,9 @@ impl BloomIds {
 /// together because they come off the same rasterisation, and read apart: SSAO
 /// wants depth and normals, TAA and motion blur want depth and motion, depth of
 /// field wants depth alone, reflections want all but motion.
+///
+/// In a deferred frame the basepass and the resolve leave them instead, and
+/// `normal` and `velocity` are the G-buffer's own images.
 #[derive(Clone, Copy, Debug)]
 pub struct PrepassIds {
     pub normal: ResourceId,
@@ -758,6 +771,18 @@ pub struct PrepassIds {
     /// trace cannot recover from depth and normals alone.
     pub material: ResourceId,
     pub depth: ResourceId,
+}
+
+/// The G-buffer the basepass writes. See `vulkan::gbuffer` for what each
+/// holds; the stencil beside the depth is cleared and not yet read.
+#[derive(Clone, Copy, Debug)]
+pub struct GbufferIds {
+    pub depth: ResourceId,
+    pub velocity: ResourceId,
+    pub normal: ResourceId,
+    pub albedo: ResourceId,
+    pub surface: ResourceId,
+    pub emissive: ResourceId,
 }
 
 /// The froxel fog's two volumes.
@@ -1030,6 +1055,10 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
         assert!(config.taa, "upscaling is the temporal resolve's to do");
         builder.upscale();
     }
+    assert!(
+        !(config.deferred && config.msaa),
+        "the G-buffer is single-sample"
+    );
     // A pass that shades a ray's hit reads the scene itself: every material's
     // textures, the shared geometry, the material table. Those belong to the
     // graphics queue's family alone — the images the two queues share are the
@@ -1421,7 +1450,7 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
     // attaches this one read-only and tests `EQUAL` against it, which is what
     // turns the prepass from a cost the forward pass ignores into perfect
     // early-Z with no shading overdraw.
-    let prepass = (!config.msaa
+    let wants_prepass = !config.msaa
         || config.ssao
         || config.contact_shadows
         || config.subsurface
@@ -1434,12 +1463,35 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
         || config.occlusion_culling
         || gathers
         // What the wireframe hides covered edges with.
-        || (config.overlay && config.wireframe == Some(super::wireframe::Wireframe::OverShaded)))
-    .then(|| PrepassIds {
-        normal: builder.create_image("prepass_normal", ImageDesc::new(NORMAL_FORMAT)),
-        velocity: builder.create_image("prepass_velocity", ImageDesc::new(VELOCITY_FORMAT)),
-        material: builder.create_image("prepass_material", ImageDesc::new(MATERIAL_FORMAT)),
-        depth: builder.create_image("prepass_depth", ImageDesc::new(DEPTH_FORMAT)),
+        || (config.overlay && config.wireframe == Some(super::wireframe::Wireframe::OverShaded));
+
+    // In a deferred frame the prepass is the G-buffer's, except for the two
+    // images every pass after it would read in other formats: see
+    // `vulkan::gbuffer`.
+    let gbuffer = (wants_prepass && config.deferred).then(|| {
+        use super::gbuffer as g;
+        GbufferIds {
+            depth: builder.create_image("gbuffer_depth", ImageDesc::new(g::DEPTH_FORMAT)),
+            velocity: builder.create_image("gbuffer_velocity", ImageDesc::new(g::VELOCITY_FORMAT)),
+            normal: builder.create_image("gbuffer_normal", ImageDesc::new(g::NORMAL_FORMAT)),
+            albedo: builder.create_image("gbuffer_albedo", ImageDesc::new(g::ALBEDO_FORMAT)),
+            surface: builder.create_image("gbuffer_surface", ImageDesc::new(g::SURFACE_FORMAT)),
+            emissive: builder.create_image("gbuffer_emissive", ImageDesc::new(g::EMISSIVE_FORMAT)),
+        }
+    });
+    let prepass = wants_prepass.then(|| match gbuffer {
+        None => PrepassIds {
+            normal: builder.create_image("prepass_normal", ImageDesc::new(NORMAL_FORMAT)),
+            velocity: builder.create_image("prepass_velocity", ImageDesc::new(VELOCITY_FORMAT)),
+            material: builder.create_image("prepass_material", ImageDesc::new(MATERIAL_FORMAT)),
+            depth: builder.create_image("prepass_depth", ImageDesc::new(DEPTH_FORMAT)),
+        },
+        Some(gbuffer) => PrepassIds {
+            normal: gbuffer.normal,
+            velocity: gbuffer.velocity,
+            material: builder.create_image("prepass_material", ImageDesc::new(MATERIAL_FORMAT)),
+            depth: builder.create_image("prepass_depth", ImageDesc::new(DEPTH_FORMAT)),
+        },
     });
 
     // Both AO images at one extent, whichever it is: the blur samples the
@@ -1478,21 +1530,53 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
     };
     let hdr_color = builder.create_image("hdr_color", ImageDesc::new(color_format));
 
-    if let Some(prepass) = prepass {
-        let id = indirect(
-            builder
-                .pass("geometry_prepass", PassKind::Inline)
-                .arena(skin, ArenaRead::Prepass)
-                .access(object_transforms, Access::StorageRead)
-                .access(instance_index, Access::StorageRead),
-            draw_commands,
-        )
-        .access(prepass.normal, Access::ColorAttachment)
-        .access(prepass.velocity, Access::ColorAttachment)
-        .access(prepass.material, Access::ColorAttachment)
-        .access(prepass.depth, Access::DepthAttachment)
-        .build();
-        record(id, PassBody::GeometryPrepass, &mut bodies);
+    match (prepass, gbuffer) {
+        (Some(prepass), None) => {
+            let id = indirect(
+                builder
+                    .pass("geometry_prepass", PassKind::Inline)
+                    .arena(skin, ArenaRead::Prepass)
+                    .access(object_transforms, Access::StorageRead)
+                    .access(instance_index, Access::StorageRead),
+                draw_commands,
+            )
+            .access(prepass.normal, Access::ColorAttachment)
+            .access(prepass.velocity, Access::ColorAttachment)
+            .access(prepass.material, Access::ColorAttachment)
+            .access(prepass.depth, Access::DepthAttachment)
+            .build();
+            record(id, PassBody::GeometryPrepass, &mut bodies);
+        }
+        // The prepass's own reads, since it draws what the prepass would.
+        (Some(prepass), Some(gbuffer)) => {
+            let id = indirect(
+                builder
+                    .pass("basepass", PassKind::Inline)
+                    .arena(skin, ArenaRead::Prepass)
+                    .access(object_transforms, Access::StorageRead)
+                    .access(instance_index, Access::StorageRead),
+                draw_commands,
+            )
+            .access(gbuffer.velocity, Access::ColorAttachment)
+            .access(gbuffer.normal, Access::ColorAttachment)
+            .access(gbuffer.albedo, Access::ColorAttachment)
+            .access(gbuffer.surface, Access::ColorAttachment)
+            .access(gbuffer.emissive, Access::ColorAttachment)
+            .access(gbuffer.depth, Access::DepthAttachment)
+            .build();
+            record(id, PassBody::Basepass, &mut bodies);
+
+            let id = builder
+                .pass("deferred_resolve", PassKind::Inline)
+                .access(gbuffer.depth, Access::Sampled)
+                .access(gbuffer.albedo, Access::Sampled)
+                .access(gbuffer.surface, Access::Sampled)
+                .access(prepass.material, Access::ColorAttachment)
+                .access(prepass.depth, Access::DepthAttachment)
+                .build();
+            record(id, PassBody::DeferredResolve, &mut bodies);
+        }
+        (None, _) => {}
     }
 
     // Registered here because this is where the depth it reduces becomes
@@ -2865,6 +2949,7 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
             histogram,
             bloom,
             prepass,
+            gbuffer,
             ssao,
             occlusion: occlusion_ids,
             contact_shadows,

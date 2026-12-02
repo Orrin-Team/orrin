@@ -6,6 +6,7 @@ color_pyramid_comp compute color_pyramid.comp
 contact_shadows_frag fragment contact_shadows.frag
 cull_comp compute cull.comp
 cull_reset_comp compute cull_reset.comp
+deferred_resolve_frag fragment deferred_resolve.frag
 dof_composite_comp compute dof_composite.comp
 dof_gather_comp compute dof_gather.comp
 dof_prefilter_comp compute dof_prefilter.comp
@@ -24,6 +25,9 @@ forward_frag_alpha_test_flat fragment forward.frag ORRIN_ALPHA_TEST=1 ORRIN_FLAT
 forward_sss_frag_flat fragment forward_sss.frag ORRIN_FLAT_SURFACE=1
 forward_sss_frag_alpha_test_flat fragment forward_sss.frag ORRIN_ALPHA_TEST=1 ORRIN_FLAT_SURFACE=1
 fullscreen_vert vertex fullscreen.vert
+gbuffer_frag fragment gbuffer.frag
+gbuffer_frag_masked fragment gbuffer.frag ORRIN_MASKED=1
+gbuffer_vert vertex prepass.vert ORRIN_GBUFFER=1
 gi_cache_compact_comp compute gi_cache_compact.comp
 gi_cache_shade_comp compute gi_cache_shade.comp ORRIN_FLAT_SURFACE=1
 gi_gather_comp compute gi_gather.comp ORRIN_FLAT_SURFACE=1

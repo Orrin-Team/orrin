@@ -15,7 +15,7 @@
 //! material casts the shadow of its standard alpha (`gfx::surface`).
 //!
 //! **Built on first use.** Compiling the forward shader for a new attachment
-//! shape is tens of milliseconds a pipeline, and a surface shader has thirteen
+//! shape is tens of milliseconds a pipeline, and a surface shader has fifteen
 //! possible twins of which a scene uses two or three. So loading builds the
 //! two every opaque material needs in the frame's current shape, which is also
 //! what proves an artifact builds at all; the rest are built before the first
@@ -45,7 +45,8 @@
 //! The time is not in it (`gfx::surface`), so a frame that changed nothing
 //! touches neither the buffer nor the sets over it. The forward family's set 5
 //! and the prepass's are persistent groups over the buffer, held until it or
-//! the twins they were built against are replaced; the refraction twin's set 5
+//! the twins they were built against are replaced; a basepass twin binds the
+//! prepass's, since it lifts the prepass's sets and declares the same set 5; the refraction twin's set 5
 //! also names two graph images, so it is asked of `create_bind_group` like the
 //! built-in's. A session with no surface shader loaded does none of this.
 
@@ -72,6 +73,10 @@ pub(super) enum Twin {
         masked: bool,
     },
     Prepass {
+        masked: bool,
+    },
+    /// The deferred path's basepass, which draws in the prepass's place.
+    Basepass {
         masked: bool,
     },
     Transparency,
@@ -110,6 +115,8 @@ impl Twin {
             },
             Twin::Prepass { masked: false } => ShaderId::PrepassFrag,
             Twin::Prepass { masked: true } => ShaderId::PrepassFragMasked,
+            Twin::Basepass { masked: false } => ShaderId::GbufferFrag,
+            Twin::Basepass { masked: true } => ShaderId::GbufferFragMasked,
             Twin::Transparency => ShaderId::OitFrag,
             Twin::Refraction => ShaderId::RefractionFrag,
             Twin::MaterialPreview { masked: false } => ShaderId::ForwardFrag,
@@ -162,7 +169,7 @@ pub(super) struct SurfaceFrame {
     pub params: BufferId,
     /// Set 5 of every forward, transparency and preview twin.
     forward: Option<BindGroupId>,
-    /// Set 5 of every prepass twin.
+    /// Set 5 of every prepass and basepass twin.
     prepass: Option<BindGroupId>,
 }
 
@@ -403,7 +410,9 @@ impl SurfaceShaders {
             self.forward = find(Twin::forward_family).map(group);
         }
         if self.prepass.is_none() {
-            self.prepass = find(|twin| matches!(twin, Twin::Prepass { .. })).map(group);
+            self.prepass =
+                find(|twin| matches!(twin, Twin::Prepass { .. } | Twin::Basepass { .. }))
+                    .map(group);
         }
         Some(SurfaceFrame {
             time,
@@ -463,8 +472,8 @@ impl Surfaces<'_> {
         self.shaders.twin(self.shaders.slot_of(material)?, twin)
     }
 
-    /// Set 5 of a forward-family or prepass twin. A refraction twin builds its
-    /// own, since its set 5 holds the scene's pyramid too.
+    /// Set 5 of a forward-family, prepass or basepass twin. A refraction twin
+    /// builds its own, since its set 5 holds the scene's pyramid too.
     pub(super) fn group(&self, twin: Twin) -> Option<BindGroupId> {
         let frame = self.frame?;
         if twin.forward_family() {
@@ -479,7 +488,10 @@ impl Surfaces<'_> {
     }
 }
 
-fn load_modules(device: &Device, artifact: &SurfaceArtifact) -> [ShaderModuleId; 8] {
+fn load_modules(
+    device: &Device,
+    artifact: &SurfaceArtifact,
+) -> [ShaderModuleId; DRAWN_VARIANTS.len()] {
     DRAWN_VARIANTS.map(|id| {
         let variant = artifact
             .variants
@@ -503,7 +515,7 @@ fn load_modules(device: &Device, artifact: &SurfaceArtifact) -> [ShaderModuleId;
 /// two twins of one variant wait for the same compile rather than repeat it.
 fn build_all(
     device: &Device,
-    modules: &[ShaderModuleId; 8],
+    modules: &[ShaderModuleId; DRAWN_VARIANTS.len()],
     twins: &[Twin],
     build: &Builder<'_>,
 ) -> Result<Vec<(Twin, PipelineId)>, SurfaceShaderError> {
@@ -539,6 +551,8 @@ mod tests {
         let mut twins = vec![
             Twin::Prepass { masked: false },
             Twin::Prepass { masked: true },
+            Twin::Basepass { masked: false },
+            Twin::Basepass { masked: true },
             Twin::Transparency,
             Twin::Refraction,
             Twin::MaterialPreview { masked: false },
