@@ -90,11 +90,7 @@ impl App {
         event_loop.set_control_flow(ControlFlow::Poll);
 
         let backend = BackendChoice::from_env_and(startup.backend_choice());
-        let validate = should_validate(
-            std::env::var(VALIDATION_ENV).ok().as_deref(),
-            startup.validation(),
-            cfg!(debug_assertions),
-        );
+        let validate = validation_wanted(startup.validation());
         let (instance, debug_messenger) = match backend {
             BackendChoice::Vulkan => {
                 let (instance, messenger) = create_vulkan_instance(&event_loop, validate);
@@ -330,13 +326,15 @@ fn apply_cursor_grab(world: &World, grabbed: &mut bool, window: &Window) {
 }
 
 /// The Vulkan instance a Vulkan run draws through, with the validation
-/// messenger that has to live as long as it does.
-fn create_vulkan_instance(
-    event_loop: &EventLoop<()>,
+/// messenger that has to live as long as it does. `display` is whatever owns
+/// the windowing connection: winit's event loop here, GPUI's window in the
+/// editor.
+pub fn create_vulkan_instance(
+    display: &impl winit::raw_window_handle::HasDisplayHandle,
     validate: bool,
 ) -> (Arc<Instance>, Option<DebugUtilsMessenger>) {
     let library = VulkanLibrary::new().expect("failed to load vulkan library");
-    let mut enabled_extensions = Surface::required_extensions(event_loop)
+    let mut enabled_extensions = Surface::required_extensions(display)
         .unwrap()
         .union(&crate::gfx::vulkan::upscaler_instance_extensions(&library));
 
@@ -400,6 +398,15 @@ fn metal_renderer(_: &Window, _: [u32; 2], _: PresentSettings) -> VulkanRenderer
 
 const VALIDATION_LAYER: &str = "VK_LAYER_KHRONOS_validation";
 pub(crate) const VALIDATION_ENV: &str = "ORRIN_VALIDATION";
+
+/// Whether this run validates, given the user's saved choice.
+pub fn validation_wanted(saved: Option<bool>) -> bool {
+    should_validate(
+        std::env::var(VALIDATION_ENV).ok().as_deref(),
+        saved,
+        cfg!(debug_assertions),
+    )
+}
 
 /// On by default in dev builds; `ORRIN_VALIDATION=0`/`1` overrides either way,
 /// so a release build can be checked without rebuilding it as debug, and the

@@ -20,7 +20,7 @@ Rust edition 2024, resolver 3. Cargo workspace, `members = ["crates/*"]`.
 | Crate | What it owns |
 | --- | --- |
 | `crates/core` (`orrin-core`) | The engine and its player binary: renderer, render graph, scene, systems, the editor's toolkit-free model, scripting FFI |
-| `crates/orrin-editor` | The editor, in GPUI, over `orrin-core`'s runtime and `editor::session`. macOS only until its viewport can be embedded elsewhere; Linux and Windows have no editor meanwhile |
+| `crates/orrin-editor` | The editor, in GPUI, over `orrin-core`'s runtime and `editor::session`. macOS and Linux under Wayland, where its viewport is a native surface under GPUI's window; X11 and Windows have no editor meanwhile |
 | `crates/orrin-ecs` | Entities, sparse-set storage, queries. `#![forbid(unsafe_code)]`. No renderer/math/window deps — mechanism only |
 | `crates/orrin-registry` | Per-component reflection: read, write, remove, diff, apply, default, keyed by a stable string id. Scene save/load, the inspector, and later undo and sync are all written once against it. A C# Behaviour registers here too, through a property bag (`wire`) rather than a Rust type |
 | `crates/orrin-macros` | `#[derive(Reflect)]` for the registry |
@@ -78,7 +78,7 @@ Inside `crates/core/src`:
 cargo build --workspace
 cargo test  --workspace
 
-# The editor on its built-in demo (build the C# once first). macOS only.
+# The editor on its built-in demo (build the C# once first). macOS, or Linux under Wayland.
 dotnet build scripting/Orrin && dotnet build scripting/DemoGame
 cargo run -p orrin-editor
 # The player: the same project or demo, playing from the first frame, no editor

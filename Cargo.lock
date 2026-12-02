@@ -6267,6 +6267,7 @@ dependencies = [
 name = "orrin-editor"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
  "block2 0.6.2",
  "chrono",
  "glam",
@@ -6281,8 +6282,16 @@ dependencies = [
  "orrin-registry",
  "orrin-remote",
  "raw-window-handle",
+ "serde",
  "serde_json",
  "tracing",
+ "vulkano",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
+ "wayland-protocols-plasma",
+ "zbus",
+ "zvariant",
 ]
 
 [[package]]

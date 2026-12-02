@@ -7,28 +7,31 @@
 //!
 //! [`Runtime`]: orrin_core::runtime::Runtime
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod assets;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod commands;
-#[cfg(target_os = "macos")]
+#[cfg(target_os = "linux")]
+mod global_menu;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg_attr(target_os = "linux", path = "host_wayland.rs")]
 mod host;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod keys;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod layout;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod panels;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod previews;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod sphere;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod theme;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod workspace;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn main() {
     use gpui_kit::{
         AppContext, Bounds, TitlebarOptions, WindowBackgroundAppearance, WindowBounds,
@@ -89,8 +92,10 @@ fn main() {
         });
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn main() {
-    eprintln!("orrin-editor runs on macOS only for now; use `cargo run -p orrin-core` here");
+    eprintln!(
+        "orrin-editor runs on macOS and Wayland only for now; use `cargo run -p orrin-core` here"
+    );
     std::process::exit(1);
 }
