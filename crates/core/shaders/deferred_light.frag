@@ -15,7 +15,7 @@
 //
 // Diffuse and specular radiance leave apart: the first is added onto the
 // emissive the basepass wrote, the second into a target of its own, and the
-// composite sums the two.
+// composite sums the two and fogs the sum.
 //
 // A model's lighting differs from another's only in `surface_at`, which says
 // which of the material's lobes its `Surface` carries, read from the material
@@ -195,9 +195,11 @@ void main() {
             irradiance /= shown_ao;
         }
     }
+    // The debug view of the light that bounced, into the specular target: the
+    // diffuse one already holds the emissive, which the view leaves out.
     if (gi.frame.z == 1u) {
-        f_diffuse = vec4(irradiance * shown_ao, 0.0);
-        f_specular = vec4(0.0);
+        f_diffuse = vec4(0.0);
+        f_specular = vec4(irradiance * shown_ao, 0.0);
         return;
     }
     vec3 diffuse = irradiance * s.albedo * (1.0 - s.metallic) * ao;

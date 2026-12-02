@@ -313,8 +313,10 @@ pub enum PassBody {
     /// The G-buffer lit, a model at a time, into its emissive target and the
     /// specular one.
     DeferredLighting,
-    /// Those two summed into the lit frame.
+    /// Those two summed into the lit frame and fogged.
     DeferredComposite,
+    /// The sky over the pixels no surface wrote, then the debug lines.
+    DeferredSky,
     /// Reduces the depth this frame rasterised to a max pyramid, for the *next*
     /// frame's cull to test against.
     OcclusionHiz,
@@ -1818,12 +1820,7 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
     // which is what lets the whole effect sit here rather than in the composite
     // chain after shading, and is why it fogs blended and refractive surfaces at
     // their own depth instead of at the opaque depth behind them.
-    //
-    // A deferred frame does not fog its opaque surfaces, so there the volume
-    // is built only for the blended queues, which fog themselves.
-    let fogged =
-        config.volumetric_fog && (!config.deferred || config.transparency || config.refraction);
-    let fog = fogged.then(|| {
+    let fog = config.volumetric_fog.then(|| {
         // Entry `ShaderReadOnlyOptimal` states the steady state, which the
         // ping-pong guarantees: this leaves every frame in exactly that layout
         // and is the allocation the *history* names next frame. On the first
@@ -2027,14 +2024,35 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
                 .build();
             record(id, PassBody::DeferredLighting, &mut bodies);
 
-            let id = builder
+            // The forward pass's fog and shadow debug views, over the sum.
+            let mut composite = builder
                 .pass("deferred_composite", PassKind::Inline)
                 .access(gbuffer.emissive, Access::Sampled)
                 .access(specular, Access::Sampled)
+                .access(prepass.depth, Access::Sampled);
+            if let Some(atlas) = shadow_atlas {
+                composite = composite.access(atlas, Access::Sampled);
+            }
+            if let Some(fog) = fog {
+                composite = composite.access(fog.volume, Access::Sampled);
+            }
+            let id = composite
                 .access(hdr_color, Access::ColorAttachment)
                 .access(gbuffer.depth, Access::DepthAttachmentRead)
                 .build();
             record(id, PassBody::DeferredComposite, &mut bodies);
+
+            // After the composite by registration, as the draft draws it: the
+            // sky overwrites the pixels the stencil says no surface wrote.
+            let mut sky = builder.pass("deferred_sky", PassKind::Inline);
+            if let Some(fog) = fog {
+                sky = sky.access(fog.volume, Access::Sampled);
+            }
+            let id = sky
+                .access(hdr_color, Access::ColorAttachment)
+                .access(gbuffer.depth, Access::DepthAttachmentRead)
+                .build();
+            record(id, PassBody::DeferredSky, &mut bodies);
 
             Some(specular)
         }

@@ -11,11 +11,16 @@
 //! `store_op: DontCare` and allocated lazily, so on a tile GPU it never reaches
 //! DRAM. A separate pass would have to `Store` it and `Load` it back, which
 //! trades the whole point of that allocation for a node in the schedule.
+//!
+//! A deferred frame has no forward pass, and draws the same sky in a node of
+//! its own after the composite, stencil-tested to the pixels no surface wrote
+//! (`vulkan::deferred`). That frame is one sample, so there is no lazy target
+//! to lose.
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat3, Mat4, Vec3};
 
-use crate::gfx::format::SampleCount;
+use crate::gfx::format::{Format, SampleCount};
 use crate::gfx::graph::ImageUsage;
 use crate::gfx::rhi::{
     Binding, BindingResource, BufferId, DepthTest, Device, Encoder, GraphicsPipelineDesc,
@@ -158,11 +163,7 @@ impl EnvironmentPass {
                 // be undefined data sitting under every blur tap near a
                 // silhouette — see `GraphicsPipelineDesc::mask_extra_attachments`.
                 mask_extra_attachments: true,
-                ..GraphicsPipelineDesc::fullscreen(
-                    ShaderId::SkyboxVert,
-                    ShaderId::SkyboxFrag,
-                    &targets.colors(msaa, subsurface),
-                )
+                ..skybox_desc(&targets.colors(msaa, subsurface))
             })
         };
         let skybox_pipelines = [
@@ -327,8 +328,16 @@ impl EnvironmentPass {
         }
     }
 
-    /// Record the skybox. Called at the end of the forward pass body, after the
-    /// geometry, so the depth test rejects it everywhere something was drawn.
+    /// The skybox against the forward pass's target shape, whichever render
+    /// pass the executor opened around it.
+    pub fn skybox_pipeline(&self, msaa: bool, subsurface: bool) -> PipelineId {
+        self.skybox_pipelines[msaa as usize][subsurface as usize]
+    }
+
+    /// Record the skybox with `pipeline`: one of [`Self::skybox_pipeline`],
+    /// drawn after the geometry so the depth test rejects it everywhere
+    /// something was drawn, or the deferred frame's, which a stencil test keeps
+    /// to the sky's pixels.
     #[allow(
         clippy::too_many_arguments,
         reason = "a pass records from the frame's bindings; a params struct only renames the list"
@@ -337,11 +346,10 @@ impl EnvironmentPass {
         &self,
         device: &Device,
         builder: &mut Encoder,
+        pipeline: PipelineId,
         view: &FrameView,
         extent: [u32; 2],
         settings: &EnvironmentSettings,
-        subsurface: bool,
-        msaa: bool,
         fog: BufferId,
         fog_volume: TextureViewId,
         fog_sampler: SamplerId,
@@ -352,8 +360,6 @@ impl EnvironmentPass {
         if !settings.show_skybox {
             return;
         }
-        // Whichever render pass the executor opened around this call.
-        let pipeline = self.skybox_pipelines[msaa as usize][subsurface as usize];
 
         let set = device.create_transient_bind_group(
             pipeline,
@@ -419,6 +425,12 @@ impl EnvironmentPass {
         builder.push_constants(&words);
         builder.draw(3, 1, 0, 0);
     }
+}
+
+/// The skybox's shaders over `colors`: what each target shape it is drawn
+/// into adds its depth, stencil and sample state to.
+pub(super) fn skybox_desc(colors: &[Format]) -> GraphicsPipelineDesc<'_> {
+    GraphicsPipelineDesc::fullscreen(ShaderId::SkyboxVert, ShaderId::SkyboxFrag, colors)
 }
 
 /// Draw all six faces of one mip level, with per-face push constants.

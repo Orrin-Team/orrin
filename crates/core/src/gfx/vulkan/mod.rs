@@ -5025,15 +5025,50 @@ impl FrameRecord<'_> {
                     .ids
                     .deferred_specular
                     .expect("the composite without the specular light");
+                let prepass = self
+                    .frame
+                    .ids
+                    .prepass
+                    .expect("a deferred frame has the resolve's depth");
                 self.deferred
                     .expect("a deferred frame builds its lighting")
                     .record_composite(
                         self.device,
                         encoder,
                         self.render_extent,
+                        &self.forward_sets,
+                        self.frame_uniforms
+                            .expect("a deferred frame uploads the prepass's camera"),
+                        self.table.texture(prepass.depth),
                         self.table.texture(ids.emissive),
                         self.table.texture(specular),
                     );
+            }
+            // What the forward pass draws after its geometry, in its order.
+            PassBody::DeferredSky => {
+                let deferred = self.deferred.expect("a deferred frame builds its lighting");
+                deferred.begin_sky(encoder);
+                self.environment.record_skybox(
+                    self.device,
+                    encoder,
+                    deferred.sky_pipeline(),
+                    &self.view,
+                    self.render_extent,
+                    self.env,
+                    self.fog.uniforms(),
+                    self.fog.volume_or_fallback(
+                        self.frame.ids.fog.map(|ids| self.table.texture(ids.volume)),
+                    ),
+                    self.fog.sampler(),
+                );
+                self.line.record(
+                    self.device,
+                    encoder,
+                    deferred.line_pipeline(),
+                    self.debug_lines,
+                    &self.view,
+                    self.render_extent,
+                );
             }
             PassBody::Forward => {
                 // One question, asked once: the graph decided which render
@@ -5061,11 +5096,10 @@ impl FrameRecord<'_> {
                 self.environment.record_skybox(
                     self.device,
                     encoder,
+                    self.environment.skybox_pipeline(msaa, subsurface),
                     &self.view,
                     self.render_extent,
                     self.env,
-                    subsurface,
-                    msaa,
                     self.fog.uniforms(),
                     self.fog.volume_or_fallback(
                         self.frame.ids.fog.map(|ids| self.table.texture(ids.volume)),
@@ -5078,11 +5112,10 @@ impl FrameRecord<'_> {
                 self.line.record(
                     self.device,
                     encoder,
+                    self.line.pipeline(msaa, subsurface),
                     self.debug_lines,
                     &self.view,
                     self.render_extent,
-                    subsurface,
-                    msaa,
                 );
             }
             PassBody::OitAccumulate => {

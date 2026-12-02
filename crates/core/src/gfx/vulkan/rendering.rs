@@ -305,12 +305,24 @@ pub(super) fn rendering_info(
                 depth: Some(depth_stencil_borrowed(images.texture(gbuffer.depth))),
             }
         }
-        // Cleared to black, which the sky is until something draws it: the
-        // stencil keeps the sum off those pixels.
+        // Cleared to the background the forward pass clears to, which is what
+        // a frame with no sky to draw shows there: the stencil keeps the sum
+        // off those pixels.
         PassBody::DeferredComposite => {
             let gbuffer = ids.gbuffer.expect("the composite without its G-buffer");
             RenderTargets {
-                colors: vec![cleared(images.texture(ids.hdr_color), [0.0, 0.0, 0.0, 1.0])],
+                colors: vec![cleared(
+                    images.texture(ids.hdr_color),
+                    [background.x, background.y, background.z, 1.0],
+                )],
+                depth: Some(depth_stencil_borrowed(images.texture(gbuffer.depth))),
+            }
+        }
+        // Over the composite, which the stencil keeps the sky off.
+        PassBody::DeferredSky => {
+            let gbuffer = ids.gbuffer.expect("the sky without its G-buffer");
+            RenderTargets {
+                colors: vec![drawn_over(images.texture(ids.hdr_color))],
                 depth: Some(depth_stencil_borrowed(images.texture(gbuffer.depth))),
             }
         }

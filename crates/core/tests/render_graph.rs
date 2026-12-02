@@ -1723,6 +1723,87 @@ fn the_deferred_lighting_runs_between_its_inputs_and_the_lit_frames_readers() {
     }
 }
 
+/// A deferred frame fogs its opaque surfaces in the composite, so the froxel
+/// volume is built whenever the fog is volumetric, blended queues or none, and
+/// the composite samples it after it is integrated. The sky follows the
+/// composite into the lit frame and comes before every reader of it — the
+/// reflections, the blended queues, the resolve and the exposure's metering,
+/// which is what makes the metered frame one with a sky in it. It and the
+/// composite both read the fog volume and test the G-buffer's stencil, and the
+/// sky writes neither the depth nor the stencil.
+#[test]
+fn the_deferred_composite_fogs_and_the_sky_draws_after_it() {
+    use orrin_core::gfx::graph::Access;
+    let config = FrameConfig {
+        deferred: true,
+        shadow_atlas: 4096,
+        transparency: true,
+        refraction: true,
+        ssr: true,
+        volumetric_fog: true,
+        ..reference_config(false, true)
+    };
+    let frame = declare(config).unwrap();
+    let graph = &frame.graph;
+    let order: Vec<&str> = graph
+        .order()
+        .iter()
+        .map(|&pass| graph.pass_name(pass))
+        .collect();
+    let at = |name: &str| {
+        order
+            .iter()
+            .position(|&pass| pass == name)
+            .unwrap_or_else(|| panic!("{name} was not scheduled:\n{order:?}"))
+    };
+    assert!(at("fog_integrate") < at("deferred_composite"), "{order:?}");
+    assert!(at("deferred_composite") < at("deferred_sky"), "{order:?}");
+    for after in [
+        "ssr_source",
+        "oit_accumulate",
+        "refraction_scene",
+        "taa_resolve",
+        "luminance_histogram",
+    ] {
+        assert!(at("deferred_sky") < at(after), "{after}: {order:?}");
+    }
+
+    let fog = frame.ids.fog.expect("a volumetric frame builds the volume");
+    let gbuffer = frame.ids.gbuffer.unwrap();
+    let accesses = |name: &str| {
+        let pass = graph.order()[at(name)];
+        graph.accesses(pass).to_vec()
+    };
+    for name in ["deferred_composite", "deferred_sky"] {
+        let accesses = accesses(name);
+        assert!(
+            accesses.contains(&(fog.volume, Access::Sampled)),
+            "{name} does not read the fog: {accesses:?}"
+        );
+        assert!(
+            accesses.contains(&(gbuffer.depth, Access::DepthAttachmentRead)),
+            "{name} does not test the stencil read-only: {accesses:?}"
+        );
+        assert!(accesses.contains(&(frame.ids.hdr_color, Access::ColorAttachment)));
+    }
+
+    let opaque_only = declare(FrameConfig {
+        transparency: false,
+        refraction: false,
+        ..config
+    })
+    .unwrap();
+    let opaque_order: Vec<&str> = opaque_only
+        .graph
+        .order()
+        .iter()
+        .map(|&pass| opaque_only.graph.pass_name(pass))
+        .collect();
+    for pass in ["fog_scatter", "fog_integrate", "deferred_sky"] {
+        assert!(opaque_order.contains(&pass), "{pass}: {opaque_order:?}");
+    }
+}
+
 /// The skin pass writes the arena's vertex streams, so it has to run before
 /// every pass that reads them, and the first of those has to wait for it. A
 /// frame with nothing animating has neither the node nor the declarations, and

@@ -1,6 +1,6 @@
 //! The deferred path's lighting: what lights the G-buffer `gbuffer` describes,
-//! in the three stages the Threat Interactive draft draws between its basepass
-//! and its fog.
+//! in the stages the Threat Interactive draft draws between its basepass and
+//! its blended geometry.
 //!
 //! **The pre-lighting resolve** (`deferred_stencil`) writes each pixel's
 //! shading model into the high nibble of the G-buffer's stencil, so that every
@@ -31,14 +31,28 @@
 //! but the higher channels is lit here by no light.
 //!
 //! **The composite** (`deferred_composite`) sums the two into the lit frame,
-//! stencil-tested off the sky, which it clears to black. The frame's colour
-//! stays the packed `HDR_FORMAT` the forward pass writes: the light was summed
-//! at sixteen bits in the two targets, and what the frame carries on from here
-//! is one sum per pixel, as it was.
+//! stencil-tested off the sky, which it clears to the background the forward
+//! pass clears to. The frame's colour stays the packed `HDR_FORMAT` the forward
+//! pass writes: the light was summed at sixteen bits in the two targets, and
+//! what the frame carries on from here is one sum per pixel, as it was.
 //!
-//! The forward pass draws the sky, its fog and the debug lines inside its own
-//! render pass. A deferred frame draws none of them here, and does not fog its
-//! opaque surfaces.
+//! The composite is where the draft shades the fog, so it applies the forward
+//! pass's own `fog_term` to the sum, at the position the resolve's depth gives
+//! back, and the shadow debug views after it as `shading.glsl` does. It lifts
+//! the forward layout's sets as the lighting does, which is what hands it the
+//! medium, the froxel volume, the cascades and the atlas at the bindings the
+//! forward pass reads them from. Fogging the sum is exact: the in-scatter is
+//! added once and the transmittance taken off light that is already one value.
+//!
+//! **The sky** (`deferred_sky`) follows the composite, as the draft orders it:
+//! the forward pass's skybox, fogged by its own shader, drawn where the
+//! stencil's model is zero and nowhere else, so sky shading is never paid for
+//! under a surface. The depth is attached read-only and untested — the stencil
+//! already says where the sky is. The debug lines draw in the same node after
+//! it, tested against the G-buffer's depth as the forward pass tests them
+//! against the prepass's, which holds the same values. The draft also writes a
+//! new stencil value for the sky; nothing after this node reads the stencil,
+//! and the sky's is the zero the basepass cleared to, so none is written.
 //!
 //! Built with the basepass, on the first frame that asks for the deferred path.
 
@@ -52,6 +66,7 @@ use crate::gfx::shaders::ShaderId;
 use super::forward::{ForwardPass, ForwardSets};
 use super::gbuffer::{DEPTH_FORMAT, EMISSIVE_FORMAT};
 use super::hdr::HDR_FORMAT;
+use super::{environment, line};
 
 pub(super) const SPECULAR_FORMAT: Format = Format::Rgba16Float;
 
@@ -65,10 +80,12 @@ fn model_reference(model: usize) -> u8 {
     (model as u8) << 4
 }
 
-/// The sets the forward layout holds, which the lighting lifts before its own.
+/// The sets the forward layout holds, which the lighting and the composite
+/// lift before their own.
 const FORWARD_SETS: u32 = 5;
 
-/// Where `deferred_light.frag` declares the G-buffer.
+/// Where `deferred_light.frag` declares the G-buffer, and
+/// `deferred_composite.frag` its own inputs.
 const GBUFFER_SET: u32 = 5;
 
 /// The views the lighting reads of the G-buffer and the resolve.
@@ -86,6 +103,8 @@ pub(super) struct DeferredPass {
     /// pipeline, which lights every model's pixels as a standard surface.
     lighting: [PipelineId; MODELS],
     composite: PipelineId,
+    sky: PipelineId,
+    lines: PipelineId,
 }
 
 impl DeferredPass {
@@ -128,17 +147,44 @@ impl DeferredPass {
         let composite = device.create_graphics_pipeline(&GraphicsPipelineDesc {
             depth_format: Some(DEPTH_FORMAT),
             stencil: Some(tested(StencilCompare::NotEqual)),
+            layout_prefix_from: Some((forward.layout_source(), FORWARD_SETS)),
             ..GraphicsPipelineDesc::fullscreen(
                 ShaderId::FullscreenVert,
                 ShaderId::DeferredCompositeFrag,
                 &[HDR_FORMAT],
             )
         });
+        let sky = device.create_graphics_pipeline(&GraphicsPipelineDesc {
+            depth_format: Some(DEPTH_FORMAT),
+            stencil: Some(tested(StencilCompare::Equal)),
+            ..environment::skybox_desc(&[HDR_FORMAT])
+        });
+        let lines = device.create_graphics_pipeline(&line::line_desc(&[HDR_FORMAT], DEPTH_FORMAT));
         Self {
             stencil,
             lighting: [standard; MODELS],
             composite,
+            sky,
+            lines,
         }
+    }
+
+    /// The skybox over the pixels whose model is zero, for
+    /// `EnvironmentPass::record_skybox` once the stencil reference is the
+    /// sky's ([`Self::begin_sky`]).
+    pub(super) fn sky_pipeline(&self) -> PipelineId {
+        self.sky
+    }
+
+    /// The debug lines against the G-buffer's depth, for `LinePass::record`.
+    pub(super) fn line_pipeline(&self) -> PipelineId {
+        self.lines
+    }
+
+    /// The sky's model as the stencil reference: the skybox's recording binds
+    /// its pipeline and draws, and knows nothing of a stencil.
+    pub(super) fn begin_sky(&self, encoder: &mut Encoder) {
+        encoder.set_stencil_reference(model_reference(0));
     }
 
     /// Each model's reference into the stencil over that model's pixels.
@@ -209,33 +255,48 @@ impl DeferredPass {
         }
     }
 
-    /// The diffuse and specular light summed into the frame's colour.
+    /// The diffuse and specular light summed into the frame's colour and
+    /// fogged. `sets` and `frame` are what [`Self::record_lighting`] takes, and
+    /// `depth` the resolve's copy.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "a pass records from the frame's bindings; a params struct only renames the list"
+    )]
     pub(super) fn record_composite(
         &self,
         device: &Device,
         encoder: &mut Encoder,
         extent: [u32; 2],
+        sets: &ForwardSets,
+        frame: BufferId,
+        depth: TextureViewId,
         diffuse: TextureViewId,
         specular: TextureViewId,
     ) {
-        let group = device.create_bind_group(
+        let texture = |binding, view| Binding {
+            binding,
+            resource: BindingResource::Texture(view),
+        };
+        let group = device.create_transient_bind_group(
             self.composite,
-            0,
+            GBUFFER_SET,
             &[
                 Binding {
                     binding: 0,
-                    resource: BindingResource::Texture(diffuse),
+                    resource: BindingResource::UniformBuffer(frame),
                 },
-                Binding {
-                    binding: 1,
-                    resource: BindingResource::Texture(specular),
-                },
+                texture(1, depth),
+                texture(2, diffuse),
+                texture(3, specular),
             ],
         );
         set_viewport(encoder, extent);
         encoder.bind_pipeline(self.composite);
-        encoder.bind_group(0, group);
-        encoder.set_stencil_reference(0);
+        for (set, forward) in sets.groups().iter().enumerate() {
+            encoder.bind_group(set as u32, *forward);
+        }
+        encoder.bind_group(GBUFFER_SET, group);
+        encoder.set_stencil_reference(model_reference(0));
         encoder.draw(3, 1, 0, 0);
     }
 }

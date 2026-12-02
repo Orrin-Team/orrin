@@ -34,6 +34,22 @@ fn fog_camera() -> Camera {
     }
 }
 
+/// The fog captures' shared settings: one medium, camera and shadows, so
+/// every pair differs in the volume or the render path alone.
+fn fog_capture(volumetric: bool) -> CaptureSettings {
+    CaptureSettings {
+        shadows: true,
+        fog: Some(FogSettings {
+            density: 0.04,
+            height_falloff: 0.08,
+            volumetric,
+            ..FogSettings::default()
+        }),
+        camera: Some(fog_camera()),
+        ..CaptureSettings::default()
+    }
+}
+
 /// The reflection captures' shared settings: one camera and warm-up, so the
 /// three differ in the floor alone.
 fn reflective_floor(floor: Floor) -> CaptureSettings {
@@ -154,15 +170,16 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
     let mut captures = vec![
         ("scene", CaptureSettings::default()),
         // The scene through the deferred path, held against `scene.png`: lit
-        // from the G-buffer a shading model at a time, with no sky drawn behind
-        // it and no fog over it, so the sky is black and the distance clear.
-        // Every opaque standard surface should otherwise read as forward lights
-        // it: a surface brighter or darker is the lighting's arithmetic, a
-        // speckle or hole is a pixel no model's stencil caught, and a lobed
-        // material — the coat, sheen, brushed and scattering spheres — is lit as
-        // a standard one, which is its expected difference. Glass and the
-        // blended queue still draw after the composite as they do after the
-        // forward pass.
+        // from the G-buffer a shading model at a time, composited with the
+        // forward pass's fog, and the sky drawn after it over the pixels no
+        // surface wrote. The pair should match everywhere — the sky, the haze
+        // on the far walls and the exposure both are metered at — but for the
+        // lobed materials: the coat, sheen, brushed and scattering spheres are
+        // lit as standard ones, which is their expected difference. A surface
+        // brighter or darker otherwise is the lighting's arithmetic, a speckle
+        // or hole is a pixel no model's stencil caught, and a fringe of sky
+        // round a silhouette is the sky's stencil test. Glass and the blended
+        // queue draw after the sky as they do after the forward pass.
         (
             "deferred",
             CaptureSettings {
@@ -192,11 +209,12 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
                 ..CaptureSettings::default()
             },
         ),
-        // The posed figures through the deferred path, against `animation.png`:
-        // the basepass reads the skinned arena and last frame's pose as the
-        // prepass does, so a figure missing, or one smeared, is the basepass
-        // drawing the bind pose or writing the wrong motion. The figures'
-        // shadows on the ground are the deferred lighting's sun lookup.
+        // The posed figures through the deferred path, against `animation.png`,
+        // which it should match throughout, sky and exposure included: the
+        // basepass reads the skinned arena and last frame's pose as the prepass
+        // does, so a figure missing, or one smeared, is the basepass drawing
+        // the bind pose or writing the wrong motion. The figures' shadows on
+        // the ground are the deferred lighting's sun lookup.
         (
             "deferred-animation",
             CaptureSettings {
@@ -320,10 +338,11 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
             },
         ),
         // Every light's shadow through the deferred path, against
-        // `shadows.png`: the lighting reconstructs each pixel's position from
-        // the resolved depth, so a shadow that moved, swam or lost its soft
-        // edge is that position or the plane the sun's search measures from,
-        // and a lamp's shadow missing is its atlas lookup.
+        // `shadows.png`, which it should match but for the lobed spheres: the
+        // lighting reconstructs each pixel's position from the resolved depth,
+        // so a shadow that moved, swam or lost its soft edge is that position
+        // or the plane the sun's search measures from, and a lamp's shadow
+        // missing is its atlas lookup.
         (
             "deferred-shadows",
             CaptureSettings {
@@ -351,10 +370,11 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
             },
         ),
         // The same edges through the deferred path, against
-        // `zoom-shadow-edges.png`: close enough that a penumbra's width, a
-        // cube's contact and a lamp's falloff are each many pixels, so a
-        // reconstructed position or plane that is off shows as an edge that
-        // moved or widened.
+        // `zoom-shadow-edges.png`, which it should match: close enough that a
+        // penumbra's width, a cube's contact and a lamp's falloff are each many
+        // pixels, so a reconstructed position or plane that is off shows as an
+        // edge that moved or widened. No sky is in frame, so the exposure is
+        // the floor's in both.
         (
             "deferred-zoom-shadow-edges",
             CaptureSettings {
@@ -430,6 +450,21 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
                 shadows: true,
                 punctual_shadows: true,
                 shadow_debug: ShadowDebugView::TexelDensity,
+                ..CaptureSettings::default()
+            },
+        ),
+        // The density view through the deferred path, against its partner:
+        // the composite tints each pixel as the forward pass does, from the
+        // footprint of its quad of the depth rather than of its triangle, so
+        // the two should differ only along silhouettes and on the lobed
+        // spheres.
+        (
+            "deferred-shadow-debug-density",
+            CaptureSettings {
+                shadows: true,
+                punctual_shadows: true,
+                shadow_debug: ShadowDebugView::TexelDensity,
+                render_path: RenderPath::Deferred,
                 ..CaptureSettings::default()
             },
         ),
@@ -516,9 +551,9 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
         ("gi-leak-off", rooms(LEAK, false)),
         ("gi-leak", rooms(LEAK, true)),
         // The room lit by the volumes through the deferred path, against
-        // `gi-leak.png`: the lamp, its shadows and the bounce read from the
-        // probes, lit from the G-buffer. A wall that lost its bounce or took
-        // the sky's is the deferred ambient term.
+        // `gi-leak.png`, which it should match: the lamp, its shadows and the
+        // bounce read from the probes, lit from the G-buffer. A wall that lost
+        // its bounce or took the sky's is the deferred ambient term.
         (
             "deferred-gi-leak",
             CaptureSettings {
@@ -685,32 +720,26 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
         // the anisotropy is doing visible work: at `g = 0.7` the air on the sun
         // side of the frame is several times brighter than the air away from it,
         // and that gradient is the phase function rather than the density.
+        ("fog-volumetric", fog_capture(true)),
+        ("fog-analytic", fog_capture(false)),
+        // Both through the deferred path, each against its forward partner,
+        // which it should match but for the lobed spheres: the composite fogs
+        // each opaque pixel out of the same volume and the same analytic tail
+        // at the position its depth gives back, and the sky fogs itself after
+        // it. A surface hazier or clearer than its partner is that position; a
+        // seam along the skyline is the sky and the composite disagreeing.
         (
-            "fog-volumetric",
+            "deferred-fog-volumetric",
             CaptureSettings {
-                shadows: true,
-                fog: Some(FogSettings {
-                    density: 0.04,
-                    height_falloff: 0.08,
-                    volumetric: true,
-                    ..FogSettings::default()
-                }),
-                camera: Some(fog_camera()),
-                ..CaptureSettings::default()
+                render_path: RenderPath::Deferred,
+                ..fog_capture(true)
             },
         ),
         (
-            "fog-analytic",
+            "deferred-fog-analytic",
             CaptureSettings {
-                shadows: true,
-                fog: Some(FogSettings {
-                    density: 0.04,
-                    height_falloff: 0.08,
-                    volumetric: false,
-                    ..FogSettings::default()
-                }),
-                camera: Some(fog_camera()),
-                ..CaptureSettings::default()
+                render_path: RenderPath::Deferred,
+                ..fog_capture(false)
             },
         ),
         // The optional passes, each switched on alone over the rig scene: the
