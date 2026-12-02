@@ -75,28 +75,42 @@ actions!(
     ]
 );
 
+/// A shortcut on the platform's command key: Cmd on macOS, Ctrl elsewhere,
+/// where Super belongs to the desktop. GPUI's `secondary-` says the same but
+/// is resolved only by a keymap parsed for an OS, which `KeyBinding::new` is
+/// not.
+macro_rules! cmd {
+    ($keys:literal) => {
+        if cfg!(target_os = "macos") {
+            concat!("cmd-", $keys)
+        } else {
+            concat!("ctrl-", $keys)
+        }
+    };
+}
+
 const CONTEXT: &str = "Workspace";
 const SCENE: &str = "Scene";
 
 pub fn install(cx: &mut App) {
     cx.bind_keys([
-        KeyBinding::new("cmd-q", Quit, None),
-        KeyBinding::new("cmd-s", Save, Some(CONTEXT)),
-        KeyBinding::new("cmd-shift-s", SaveSceneAs, Some(CONTEXT)),
-        KeyBinding::new("cmd-o", OpenScene, Some(CONTEXT)),
-        KeyBinding::new("cmd-k", OpenPalette, Some(CONTEXT)),
+        KeyBinding::new(cmd!("q"), Quit, None),
+        KeyBinding::new(cmd!("s"), Save, Some(CONTEXT)),
+        KeyBinding::new(cmd!("shift-s"), SaveSceneAs, Some(CONTEXT)),
+        KeyBinding::new(cmd!("o"), OpenScene, Some(CONTEXT)),
+        KeyBinding::new(cmd!("k"), OpenPalette, Some(CONTEXT)),
         KeyBinding::new("escape", ClosePalette, Some("Palette")),
-        KeyBinding::new("cmd-,", OpenSettings, Some(CONTEXT)),
+        KeyBinding::new(cmd!(","), OpenSettings, Some(CONTEXT)),
         KeyBinding::new("escape", CloseSettings, Some("Settings")),
-        KeyBinding::new("cmd-s", SaveShader, Some("ShaderEditor")),
+        KeyBinding::new(cmd!("s"), SaveShader, Some("ShaderEditor")),
         KeyBinding::new("ctrl-space", ShowAssets, Some(CONTEXT)),
-        KeyBinding::new("cmd-z", Undo, Some(CONTEXT)),
-        KeyBinding::new("cmd-shift-z", Redo, Some(CONTEXT)),
+        KeyBinding::new(cmd!("z"), Undo, Some(CONTEXT)),
+        KeyBinding::new(cmd!("shift-z"), Redo, Some(CONTEXT)),
         KeyBinding::new("backspace", Delete, Some(SCENE)),
         KeyBinding::new("delete", Delete, Some(SCENE)),
-        KeyBinding::new("cmd-d", Duplicate, Some(SCENE)),
-        KeyBinding::new("cmd-c", Copy, Some(SCENE)),
-        KeyBinding::new("cmd-v", Paste, Some(SCENE)),
+        KeyBinding::new(cmd!("d"), Duplicate, Some(SCENE)),
+        KeyBinding::new(cmd!("c"), Copy, Some(SCENE)),
+        KeyBinding::new(cmd!("v"), Paste, Some(SCENE)),
         KeyBinding::new("f", Frame, Some(SCENE)),
         // The number row, as the egui editor bound the tools
         // (`editor::commands`), beside the viewport's own Q W E R.
@@ -104,91 +118,120 @@ pub fn install(cx: &mut App) {
         KeyBinding::new("2", MoveTool, Some(SCENE)),
         KeyBinding::new("3", RotateTool, Some(SCENE)),
         KeyBinding::new("4", ScaleTool, Some(SCENE)),
-        KeyBinding::new("cmd-a", SelectAll, Some(SCENE)),
+        KeyBinding::new(cmd!("a"), SelectAll, Some(SCENE)),
         KeyBinding::new("escape", SelectNone, Some(SCENE)),
-        KeyBinding::new("cmd-p", Play, Some(CONTEXT)),
-        KeyBinding::new("cmd-shift-p", Pause, Some(CONTEXT)),
-        KeyBinding::new("cmd-alt-p", Step, Some(CONTEXT)),
-        KeyBinding::new("cmd-r", ReloadScripts, Some(CONTEXT)),
+        KeyBinding::new(cmd!("p"), Play, Some(CONTEXT)),
+        KeyBinding::new(cmd!("shift-p"), Pause, Some(CONTEXT)),
+        KeyBinding::new(cmd!("alt-p"), Step, Some(CONTEXT)),
+        KeyBinding::new(cmd!("r"), ReloadScripts, Some(CONTEXT)),
         KeyBinding::new("enter", Rename, Some(SCENE)),
         KeyBinding::new("f2", Rename, Some(SCENE)),
     ]);
-    cx.set_menus([
+    // macOS gives the app a menu of its own name; elsewhere there is none,
+    // and what it holds goes where a desktop app keeps it: Settings at the end
+    // of Edit, Quit at the end of File.
+    let mac = cfg!(target_os = "macos");
+    let app = mac.then(|| {
         Menu::new("Orrin").items([
             MenuItem::action("Settings…", OpenSettings),
             MenuItem::separator(),
             MenuItem::action("Quit Orrin", Quit),
+        ])
+    });
+    let quit = (!mac).then(|| [MenuItem::separator(), MenuItem::action("Quit", Quit)]);
+    let settings = (!mac).then(|| {
+        [
+            MenuItem::separator(),
+            MenuItem::action("Settings…", OpenSettings),
+        ]
+    });
+    cx.set_menus(
+        app.into_iter().chain([
+            Menu::new("File").items(
+                [
+                    MenuItem::action("New scene…", NewScene),
+                    MenuItem::action("Open scene…", OpenScene),
+                    MenuItem::separator(),
+                    MenuItem::action("Save scene", Save),
+                    MenuItem::action("Save scene as…", SaveSceneAs),
+                    MenuItem::action("Reload scene", ReloadScene),
+                    MenuItem::action("Recover autosave", RecoverAutosave),
+                    MenuItem::separator(),
+                    MenuItem::action("Import files…", ImportFiles),
+                    MenuItem::submenu(Menu::new("Export game").items([
+                        MenuItem::action("macOS", ExportMac),
+                        MenuItem::action("Linux", ExportLinux),
+                        MenuItem::action("Windows", ExportWindows),
+                    ])),
+                ]
+                .into_iter()
+                .chain(quit.into_iter().flatten()),
+            ),
+            Menu::new("Edit").items(
+                [
+                    MenuItem::action("Undo", Undo),
+                    MenuItem::action("Redo", Redo),
+                    MenuItem::separator(),
+                    MenuItem::action("Copy", Copy),
+                    MenuItem::action("Paste", Paste),
+                    MenuItem::action("Duplicate", Duplicate),
+                    MenuItem::action("Rename", Rename),
+                    MenuItem::action("Delete", Delete),
+                    MenuItem::separator(),
+                    MenuItem::action("Select all", SelectAll),
+                    MenuItem::action("Select none", SelectNone),
+                    MenuItem::separator(),
+                    MenuItem::action("Save as prefab", SavePrefab),
+                ]
+                .into_iter()
+                .chain(settings.into_iter().flatten()),
+            ),
+            // Unity's GameObject menu.
+            Menu::new("Entity").items([
+                MenuItem::action("Folder", CreateFolder),
+                MenuItem::separator(),
+                MenuItem::action("Cube", CreateCube),
+                MenuItem::action("Sphere", CreateSphere),
+                MenuItem::action("Plane", CreatePlane),
+                MenuItem::separator(),
+                MenuItem::action("Point light", CreatePointLight),
+                MenuItem::action("Spot light", CreateSpotLight),
+                MenuItem::action("Directional light", CreateDirectionalLight),
+                MenuItem::separator(),
+                MenuItem::action("Camera", CreateCamera),
+            ]),
+            Menu::new("Game").items([
+                MenuItem::action("Play", Play),
+                MenuItem::action("Pause", Pause),
+                MenuItem::action("Step", Step),
+                MenuItem::separator(),
+                MenuItem::action("Reload scripts", ReloadScripts),
+            ]),
+            Menu::new("View").items([
+                MenuItem::action("Command palette", OpenPalette),
+                MenuItem::action("Frame selection", Frame),
+                MenuItem::separator(),
+                MenuItem::action("Scene", ShowScene),
+                MenuItem::action("Inspector", ShowInspector),
+                MenuItem::action("Render", ShowRender),
+                MenuItem::action("Console", ShowConsole),
+                MenuItem::action("Profiler", ShowProfiler),
+                MenuItem::action("Assets", ShowAssets),
+                MenuItem::action("Shader", ShowShader),
+                MenuItem::action("Animation", ShowAnimation),
+                MenuItem::action("Scenes", ShowScenes),
+                MenuItem::action("Scripts", ShowScripts),
+                MenuItem::separator(),
+                MenuItem::action("Reset layout", ResetLayout),
+            ]),
         ]),
-        Menu::new("File").items([
-            MenuItem::action("New scene…", NewScene),
-            MenuItem::action("Open scene…", OpenScene),
-            MenuItem::separator(),
-            MenuItem::action("Save scene", Save),
-            MenuItem::action("Save scene as…", SaveSceneAs),
-            MenuItem::action("Reload scene", ReloadScene),
-            MenuItem::action("Recover autosave", RecoverAutosave),
-            MenuItem::separator(),
-            MenuItem::action("Import files…", ImportFiles),
-            MenuItem::submenu(Menu::new("Export game").items([
-                MenuItem::action("macOS", ExportMac),
-                MenuItem::action("Linux", ExportLinux),
-                MenuItem::action("Windows", ExportWindows),
-            ])),
-        ]),
-        Menu::new("Edit").items([
-            MenuItem::action("Undo", Undo),
-            MenuItem::action("Redo", Redo),
-            MenuItem::separator(),
-            MenuItem::action("Copy", Copy),
-            MenuItem::action("Paste", Paste),
-            MenuItem::action("Duplicate", Duplicate),
-            MenuItem::action("Rename", Rename),
-            MenuItem::action("Delete", Delete),
-            MenuItem::separator(),
-            MenuItem::action("Select all", SelectAll),
-            MenuItem::action("Select none", SelectNone),
-            MenuItem::separator(),
-            MenuItem::action("Save as prefab", SavePrefab),
-        ]),
-        // Unity's GameObject menu.
-        Menu::new("Entity").items([
-            MenuItem::action("Folder", CreateFolder),
-            MenuItem::separator(),
-            MenuItem::action("Cube", CreateCube),
-            MenuItem::action("Sphere", CreateSphere),
-            MenuItem::action("Plane", CreatePlane),
-            MenuItem::separator(),
-            MenuItem::action("Point light", CreatePointLight),
-            MenuItem::action("Spot light", CreateSpotLight),
-            MenuItem::action("Directional light", CreateDirectionalLight),
-            MenuItem::separator(),
-            MenuItem::action("Camera", CreateCamera),
-        ]),
-        Menu::new("Game").items([
-            MenuItem::action("Play", Play),
-            MenuItem::action("Pause", Pause),
-            MenuItem::action("Step", Step),
-            MenuItem::separator(),
-            MenuItem::action("Reload scripts", ReloadScripts),
-        ]),
-        Menu::new("View").items([
-            MenuItem::action("Command palette", OpenPalette),
-            MenuItem::action("Frame selection", Frame),
-            MenuItem::separator(),
-            MenuItem::action("Scene", ShowScene),
-            MenuItem::action("Inspector", ShowInspector),
-            MenuItem::action("Render", ShowRender),
-            MenuItem::action("Console", ShowConsole),
-            MenuItem::action("Profiler", ShowProfiler),
-            MenuItem::action("Assets", ShowAssets),
-            MenuItem::action("Shader", ShowShader),
-            MenuItem::action("Animation", ShowAnimation),
-            MenuItem::action("Scenes", ShowScenes),
-            MenuItem::action("Scripts", ShowScripts),
-            MenuItem::separator(),
-            MenuItem::action("Reset layout", ResetLayout),
-        ]),
-    ]);
+    );
+    // Only macOS has a menu bar of the system's to show these in; elsewhere
+    // the title bar draws them, from what gpui-component's `AppMenuBar` reads.
+    if !cfg!(target_os = "macos") {
+        let menus = cx.get_menus().unwrap_or_default();
+        gpui_kit::component::GlobalState::global_mut(cx).set_app_menus(menus);
+    }
 }
 
 /// The key context the workspace's root carries.

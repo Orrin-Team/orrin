@@ -45,3 +45,13 @@ pub fn engine_code(key: &str) -> Option<u32> {
 pub fn left_shift() -> u32 {
     key_by_name("LeftShift").expect("the key table names LeftShift")
 }
+
+/// Whether the platform's command key is held: Cmd on macOS, Ctrl elsewhere,
+/// as the shortcuts in `commands` are bound.
+pub fn command(modifiers: &gpui_kit::Modifiers) -> bool {
+    if cfg!(target_os = "macos") {
+        modifiers.platform
+    } else {
+        modifiers.control
+    }
+}

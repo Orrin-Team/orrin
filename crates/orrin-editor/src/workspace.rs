@@ -23,7 +23,6 @@ use orrin_core::editor::flat;
 use orrin_core::editor::session::EditorSession;
 use orrin_core::editor::settings::SettingsStore;
 use orrin_core::editor::viewport::{self, Feedback};
-use orrin_core::gfx::BackendChoice;
 use orrin_core::gfx::RenderBackend;
 use orrin_core::gfx::vulkan::OverlayFrame;
 use orrin_core::gfx::vulkan::VulkanRenderer;
@@ -47,8 +46,13 @@ use crate::{commands, keys, theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use orrin_core::editor::state::{GizmoMode, SceneRequest};
 
-/// The macOS traffic lights sit in the title bar's first stretch.
-const TRAFFIC_LIGHTS: Pixels = px(78.);
+/// The macOS traffic lights sit in the title bar's first stretch. Elsewhere
+/// the window's controls are the desktop's, and the menus sit there instead.
+const TRAFFIC_LIGHTS: Pixels = if cfg!(target_os = "macos") {
+    px(78.)
+} else {
+    px(8.)
+};
 
 pub struct Workspace {
     /// Before `runtime`, so the renderer goes before the world it drew.
@@ -57,8 +61,14 @@ pub struct Workspace {
     /// remote. It flushes the settings and waits for autosave as it goes.
     pub(crate) session: EditorSession,
     pub(crate) runtime: Runtime,
-    /// The NSView the renderer presents to, which must outlive it.
-    _view: EngineView,
+    /// The native surface the renderer presents to, which must outlive it.
+    view: EngineView,
+    /// The app's menus in the desktop's global menu, as macOS shows them.
+    #[cfg(target_os = "linux")]
+    _global_menu: Option<crate::global_menu::GlobalMenu>,
+    /// The app's menus in the title bar, where the desktop has no menu bar to
+    /// put them in.
+    menu_bar: Option<gpui_kit::Entity<gpui_kit::component::menu::AppMenuBar>>,
     camera: CameraController,
     /// The root's: where commands land when nothing deeper holds the keys.
     focus: FocusHandle,
@@ -165,7 +175,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let view = EngineView::below(window);
+        let view = EngineView::below(window, settings.current().startup.validation());
         // The viewport's real size arrives with the first layout.
         let extent = [640, 360];
 
@@ -173,11 +183,10 @@ impl Workspace {
         // is built with rather than a recreate on the first frame.
         settings.current().apply_to_world(&runtime.world);
         let present = *runtime.world.resource::<PresentSettings>();
-        let mut renderer = VulkanRenderer::windowed_metal(view.ns_view(), extent, present)
-            .unwrap_or_else(|reason| {
-                tracing::error!("the editor needs Metal and cannot start: {reason}");
-                std::process::exit(1);
-            });
+        let mut renderer = view.renderer(extent, present).unwrap_or_else(|reason| {
+            tracing::error!("the editor's renderer cannot start: {reason}");
+            std::process::exit(1);
+        });
 
         let device = renderer.device_label();
         runtime
@@ -193,7 +202,7 @@ impl Workspace {
             runtime.project(),
             scripts_dir,
             settings,
-            BackendChoice::Metal,
+            EngineView::BACKEND,
         );
         // The panels edit `state.settings`; `settle_model` keeps what they change.
         let EditorSession {
@@ -205,6 +214,11 @@ impl Workspace {
         let mut camera = CameraController::new();
         camera.configure(session.fly_camera());
         camera.sync_from(&runtime.world.resource::<Camera>());
+
+        #[cfg(target_os = "linux")]
+        let global_menu = crate::global_menu::export(&view, window, cx);
+        #[cfg(not(target_os = "linux"))]
+        let global_menu: Option<()> = None;
 
         schedule(window, cx);
         keep_ticking(window, cx);
@@ -239,7 +253,12 @@ impl Workspace {
             renderer,
             session,
             runtime,
-            _view: view,
+            motion: RawMotion::install(&view),
+            menu_bar: (!cfg!(target_os = "macos") && global_menu.is_none())
+                .then(|| gpui_kit::component::menu::AppMenuBar::new(cx)),
+            #[cfg(target_os = "linux")]
+            _global_menu: global_menu,
+            view,
             camera,
             focus,
             viewport_focus: cx.focus_handle(),
@@ -249,7 +268,6 @@ impl Workspace {
             overlay: OverlayFrame::default(),
             feedback: Feedback::default(),
             shift: false,
-            motion: RawMotion::install(),
             cursor_held: false,
             last_tick: Instant::now(),
             stats: Readout::default(),
@@ -297,7 +315,7 @@ impl Workspace {
         }
         let placed = self.layouts.viewport(cx);
         if placed != self.placed {
-            self._view.place(placed);
+            self.view.place(placed, window);
             self.placed = placed;
         }
         if let Some(bounds) = placed {
@@ -305,7 +323,8 @@ impl Workspace {
             if extent != self.renderer.extent() && extent[0] > 0 && extent[1] > 0 {
                 self.renderer.resize(extent);
             } else if !self.banner_printed && extent == self.renderer.extent() {
-                self.runtime.print_run_banner(&self.renderer, false);
+                self.runtime
+                    .print_run_banner(&self.renderer, self.view.validating());
                 self.banner_printed = true;
             }
         }
@@ -340,7 +359,12 @@ impl Workspace {
         if frame.scene_landed {
             camera.sync_from(&runtime.world.resource::<Camera>());
         }
-        let game_cursor = hold_cursor_for(&runtime.world, camera.looking(), &mut self.cursor_held);
+        let game_cursor = hold_cursor_for(
+            &runtime.world,
+            &self.view,
+            camera.looking(),
+            &mut self.cursor_held,
+        );
         camera.set_game_cursor(game_cursor);
 
         let reload_requested = session.take_script_reload_request();
@@ -553,7 +577,7 @@ impl Workspace {
     ) {
         self.inspecting_asset = None;
         let selection = &mut self.session.state.selection;
-        if modifiers.platform {
+        if crate::keys::command(&modifiers) {
             selection.toggle(entity);
         } else if modifiers.shift {
             selection.extend_to(entity, self.hierarchy.order());
@@ -1079,7 +1103,7 @@ impl Workspace {
     fn modifiers(&mut self, event: &ModifiersChangedEvent, _: &mut Window, _: &mut Context<Self>) {
         let held = event.modifiers;
         self.scene.alt = held.alt;
-        self.scene.command = held.platform;
+        self.scene.command = crate::keys::command(&held);
         self.camera.set_modifiers(Modifiers {
             control: held.control,
             alt: held.alt,
@@ -1247,6 +1271,11 @@ impl Workspace {
                     .min_w_0()
                     .gap_4()
                     .items_center()
+                    .children(
+                        self.menu_bar
+                            .clone()
+                            .map(|bar| div().flex_none().h_full().child(bar)),
+                    )
                     .child(
                         div()
                             .truncate()
@@ -1649,7 +1678,12 @@ fn extent(bounds: Bounds<Pixels>, scale: f32) -> [u32; 2] {
 /// wants it, as `app.rs::apply_cursor_grab` decides it for the winit host:
 /// once a frame, so neither releases the other's hold. Returns whether the game
 /// holds it, which the camera's orbit, pan and wheel stand aside for.
-fn hold_cursor_for(world: &orrin_ecs::World, looking: bool, held: &mut bool) -> bool {
+fn hold_cursor_for(
+    world: &orrin_ecs::World,
+    view: &EngineView,
+    looking: bool,
+    held: &mut bool,
+) -> bool {
     use orrin_core::scene::input::{CursorLock, keys, wants_grab};
     let live = world.resource::<Play>().is_live();
     let escape = keys::key_by_name("Escape").expect("the key table names Escape");
@@ -1668,7 +1702,7 @@ fn hold_cursor_for(world: &orrin_ecs::World, looking: bool, held: &mut bool) -> 
     let grab = wants_grab(looking, live, focused, lock);
     if grab != *held {
         *held = grab;
-        crate::host::hold_cursor(grab);
+        crate::host::hold_cursor(view, grab);
     }
     game
 }
@@ -1677,7 +1711,7 @@ fn hold_cursor_for(world: &orrin_ecs::World, looking: bool, held: &mut bool) -> 
 impl Drop for Workspace {
     fn drop(&mut self) {
         if self.cursor_held {
-            crate::host::hold_cursor(false);
+            crate::host::hold_cursor(&self.view, false);
         }
     }
 }

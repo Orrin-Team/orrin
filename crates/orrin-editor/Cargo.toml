@@ -4,10 +4,11 @@ version.workspace = true
 edition.workspace = true
 publish = false
 
-# macOS only for now: the viewport sits under GPUI's window as an NSView of
-# the engine's own, and Windows and Linux have no equivalent yet. Elsewhere
-# the binary is a stub that says so, which keeps the workspace building on CI.
-[target.'cfg(target_os = "macos")'.dependencies]
+# macOS and Wayland: the viewport sits under GPUI's window as a native surface
+# of the engine's own, an NSView on one and a subsurface on the other. X11 and
+# Windows have no equivalent yet, and there the binary says so, which keeps the
+# workspace building on CI.
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
 orrin-core = { path = "../core" }
 orrin-ecs.workspace = true
 orrin-project.workspace = true
@@ -18,12 +19,30 @@ serde_json = "1"
 tracing.workspace = true
 gpui-kit = "0.12"
 raw-window-handle = "0.6"
-objc2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["NSGeometry"] }
-objc2-app-kit = { version = "0.3", features = ["NSView", "NSResponder", "NSGraphics", "NSEvent", "block2", "objc2-core-foundation"] }
-block2 = "0.6"
 # Already in the build through GPUI; named here to hand it the shader
 # preview's pixels.
 image = { version = "0.25", default-features = false }
 # Already in the build through GPUI; named here for the console's clock.
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSGeometry"] }
+objc2-app-kit = { version = "0.3", features = ["NSView", "NSResponder", "NSGraphics", "NSEvent", "block2", "objc2-core-foundation"] }
+block2 = "0.6"
+
+# All already in the build through GPUI's Wayland backend, at the versions and
+# features it uses: the subsurface, pointer lock and raw motion are requests on
+# GPUI's own connection.
+[target.'cfg(target_os = "linux")'.dependencies]
+vulkano.workspace = true
+wayland-backend = { version = "0.3", features = ["client_system"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
+# Plasma's global menu: the window names where its menus are on the session
+# bus, and they are served there. Also already in the build through GPUI.
+wayland-protocols-plasma = { version = "0.3", features = ["client"] }
+zbus = { version = "5", default-features = false, features = ["async-io"] }
+zvariant = "5"
+serde = { version = "1", features = ["derive"] }
+async-channel = "2"

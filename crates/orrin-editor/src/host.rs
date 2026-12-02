@@ -14,7 +14,6 @@
 //! is held, so motion is read from AppKit's own events, as winit reads it.
 
 use std::cell::Cell;
-use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::rc::Rc;
 
@@ -25,6 +24,9 @@ use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSAutoresizingMaskOptions, NSEvent, NSEventMask, NSView, NSWindowOrderingMode,
 };
+use orrin_core::gfx::BackendChoice;
+use orrin_core::gfx::vulkan::VulkanRenderer;
+use orrin_core::scene::PresentSettings;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 pub struct EngineView {
@@ -32,7 +34,11 @@ pub struct EngineView {
 }
 
 impl EngineView {
-    pub fn below(window: &gpui_kit::Window) -> Self {
+    pub const BACKEND: BackendChoice = BackendChoice::Metal;
+
+    /// The view under `window`. Validation is Vulkan's, which this does not
+    /// draw through.
+    pub fn below(window: &gpui_kit::Window, _validation: Option<bool>) -> Self {
         let handle = HasWindowHandle::window_handle(window).expect("GPUI's window has a handle");
         let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
             unreachable!("a macOS window is an AppKit one");
@@ -55,13 +61,26 @@ impl EngineView {
         Self { view }
     }
 
-    pub fn ns_view(&self) -> NonNull<c_void> {
-        NonNull::from(&*self.view).cast()
+    /// A renderer presenting to this view, which must outlive it.
+    pub fn renderer(
+        &self,
+        extent: [u32; 2],
+        present: PresentSettings,
+    ) -> Result<VulkanRenderer, String> {
+        VulkanRenderer::windowed_metal(NonNull::from(&*self.view).cast(), extent, present)
+    }
+
+    pub fn validating(&self) -> bool {
+        false
     }
 
     /// Lay the view over `frame`, given in the window's points from its top
     /// left as GPUI measures, or hide it when no viewport is on screen.
-    pub fn place(&self, frame: Option<gpui_kit::Bounds<gpui_kit::Pixels>>) {
+    pub fn place(
+        &self,
+        frame: Option<gpui_kit::Bounds<gpui_kit::Pixels>>,
+        _: &mut gpui_kit::Window,
+    ) {
         let Some(frame) = frame else {
             self.view.setHidden(true);
             return;
@@ -94,7 +113,7 @@ pub struct RawMotion {
 }
 
 impl RawMotion {
-    pub fn install() -> Self {
+    pub fn install(_: &EngineView) -> Self {
         let delta = Rc::new(Cell::new((0.0, 0.0)));
         let sink = delta.clone();
         let block = RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
@@ -141,7 +160,7 @@ unsafe extern "C" {
 
 /// Hold the cursor where it is and hide it, or let it go. Hiding is counted by
 /// the system, so a caller changes this only when it changes.
-pub fn hold_cursor(held: bool) {
+pub fn hold_cursor(_: &EngineView, held: bool) {
     // SAFETY: plain CoreGraphics calls with no pointers, from the main thread.
     unsafe {
         CGAssociateMouseAndMouseCursorPosition(i32::from(!held));

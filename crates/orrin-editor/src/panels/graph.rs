@@ -1419,7 +1419,7 @@ fn canvas_view(
                         Vec2::new(f32::from(pixels.x), f32::from(pixels.y))
                     }
                 };
-                if event.modifiers.platform {
+                if crate::keys::command(&event.modifiers) {
                     // About the pointer, so what is under it stays there.
                     let at = doc.local(event.position);
                     let zoom = (doc.zoom * (1.0 + delta.y * 0.005)).clamp(0.5, 2.0);
