@@ -351,11 +351,12 @@ Surface read_surface(GpuMaterial m, out float alpha, out vec3 emissive) {
     if ((s.flags & MATERIAL_ANISOTROPY) != 0u) {
         vec3 aniso_tex = sample_tex(m.tex_indices_ext.w, s.uv).rgb;
         // The map stores a signed tangent-space direction, so the neutral fill
-        // is the flat normal's (0.5, 0.5) rather than white. That decodes to a
-        // zero vector, which has no direction to rotate — the fallback below is
-        // what turns "no map" into "along the tangent", the glTF default.
+        // is the flat normal's (0.5, 0.5) rather than white. That decodes to
+        // within a code of zero (see `ANISOTROPY_NEUTRAL`), which has no
+        // direction to rotate — the fallback below is what turns "no map" into
+        // "along the tangent", the glTF default.
         vec2 dir = aniso_tex.rg * 2.0 - 1.0;
-        if (dot(dir, dir) < 1e-8) {
+        if (dot(dir, dir) < ANISOTROPY_NEUTRAL) {
             dir = vec2(1.0, 0.0);
         }
         // The material's own rotation, resolved to its sine and cosine on the

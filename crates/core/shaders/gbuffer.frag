@@ -133,7 +133,7 @@ void main() {
         second = normalize(TBN * tangent_normal(sample_tex(m.tex_indices_ext.y, uv)));
     } else if (model == SHADING_MODEL_ANISOTROPY) {
         vec2 dir = sample_tex(m.tex_indices_ext.w, uv).rg * 2.0 - 1.0;
-        if (dot(dir, dir) < 1e-8) {
+        if (dot(dir, dir) < ANISOTROPY_NEUTRAL) {
             dir = vec2(1.0, 0.0);
         }
         float c = m.anisotropy.y;
