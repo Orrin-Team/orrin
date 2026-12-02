@@ -14,7 +14,8 @@ use objc2_metal::{
     MTLBlendFactor, MTLBlendOperation, MTLColorWriteMask, MTLCompareFunction, MTLCompileOptions,
     MTLComputePipelineState, MTLCullMode, MTLDepthStencilDescriptor, MTLDepthStencilState,
     MTLDevice, MTLFunction, MTLLibrary, MTLPrimitiveType, MTLRenderPipelineDescriptor,
-    MTLRenderPipelineState, MTLSize, MTLVertexDescriptor, MTLVertexFormat, MTLVertexStepFunction,
+    MTLRenderPipelineState, MTLSize, MTLStencilDescriptor, MTLStencilOperation,
+    MTLVertexDescriptor, MTLVertexFormat, MTLVertexStepFunction,
 };
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
@@ -25,7 +26,8 @@ use super::{Held, MtlDriver, Shared, bind};
 use crate::gfx::format::SampleCount;
 use crate::gfx::rhi::{
     Blend, ComputePipelineDesc, CullMode, DepthCompare, GraphicsPipelineDesc, PipelineId,
-    SamplerId, ShaderModuleId, ShaderRef, Topology, VertexFormat, VertexStream,
+    SamplerId, ShaderModuleId, ShaderRef, StencilCompare, StencilOp, StencilTest, Topology,
+    VertexFormat, VertexStream,
 };
 use crate::gfx::shaders::{CompiledShader, ShaderId, ShaderView, VERTEX_STREAM_BASE};
 
@@ -247,6 +249,9 @@ impl MtlDriver {
         }
         if let Some(format) = desc.depth_format {
             descriptor.setDepthAttachmentPixelFormat(pixel_format(format));
+            if format.has_stencil() {
+                descriptor.setStencilAttachmentPixelFormat(pixel_format(format));
+            }
         }
         descriptor.setRasterSampleCount(match desc.samples {
             SampleCount::Sample1 => 1,
@@ -261,17 +266,27 @@ impl MtlDriver {
             .newRenderPipelineStateWithDescriptor_error(&descriptor)
             .map_err(|error| named(&error))?;
 
-        let depth = desc.depth_test.map(|test| {
+        let tested = desc.depth_test.is_some() || desc.stencil.is_some();
+        let depth = tested.then(|| {
             let stencil = MTLDepthStencilDescriptor::new();
-            stencil.setDepthCompareFunction(match test.compare {
-                DepthCompare::Less => MTLCompareFunction::Less,
-                DepthCompare::Equal => MTLCompareFunction::Equal,
-                DepthCompare::LessOrEqual => MTLCompareFunction::LessEqual,
-                DepthCompare::Greater => MTLCompareFunction::Greater,
-                DepthCompare::GreaterOrEqual => MTLCompareFunction::GreaterEqual,
-                DepthCompare::Always => MTLCompareFunction::Always,
-            });
-            stencil.setDepthWriteEnabled(test.write);
+            // A descriptor's own defaults are `Always` and no write, which is
+            // what a pipeline with no depth test but a stencil test wants.
+            if let Some(test) = desc.depth_test {
+                stencil.setDepthCompareFunction(match test.compare {
+                    DepthCompare::Less => MTLCompareFunction::Less,
+                    DepthCompare::Equal => MTLCompareFunction::Equal,
+                    DepthCompare::LessOrEqual => MTLCompareFunction::LessEqual,
+                    DepthCompare::Greater => MTLCompareFunction::Greater,
+                    DepthCompare::GreaterOrEqual => MTLCompareFunction::GreaterEqual,
+                    DepthCompare::Always => MTLCompareFunction::Always,
+                });
+                stencil.setDepthWriteEnabled(test.write);
+            }
+            if let Some(test) = desc.stencil {
+                let face = stencil_descriptor(test);
+                stencil.setFrontFaceStencil(Some(&face));
+                stencil.setBackFaceStencil(Some(&face));
+            }
             self.device
                 .newDepthStencilStateWithDescriptor(&stencil)
                 .map(Shared)
@@ -374,6 +389,25 @@ impl MtlDriver {
             .get(id.0)
             .unwrap_or_else(|| panic!("pipeline {} is not live", id.0)))
     }
+}
+
+/// One face's stencil test; the reference is the encoder's, set per draw.
+fn stencil_descriptor(test: StencilTest) -> Retained<MTLStencilDescriptor> {
+    let op = |op: StencilOp| match op {
+        StencilOp::Keep => MTLStencilOperation::Keep,
+        StencilOp::Replace => MTLStencilOperation::Replace,
+    };
+    let face = MTLStencilDescriptor::new();
+    face.setStencilCompareFunction(match test.compare {
+        StencilCompare::Always => MTLCompareFunction::Always,
+        StencilCompare::Equal => MTLCompareFunction::Equal,
+    });
+    face.setStencilFailureOperation(op(test.fail));
+    face.setDepthFailureOperation(op(test.depth_fail));
+    face.setDepthStencilPassOperation(op(test.pass));
+    face.setReadMask(u32::from(test.compare_mask));
+    face.setWriteMask(u32::from(test.write_mask));
+    face
 }
 
 struct Factors {

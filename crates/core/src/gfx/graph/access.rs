@@ -37,6 +37,10 @@ pub enum Access {
     /// `DepthStencilReadOnlyOptimal`, so a later sampling pass needs no
     /// transition.
     DepthAttachmentRead,
+    /// Depth tested only, stencil tested and written: a pass that marks
+    /// pixels by what is already in front of them. A layout of its own, so
+    /// the depth stays read-only for a sampler while the stencil changes.
+    StencilAttachment,
     Sampled,
     UniformRead,
     StorageRead,
@@ -68,6 +72,7 @@ impl Access {
             Access::ResolveAttachment => ImageLayout::ColorAttachmentOptimal,
             Access::DepthAttachment => ImageLayout::DepthStencilAttachmentOptimal,
             Access::DepthAttachmentRead => ImageLayout::DepthStencilReadOnlyOptimal,
+            Access::StencilAttachment => ImageLayout::DepthReadOnlyStencilAttachmentOptimal,
             Access::Sampled => ImageLayout::ShaderReadOnlyOptimal,
             // A storage image is readable and writable in the same layout, and
             // `General` is the only layout that allows both.
@@ -98,7 +103,7 @@ impl Access {
             // fragment shader, the late test after it (and by the render pass's
             // own load/store operations, which Vulkan attributes to the same
             // two stages).
-            Access::DepthAttachment | Access::DepthAttachmentRead => {
+            Access::DepthAttachment | Access::DepthAttachmentRead | Access::StencilAttachment => {
                 PipelineStages::EARLY_FRAGMENT_TESTS | PipelineStages::LATE_FRAGMENT_TESTS
             }
             Access::Sampled
@@ -123,7 +128,7 @@ impl Access {
                 AccessFlags::COLOR_ATTACHMENT_READ | AccessFlags::COLOR_ATTACHMENT_WRITE
             }
             Access::ResolveAttachment => AccessFlags::COLOR_ATTACHMENT_WRITE,
-            Access::DepthAttachment => {
+            Access::DepthAttachment | Access::StencilAttachment => {
                 AccessFlags::DEPTH_STENCIL_ATTACHMENT_READ
                     | AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE
             }
@@ -154,6 +159,7 @@ impl Access {
             Access::ColorAttachment
                 | Access::ResolveAttachment
                 | Access::DepthAttachment
+                | Access::StencilAttachment
                 | Access::StorageWrite
                 | Access::TransferWrite
                 | Access::AccelerationStructureBuild
@@ -182,6 +188,7 @@ impl Access {
                 | Access::ResolveAttachment
                 | Access::DepthAttachment
                 | Access::DepthAttachmentRead
+                | Access::StencilAttachment
         )
     }
 
@@ -189,7 +196,7 @@ impl Access {
         match self {
             Access::ColorAttachment => ImageUsage::COLOR_ATTACHMENT,
             Access::ResolveAttachment => ImageUsage::COLOR_ATTACHMENT,
-            Access::DepthAttachment | Access::DepthAttachmentRead => {
+            Access::DepthAttachment | Access::DepthAttachmentRead | Access::StencilAttachment => {
                 ImageUsage::DEPTH_STENCIL_ATTACHMENT
             }
             Access::Sampled => ImageUsage::SAMPLED,

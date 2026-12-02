@@ -168,6 +168,41 @@ pub struct DepthTest {
     pub compare: DepthCompare,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum StencilCompare {
+    Always,
+    /// Against the reference, under the compare mask: how a pass runs over
+    /// the pixels of one shading model and no other.
+    Equal,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum StencilOp {
+    Keep,
+    /// Write the reference, under the write mask.
+    Replace,
+}
+
+/// The stencil test, the same for both faces. The reference is not part of
+/// it: it is set per draw with [`Encoder::set_stencil_reference`], so one
+/// pipeline serves every value it is compared against or writes.
+///
+/// [`Encoder::set_stencil_reference`]: super::Encoder::set_stencil_reference
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct StencilTest {
+    pub compare: StencilCompare,
+    /// Both tests passed.
+    pub pass: StencilOp,
+    /// The stencil test failed.
+    pub fail: StencilOp,
+    /// The stencil test passed and the depth test failed.
+    pub depth_fail: StencilOp,
+    /// The bits the comparison reads.
+    pub compare_mask: u8,
+    /// The bits a write may change.
+    pub write_mask: u8,
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Viewport {
     pub origin: [f32; 2],
@@ -187,6 +222,8 @@ pub struct GraphicsPipelineDesc<'a> {
     pub vertex_streams: &'a [VertexStream],
     pub cull: CullMode,
     pub depth_test: Option<DepthTest>,
+    /// Only with a `depth_format` that has a stencil.
+    pub stencil: Option<StencilTest>,
     /// The set whose binding 0 is the material texture array, to be created
     /// partially bound where the device allows it.
     pub partial_texture_set: Option<u32>,
@@ -230,6 +267,7 @@ impl<'a> GraphicsPipelineDesc<'a> {
             vertex_streams: &[],
             cull: CullMode::None,
             depth_test: None,
+            stencil: None,
             partial_texture_set: None,
             dynamic_depth_bias: false,
             samples: SampleCount::Sample1,
@@ -340,6 +378,23 @@ pub struct DepthAttachment {
     pub clear: f32,
     /// Tested against and never written: a depth another pass wrote, borrowed.
     pub read_only: bool,
+    /// `Some` exactly when the target's format has a stencil, which a pipeline
+    /// built for that format expects attached whether or not it tests it.
+    pub stencil: Option<StencilAttachment>,
+}
+
+/// The stencil half of a depth target that has one.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct StencilAttachment {
+    pub load: LoadOp,
+    pub store: StoreOp,
+    pub clear: u8,
+    /// Tested against and never written, as the depth's `read_only` is. A
+    /// stencil written under a read-only depth is the one combination with a
+    /// layout of its own, which [`Access::StencilAttachment`] declares.
+    ///
+    /// [`Access::StencilAttachment`]: crate::gfx::graph::Access::StencilAttachment
+    pub read_only: bool,
 }
 
 /// What a graphics pass renders into, stated once for every driver.
@@ -359,6 +414,10 @@ pub enum Feature {
     /// built on the device and ray queries against them. False on Metal until
     /// that driver builds acceleration structures of its own.
     RayTracing,
+    /// A [`Format::D32FloatS8`] target: rendered into with a stencil test and
+    /// its depth sampled. Vulkan mandates one of two depth-stencil formats, not
+    /// this one, though every desktop driver has it.
+    Stencil,
 }
 
 /// Which kind of buffer a per-frame block is bound as.

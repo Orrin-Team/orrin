@@ -22,10 +22,17 @@ pub enum Format {
     D16Unorm,
     D32Float,
     Rg11B10Float,
+    /// Ten bits a channel and two of alpha, for a normal stored as a unit
+    /// vector: twice the precision of eight bits at the same size.
+    Rgb10A2Unorm,
+    /// Depth with an eight-bit stencil beside it. Sampled, it reads as depth.
+    D32FloatS8,
+    /// Unsigned integers, read with `texelFetch`: never blended or filtered.
+    Rgba16Uint,
 }
 
 impl Format {
-    pub const ALL: [Format; 12] = [
+    pub const ALL: [Format; 15] = [
         Format::R8Unorm,
         Format::Rg8Unorm,
         Format::Rgba8Unorm,
@@ -38,10 +45,20 @@ impl Format {
         Format::D16Unorm,
         Format::D32Float,
         Format::Rg11B10Float,
+        Format::Rgb10A2Unorm,
+        Format::D32FloatS8,
+        Format::Rgba16Uint,
     ];
 
     pub fn is_depth(self) -> bool {
-        matches!(self, Format::D16Unorm | Format::D32Float)
+        matches!(
+            self,
+            Format::D16Unorm | Format::D32Float | Format::D32FloatS8
+        )
+    }
+
+    pub fn has_stencil(self) -> bool {
+        matches!(self, Format::D32FloatS8)
     }
 
     pub fn is_srgb(self) -> bool {

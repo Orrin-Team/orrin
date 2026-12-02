@@ -17,6 +17,7 @@ pub enum ImageLayout {
     ColorAttachmentOptimal,
     DepthStencilAttachmentOptimal,
     DepthStencilReadOnlyOptimal,
+    DepthReadOnlyStencilAttachmentOptimal,
     ShaderReadOnlyOptimal,
     TransferSrcOptimal,
     TransferDstOptimal,
@@ -24,12 +25,13 @@ pub enum ImageLayout {
 }
 
 impl ImageLayout {
-    pub const ALL: [ImageLayout; 9] = [
+    pub const ALL: [ImageLayout; 10] = [
         ImageLayout::Undefined,
         ImageLayout::General,
         ImageLayout::ColorAttachmentOptimal,
         ImageLayout::DepthStencilAttachmentOptimal,
         ImageLayout::DepthStencilReadOnlyOptimal,
+        ImageLayout::DepthReadOnlyStencilAttachmentOptimal,
         ImageLayout::ShaderReadOnlyOptimal,
         ImageLayout::TransferSrcOptimal,
         ImageLayout::TransferDstOptimal,

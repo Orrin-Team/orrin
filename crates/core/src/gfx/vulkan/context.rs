@@ -60,6 +60,9 @@ pub struct VkContext {
     /// are uploaded compressed. Every desktop GPU and lavapipe have it; the
     /// asset database imports plain RGBA8 for a device that does not.
     pub samples_bc: bool,
+    /// Whether `D32_SFLOAT_S8_UINT` can be rendered into and its depth
+    /// sampled: [`Feature::Stencil`](crate::gfx::rhi::Feature::Stencil).
+    pub depth_stencil: bool,
     /// The driver's compiled-shader cache, reloaded from disk and written back
     /// when this context is dropped. Passed to every pipeline constructor
     /// through [`pipeline_cache`](Self::pipeline_cache).
@@ -254,6 +257,14 @@ impl VkContext {
         }
 
         let samples_bc = physical_device.supported_features().texture_compression_bc;
+        let depth_stencil = physical_device
+            .format_properties(vk_format(crate::gfx::format::Format::D32FloatS8))
+            .is_ok_and(|properties| {
+                properties.optimal_tiling_features.contains(
+                    vulkano::format::FormatFeatures::DEPTH_STENCIL_ATTACHMENT
+                        | vulkano::format::FormatFeatures::SAMPLED_IMAGE,
+                )
+            });
 
         let ray_tracing = probe_ray_tracing(&physical_device);
         if ray_tracing {
@@ -410,6 +421,7 @@ impl VkContext {
             descriptor_sets: DescriptorCache::default(),
             profile,
             samples_bc,
+            depth_stencil,
             pipelines,
             partially_bound,
             multi_draw,

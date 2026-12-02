@@ -108,6 +108,7 @@ fn pipeline_desc(
             compare: crate::gfx::depth::NEARER,
         }),
         partial_texture_set: Some(TEXTURE_SET as u32),
+        stencil: None,
         dynamic_depth_bias: false,
         samples: SampleCount::Sample1,
         alpha_to_coverage: false,

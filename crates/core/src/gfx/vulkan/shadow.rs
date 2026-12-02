@@ -92,6 +92,7 @@ impl ShadowPass {
                 // writes depth and nothing else — so on that pipeline this finds
                 // no set to mark and does nothing.
                 partial_texture_set: (!rects).then_some(TEXTURE_SET as u32),
+                stencil: None,
                 dynamic_depth_bias: !rects,
                 samples: SampleCount::Sample1,
                 alpha_to_coverage: false,

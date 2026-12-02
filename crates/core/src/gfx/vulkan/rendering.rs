@@ -13,10 +13,17 @@
 //! the one-sample forward pass borrow is one field rather than three hand-built
 //! `RenderPassCreateInfo`s.
 //!
+//! A depth target whose format has a stencil is attached as both the depth and
+//! the stencil attachment, one view in one layout: without
+//! `separateDepthStencilLayouts` the two must agree, and the layout is the one
+//! the graph's access names — `Access::StencilAttachment`'s when the depth is
+//! read-only and the stencil written.
+//!
 //! [`VK_KHR_dynamic_rendering`]: https://registry.khronos.org/vulkan/specs/latest/man/html/VK_KHR_dynamic_rendering.html
 
 use glam::Vec3;
 use vulkano::format::Format;
+use vulkano::image::ImageAspects;
 use vulkano::pipeline::graphics::subpass::PipelineRenderingCreateInfo;
 
 use super::frame::{FrameIds, PassBody};
@@ -29,7 +36,8 @@ use crate::gfx::rhi::{
 ///
 /// The whole of what a pipeline needs to know about its target. Each pass module
 /// builds its own from the format constants it already declares, so a format
-/// still has exactly one definition.
+/// still has exactly one definition. A depth format with a stencil is the
+/// stencil attachment's too, as `begin_pass` attaches it.
 pub(super) fn pipeline_info(
     color: &[Format],
     depth: Option<Format>,
@@ -37,6 +45,8 @@ pub(super) fn pipeline_info(
     PipelineRenderingCreateInfo {
         color_attachment_formats: color.iter().copied().map(Some).collect(),
         depth_attachment_format: depth,
+        stencil_attachment_format: depth
+            .filter(|format| format.aspects().intersects(ImageAspects::STENCIL)),
         ..Default::default()
     }
 }
@@ -101,6 +111,7 @@ fn depth_scratch(target: TextureViewId) -> DepthAttachment {
         store: StoreOp::DontCare,
         clear: crate::gfx::depth::CLEAR,
         read_only: false,
+        stencil: None,
     }
 }
 
@@ -115,6 +126,7 @@ fn depth_written(target: TextureViewId, clear: f32) -> DepthAttachment {
         store: StoreOp::Store,
         clear,
         read_only: false,
+        stencil: None,
     }
 }
 
@@ -127,6 +139,7 @@ fn depth_kept(target: TextureViewId) -> DepthAttachment {
         store: StoreOp::Store,
         clear: crate::gfx::depth::SHADOW_CLEAR,
         read_only: false,
+        stencil: None,
     }
 }
 
@@ -143,6 +156,7 @@ fn depth_borrowed(target: TextureViewId) -> DepthAttachment {
         store: StoreOp::Store,
         clear: 0.0,
         read_only: true,
+        stencil: None,
     }
 }
 

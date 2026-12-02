@@ -414,6 +414,90 @@ fn a_transition_waits_for_the_readers_it_moves_the_layout_out_from_under() {
     );
 }
 
+/// The deferred frame's stencil resolve: a base pass writes the depth, a pass
+/// writes the stencil under that depth read-only, and lighting samples the
+/// depth. The middle pass is a write in a layout of its own, so it waits for
+/// the depth write and the sampler waits for it.
+#[test]
+fn a_stencil_written_under_a_read_only_depth_is_ordered_between_its_writer_and_reader() {
+    let mut builder = GraphBuilder::new();
+    let present = builder.import_image(
+        "present",
+        image(),
+        ImageLayout::Undefined,
+        ImageLayout::PresentSrc,
+    );
+    let depth = builder.create_image("depth", ImageDesc::new(Format::D32FloatS8));
+    builder
+        .pass("write_depth", PassKind::Inline)
+        .access(depth, Access::DepthAttachment)
+        .build();
+    builder
+        .pass("write_stencil", PassKind::Inline)
+        .access(depth, Access::StencilAttachment)
+        .build();
+    builder
+        .pass("sample_depth", PassKind::Inline)
+        .access(depth, Access::Sampled)
+        .access(present, Access::ColorAttachment)
+        .build();
+
+    let graph = compile(builder).unwrap();
+    assert_eq!(
+        names(&graph),
+        vec!["write_depth", "write_stencil", "sample_depth"]
+    );
+    let on_depth = |slot: usize| {
+        let barriers: Vec<_> = graph
+            .barriers_before(slot)
+            .iter()
+            .filter(|barrier| graph.resource_name(barrier.resource) == "depth")
+            .copied()
+            .collect();
+        let [barrier] = barriers[..] else {
+            panic!("expected one barrier on the depth before slot {slot}: {barriers:?}");
+        };
+        barrier
+    };
+    let tests = PipelineStages::EARLY_FRAGMENT_TESTS | PipelineStages::LATE_FRAGMENT_TESTS;
+    let attachment_rw =
+        AccessFlags::DEPTH_STENCIL_ATTACHMENT_READ | AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE;
+
+    let first = on_depth(0);
+    assert_eq!(first.old_layout, ImageLayout::Undefined);
+    assert_eq!(first.new_layout, ImageLayout::DepthStencilAttachmentOptimal);
+
+    let stencil = on_depth(1);
+    assert_eq!(
+        stencil.old_layout,
+        ImageLayout::DepthStencilAttachmentOptimal
+    );
+    assert_eq!(
+        stencil.new_layout,
+        ImageLayout::DepthReadOnlyStencilAttachmentOptimal
+    );
+    assert_eq!(stencil.src_stages, tests);
+    assert_eq!(stencil.src_access, attachment_rw);
+    assert_eq!(stencil.dst_stages, tests);
+    assert_eq!(stencil.dst_access, attachment_rw);
+
+    let sample = on_depth(2);
+    assert_eq!(
+        sample.old_layout,
+        ImageLayout::DepthReadOnlyStencilAttachmentOptimal
+    );
+    assert_eq!(sample.new_layout, ImageLayout::ShaderReadOnlyOptimal);
+    assert_eq!(sample.src_stages, tests);
+    assert_eq!(sample.src_access, attachment_rw);
+    assert_eq!(sample.dst_access, AccessFlags::SHADER_SAMPLED_READ);
+
+    let (_, created) = graph.transient_images().next().unwrap();
+    assert_eq!(
+        created.usage,
+        ImageUsage::DEPTH_STENCIL_ATTACHMENT | ImageUsage::SAMPLED
+    );
+}
+
 /// An acquired swapchain image arrives `Undefined` and must be handed back as
 /// `PresentSrc`; nothing in the frame declares that, so the compiler owes it.
 #[test]

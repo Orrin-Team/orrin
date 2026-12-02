@@ -40,6 +40,8 @@ impl MtlDriver {
         match feature {
             Feature::BlockCompression => self.device.supportsBCTextureCompression(),
             Feature::RayTracing => false,
+            // Every Mac GPU renders and samples `Depth32Float_Stencil8`.
+            Feature::Stencil => true,
         }
     }
 

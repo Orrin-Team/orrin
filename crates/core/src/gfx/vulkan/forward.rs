@@ -1659,6 +1659,7 @@ fn pipeline_desc<'a>(
         // write is legal against — and this layout is also the one the
         // transparency and refraction pipelines lift, so both inherit it.
         partial_texture_set: Some(TEXTURE_SET as u32),
+        stencil: None,
         dynamic_depth_bias: false,
         samples,
         // Only where there are samples to spend. At one sample the cutout
