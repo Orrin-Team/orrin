@@ -75,7 +75,7 @@ void main() {
     // Biased along the light rather than along a normal, because there is no
     // surface here — see `cascade_shadow`. The `dot(N, L)` early-out a surface
     // takes has no meaning for a point of air, which is exactly why this calls
-    // the shared core rather than `shading.glsl`'s `sun_shadow`.
+    // the shared core rather than `shadow_lookup.glsl`'s `sun_shadow`.
     float sun_visibility = cascade_sun_shadow(u_shadow_atlas, u_shadow_cmp, world_pos, L, L, view_dist);
 
     // `rgb` is scattered radiance per metre and `a` is extinction per metre, so
