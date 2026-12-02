@@ -410,6 +410,9 @@ pub struct VulkanRenderer {
     /// them. Off until then, so a harness that never asks draws the frame it
     /// always did.
     gi_settings: crate::scene::GiSettings,
+    /// How the next frame lights its opaque surfaces, as
+    /// [`set_render_path`](Self::set_render_path) last left it.
+    render_path: crate::scene::RenderPath,
     /// The mode the material texture sets were last built for, and a sampler
     /// per mode that has been used, each with that mode's level-of-detail
     /// bias. A handful at most, and kept: a device sampler is not something
@@ -918,6 +921,7 @@ impl VulkanRenderer {
             skinning: false,
             upscaling: crate::scene::Upscaling::Native,
             vendor_resolve: false,
+            deferred: false,
         };
         let frame = frame::declare(config).expect("the engine's frame must compile");
         let slots = image_slots(&frame.graph);
@@ -985,6 +989,7 @@ impl VulkanRenderer {
                 enabled: false,
                 ..Default::default()
             },
+            render_path: crate::scene::RenderPath::ForwardPlus,
             texture_bias: crate::scene::Upscaling::Native,
             biased_samplers: Vec::new(),
             upscaler: upscaler::VendorUpscaler::new(),
@@ -2042,6 +2047,11 @@ impl VulkanRenderer {
         self.gi_settings = settings;
     }
 
+    /// How the frames from here on light their opaque surfaces.
+    pub fn set_render_path(&mut self, path: crate::scene::RenderPath) {
+        self.render_path = path;
+    }
+
     /// Whether the next frame traces and reads the irradiance volumes.
     fn gi_live(&self) -> bool {
         self.raytrace.is_some() && self.ray_settings.enabled && self.gi_settings.enabled
@@ -2376,6 +2386,7 @@ impl VulkanRenderer {
                 0
             },
             skinning: self.skin.live(),
+            deferred: self.render_path == crate::scene::RenderPath::Deferred,
         });
 
         self.follow_texture_bias();

@@ -125,6 +125,7 @@ entity b9ca7a25-bcea-49bd-85eb-6af6357f70ec "Render Settings"
       reflections = true
     refraction
       enabled = true
+    render_path = ForwardPlus
     shadows
       atlas_resolution = 4096
       atlas_tile_size = 512

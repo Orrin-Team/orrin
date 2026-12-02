@@ -259,6 +259,11 @@ pub struct FrameConfig {
     /// pass that reads the arena declares that it does; off, the frame is
     /// exactly what it was before characters existed.
     pub skinning: bool,
+    /// Whether the opaque surfaces are lit deferred, from a G-buffer, rather
+    /// than forward+ as they are rasterised. See [`RenderPath`].
+    ///
+    /// [`RenderPath`]: crate::scene::RenderPath
+    pub deferred: bool,
 }
 
 /// What a screenshot shows.

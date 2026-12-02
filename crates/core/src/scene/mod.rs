@@ -30,6 +30,7 @@ mod present;
 mod previews;
 mod ray_tracing;
 pub mod registry;
+mod render_path;
 pub mod render_settings;
 mod shadow;
 mod ssao;
@@ -81,6 +82,7 @@ pub use previews::{
 };
 pub use ray_tracing::{RayDebugView, RayTracingSettings};
 pub use registry::register_components;
+pub use render_path::RenderPath;
 pub use render_settings::RenderSettings;
 pub use shadow::{MAX_SHADOW_SHARPNESS, MAX_SUN_ANGLE, ShadowDebugView, ShadowSettings};
 pub use ssao::SsaoSettings;

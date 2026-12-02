@@ -31,7 +31,7 @@ use orrin_registry::Reflect;
 use super::{
     AmbientLight, BloomSettings, ContactShadowSettings, DecalSettings, DofSettings,
     EnvironmentSettings, FogSettings, GiSettings, HdrSettings, LoadedScenes, MotionBlurSettings,
-    RayTracingSettings, RefractionSettings, ShadowSettings, SsaoSettings, SsrSettings,
+    RayTracingSettings, RefractionSettings, RenderPath, ShadowSettings, SsaoSettings, SsrSettings,
     SubsurfaceSettings, TaaSettings, TransparencySettings,
 };
 
@@ -60,6 +60,8 @@ pub struct RenderSettings {
     pub ray_tracing: RayTracingSettings,
     #[reflect(default)]
     pub gi: GiSettings,
+    #[reflect(default)]
+    pub render_path: RenderPath,
 }
 
 /// What the resources held before a scene's settings replaced them. Present
@@ -131,6 +133,7 @@ pub fn capture(world: &World) -> RenderSettings {
         fog: *world.resource(),
         ray_tracing: *world.resource(),
         gi: *world.resource(),
+        render_path: *world.resource(),
     }
 }
 
@@ -156,6 +159,7 @@ fn apply(world: &World, settings: &RenderSettings) {
         fog,
         ray_tracing,
         gi,
+        render_path,
     } = settings;
     *world.resource_mut() = *ambient;
     *world.resource_mut() = *exposure;
@@ -171,6 +175,7 @@ fn apply(world: &World, settings: &RenderSettings) {
     *world.resource_mut() = *motion_blur;
     *world.resource_mut() = *dof;
     *world.resource_mut() = *fog;
+    *world.resource_mut() = *render_path;
 
     let mut live = world.resource_mut::<RayTracingSettings>();
     *live = RayTracingSettings {
@@ -270,18 +275,25 @@ mod tests {
     }
 
     /// A scene saved before the shadow filter had a width carries none of its
-    /// four fields, and has to load as the scene it was rather than fail.
+    /// four fields, and has to load as the scene it was rather than fail. One
+    /// saved before the render path could be chosen carries no path, and has
+    /// to be drawn forward+ as it was then.
     #[test]
-    fn settings_saved_before_the_shadow_filter_existed_still_load() {
+    fn settings_saved_before_their_newer_fields_existed_still_load() {
         let mut registry = Registry::new();
         register_components(&mut registry);
         let mut world = World::new();
         with_settings(&mut world, foggy());
 
         let saved = crate::scene::save(&mut world, &registry);
+        assert!(saved.contains("render_path"), "{saved}");
         let older: String = saved
             .lines()
-            .filter(|line| !line.contains("softness") && !line.contains("sharpness"))
+            .filter(|line| {
+                !line.contains("softness")
+                    && !line.contains("sharpness")
+                    && !line.contains("render_path")
+            })
             .map(|line| format!("{line}\n"))
             .collect();
         assert_ne!(older.len(), saved.len(), "the fields were never saved");
@@ -289,7 +301,9 @@ mod tests {
         let mut loaded = World::new();
         crate::scene::load(&older, &mut loaded, &registry).unwrap();
         let entity = source(&loaded).expect("the settings entity came back");
-        assert_eq!(*loaded.get::<RenderSettings>(entity).unwrap(), foggy());
+        let settings = loaded.get::<RenderSettings>(entity).unwrap();
+        assert_eq!(settings.render_path, RenderPath::ForwardPlus);
+        assert_eq!(*settings, foggy());
     }
 
     #[test]

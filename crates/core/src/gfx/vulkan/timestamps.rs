@@ -507,6 +507,7 @@ mod tests {
             gi_gather: 0,
             upscaling: crate::scene::Upscaling::Native,
             vendor_resolve: false,
+            deferred: false,
         };
         let frame = declare(config).expect("the busiest frame must compile");
 
