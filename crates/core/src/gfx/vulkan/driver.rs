@@ -1398,6 +1398,7 @@ fn stencil_state(test: StencilTest) -> StencilState {
             compare_op: match test.compare {
                 StencilCompare::Always => CompareOp::Always,
                 StencilCompare::Equal => CompareOp::Equal,
+                StencilCompare::NotEqual => CompareOp::NotEqual,
             },
         },
         compare_mask: u32::from(test.compare_mask),

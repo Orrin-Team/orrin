@@ -153,14 +153,16 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
     #[cfg_attr(not(any(feature = "fsr", feature = "dlss")), allow(unused_mut))]
     let mut captures = vec![
         ("scene", CaptureSettings::default()),
-        // The scene through the deferred path, held against `scene.png`. The
-        // forward pass still shades it, over the prepass the resolve derives
-        // from the G-buffer, so the two should be all but identical: a hole or
-        // speckle on a surface is a depth that did not copy to the bit, blotchy
-        // occlusion a normal decoded wrongly, a smear in the antialiasing a
-        // motion vector. What may differ is a little of the occlusion and the
-        // reflections' tint, which read ten-bit normals and an `f0` rebuilt from
-        // eight-bit inputs.
+        // The scene through the deferred path, held against `scene.png`: lit
+        // from the G-buffer a shading model at a time, with no sky drawn behind
+        // it and no fog over it, so the sky is black and the distance clear.
+        // Every opaque standard surface should otherwise read as forward lights
+        // it: a surface brighter or darker is the lighting's arithmetic, a
+        // speckle or hole is a pixel no model's stencil caught, and a lobed
+        // material — the coat, sheen, brushed and scattering spheres — is lit as
+        // a standard one, which is its expected difference. Glass and the
+        // blended queue still draw after the composite as they do after the
+        // forward pass.
         (
             "deferred",
             CaptureSettings {
@@ -193,7 +195,8 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
         // The posed figures through the deferred path, against `animation.png`:
         // the basepass reads the skinned arena and last frame's pose as the
         // prepass does, so a figure missing, or one smeared, is the basepass
-        // drawing the bind pose or writing the wrong motion.
+        // drawing the bind pose or writing the wrong motion. The figures'
+        // shadows on the ground are the deferred lighting's sun lookup.
         (
             "deferred-animation",
             CaptureSettings {
@@ -317,8 +320,10 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
             },
         ),
         // Every light's shadow through the deferred path, against
-        // `shadows.png`: the forward pass shades both, so a shadow that moved
-        // or a contact shadow that broke is the resolved depth or normals.
+        // `shadows.png`: the lighting reconstructs each pixel's position from
+        // the resolved depth, so a shadow that moved, swam or lost its soft
+        // edge is that position or the plane the sun's search measures from,
+        // and a lamp's shadow missing is its atlas lookup.
         (
             "deferred-shadows",
             CaptureSettings {
@@ -337,6 +342,25 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
             CaptureSettings {
                 shadows: true,
                 punctual_shadows: true,
+                camera: Some(Camera {
+                    position: Vec3::new(-4.0, 1.6, 5.2),
+                    target: Vec3::new(-4.0, -0.5, 3.9),
+                    ..Camera::default()
+                }),
+                ..CaptureSettings::default()
+            },
+        ),
+        // The same edges through the deferred path, against
+        // `zoom-shadow-edges.png`: close enough that a penumbra's width, a
+        // cube's contact and a lamp's falloff are each many pixels, so a
+        // reconstructed position or plane that is off shows as an edge that
+        // moved or widened.
+        (
+            "deferred-zoom-shadow-edges",
+            CaptureSettings {
+                shadows: true,
+                punctual_shadows: true,
+                render_path: RenderPath::Deferred,
                 camera: Some(Camera {
                     position: Vec3::new(-4.0, 1.6, 5.2),
                     target: Vec3::new(-4.0, -0.5, 3.9),
@@ -491,6 +515,17 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
         // volumes.
         ("gi-leak-off", rooms(LEAK, false)),
         ("gi-leak", rooms(LEAK, true)),
+        // The room lit by the volumes through the deferred path, against
+        // `gi-leak.png`: the lamp, its shadows and the bounce read from the
+        // probes, lit from the G-buffer. A wall that lost its bounce or took
+        // the sky's is the deferred ambient term.
+        (
+            "deferred-gi-leak",
+            CaptureSettings {
+                render_path: RenderPath::Deferred,
+                ..rooms(LEAK, true)
+            },
+        ),
         (
             "gi-leak-path-traced",
             CaptureSettings {

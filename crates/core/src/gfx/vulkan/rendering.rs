@@ -184,6 +184,33 @@ fn depth_borrowed(target: TextureViewId) -> DepthAttachment {
     }
 }
 
+/// The G-buffer's depth borrowed read-only with its stencil written: kept
+/// for every later reader of either.
+fn depth_stencil_marked(target: TextureViewId) -> DepthAttachment {
+    DepthAttachment {
+        stencil: Some(StencilAttachment {
+            load: LoadOp::Load,
+            store: StoreOp::Store,
+            clear: 0,
+            read_only: false,
+        }),
+        ..depth_borrowed(target)
+    }
+}
+
+/// The G-buffer's depth and stencil borrowed for a stencil test alone.
+fn depth_stencil_borrowed(target: TextureViewId) -> DepthAttachment {
+    DepthAttachment {
+        stencil: Some(StencilAttachment {
+            load: LoadOp::Load,
+            store: StoreOp::Store,
+            clear: 0,
+            read_only: true,
+        }),
+        ..depth_borrowed(target)
+    }
+}
+
 /// What one graphics pass renders into, or `None` for a compute pass or one
 /// recorded outside the executor.
 ///
@@ -252,6 +279,39 @@ pub(super) fn rendering_info(
             RenderTargets {
                 colors: vec![overwritten(images.texture(prepass.material))],
                 depth: Some(depth_overwritten(images.texture(prepass.depth))),
+            }
+        }
+        // The G-buffer's depth with its stencil written under it, kept for the
+        // lighting and the composite that test it.
+        PassBody::DeferredStencil => {
+            let gbuffer = ids.gbuffer.expect("the stencil without its G-buffer");
+            RenderTargets {
+                colors: Vec::new(),
+                depth: Some(depth_stencil_marked(images.texture(gbuffer.depth))),
+            }
+        }
+        // The diffuse light onto the emissive the basepass left, and the
+        // specular onto zero, so a pixel no model's draw reaches holds none.
+        PassBody::DeferredLighting => {
+            let gbuffer = ids.gbuffer.expect("the lighting without its G-buffer");
+            let specular = ids
+                .deferred_specular
+                .expect("the lighting without its specular target");
+            RenderTargets {
+                colors: vec![
+                    drawn_over(images.texture(gbuffer.emissive)),
+                    cleared(images.texture(specular), [0.0; 4]),
+                ],
+                depth: Some(depth_stencil_borrowed(images.texture(gbuffer.depth))),
+            }
+        }
+        // Cleared to black, which the sky is until something draws it: the
+        // stencil keeps the sum off those pixels.
+        PassBody::DeferredComposite => {
+            let gbuffer = ids.gbuffer.expect("the composite without its G-buffer");
+            RenderTargets {
+                colors: vec![cleared(images.texture(ids.hdr_color), [0.0, 0.0, 0.0, 1.0])],
+                depth: Some(depth_stencil_borrowed(images.texture(gbuffer.depth))),
             }
         }
         // Not cleared: each of these three is one triangle over its whole

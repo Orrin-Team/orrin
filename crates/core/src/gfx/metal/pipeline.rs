@@ -401,6 +401,7 @@ fn stencil_descriptor(test: StencilTest) -> Retained<MTLStencilDescriptor> {
     face.setStencilCompareFunction(match test.compare {
         StencilCompare::Always => MTLCompareFunction::Always,
         StencilCompare::Equal => MTLCompareFunction::Equal,
+        StencilCompare::NotEqual => MTLCompareFunction::NotEqual,
     });
     face.setStencilFailureOperation(op(test.fail));
     face.setDepthFailureOperation(op(test.depth_fail));

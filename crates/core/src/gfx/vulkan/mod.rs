@@ -4,6 +4,7 @@ mod contact_shadows;
 mod context;
 mod convert;
 mod cull;
+mod deferred;
 mod descriptors;
 #[cfg(all(feature = "dlss", windows))]
 mod dlss;
@@ -276,6 +277,8 @@ pub struct VulkanRenderer {
     /// The deferred path's basepass and resolve. Built on the first frame that
     /// asks for the path, so a session that never does compiles none of it.
     gbuffer: Option<gbuffer::GbufferPass>,
+    /// The deferred path's lighting, built beside the basepass.
+    deferred: Option<deferred::DeferredPass>,
     ssao: SsaoPass,
     /// The short march toward the sun, and the visibility mask the forward pass
     /// multiplies its sun term by. Holds only a pipeline and the dither's frame
@@ -946,6 +949,7 @@ impl VulkanRenderer {
             bloom,
             prepass,
             gbuffer: None,
+            deferred: None,
             ssao,
             contact_shadows,
             fog,
@@ -1109,6 +1113,7 @@ impl VulkanRenderer {
             self.config = config;
             if config.deferred && self.gbuffer.is_none() {
                 self.gbuffer = Some(gbuffer::GbufferPass::new(&self.device, &self.prepass));
+                self.deferred = Some(deferred::DeferredPass::new(&self.device, &self.forward));
             }
         } else if !self.backend.is_stale(self.extents()) {
             return;
@@ -3335,6 +3340,7 @@ impl VulkanRenderer {
             oit: &self.oit,
             prepass: &self.prepass,
             gbuffer: self.gbuffer.as_ref(),
+            deferred: self.deferred.as_ref(),
             refraction: &self.refraction,
             shadow: &self.shadow,
             ssao: &self.ssao,
@@ -3805,6 +3811,7 @@ struct FrameRecord<'a> {
     prepass: &'a GeometryPrepass,
     /// Built once a frame has taken the deferred path.
     gbuffer: Option<&'a gbuffer::GbufferPass>,
+    deferred: Option<&'a deferred::DeferredPass>,
     refraction: &'a RefractionPass,
     shadow: &'a ShadowPass,
     ssao: &'a SsaoPass,
@@ -4963,6 +4970,70 @@ impl FrameRecord<'_> {
                     depth,
                     normal,
                 );
+            }
+            PassBody::DeferredStencil => {
+                let ids = self
+                    .frame
+                    .ids
+                    .gbuffer
+                    .expect("the graph scheduled the stencil with no G-buffer");
+                self.deferred
+                    .expect("a deferred frame builds its lighting")
+                    .record_stencil(
+                        self.device,
+                        encoder,
+                        self.render_extent,
+                        self.table.texture(ids.surface),
+                    );
+            }
+            PassBody::DeferredLighting => {
+                let ids = self
+                    .frame
+                    .ids
+                    .gbuffer
+                    .expect("the graph scheduled the lighting with no G-buffer");
+                let prepass = self
+                    .frame
+                    .ids
+                    .prepass
+                    .expect("a deferred frame has the resolve's depth");
+                self.deferred
+                    .expect("a deferred frame builds its lighting")
+                    .record_lighting(
+                        self.device,
+                        encoder,
+                        self.render_extent,
+                        &self.forward_sets,
+                        self.frame_uniforms
+                            .expect("a deferred frame uploads the prepass's camera"),
+                        deferred::GbufferViews {
+                            depth: self.table.texture(prepass.depth),
+                            normal: self.table.texture(ids.normal),
+                            albedo: self.table.texture(ids.albedo),
+                            surface: self.table.texture(ids.surface),
+                        },
+                    );
+            }
+            PassBody::DeferredComposite => {
+                let ids = self
+                    .frame
+                    .ids
+                    .gbuffer
+                    .expect("the graph scheduled the composite with no G-buffer");
+                let specular = self
+                    .frame
+                    .ids
+                    .deferred_specular
+                    .expect("the composite without the specular light");
+                self.deferred
+                    .expect("a deferred frame builds its lighting")
+                    .record_composite(
+                        self.device,
+                        encoder,
+                        self.render_extent,
+                        self.table.texture(ids.emissive),
+                        self.table.texture(specular),
+                    );
             }
             PassBody::Forward => {
                 // One question, asked once: the graph decided which render

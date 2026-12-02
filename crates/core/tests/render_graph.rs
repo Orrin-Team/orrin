@@ -1468,10 +1468,11 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
 /// cull; and the resolve that writes the prepass's depth and material from it
 /// runs before every pass that reads either. The passes after it read the
 /// G-buffer's normal and motion in the prepass's place, so those have to
-/// follow the basepass, and nothing but the basepass may write the G-buffer or
-/// the resolve the two images it owns — a second writer would be a pass that
-/// could put a depth under the forward pass's `EQUAL` test that the G-buffer
-/// does not have.
+/// follow the basepass, and nothing but the resolve may write the two images
+/// it owns — a second writer would be a pass that could put a depth under the
+/// blended queues' test that the G-buffer does not have. The G-buffer itself
+/// has exactly two writers after the basepass: the stencil, into the depth
+/// target's stencil, and the lighting, onto the emissive.
 #[test]
 fn the_basepass_replaces_the_prepass_and_the_resolve_runs_before_its_readers() {
     use orrin_core::gfx::graph::Access;
@@ -1544,8 +1545,13 @@ fn the_basepass_replaces_the_prepass_and_the_resolve_runs_before_its_readers() {
                 }
             }
             if gbuffer_images.contains(&resource) && name != "basepass" {
+                let later_writer = match name {
+                    "deferred_stencil" => resource == gbuffer.depth,
+                    "deferred_lighting" => resource == gbuffer.emissive,
+                    _ => false,
+                };
                 assert!(
-                    !access.is_write(),
+                    !access.is_write() || later_writer,
                     "{name} writes {}",
                     graph.resource_name(resource)
                 );
@@ -1554,7 +1560,7 @@ fn the_basepass_replaces_the_prepass_and_the_resolve_runs_before_its_readers() {
         }
     }
     for expected in [
-        "forward",
+        "deferred_lighting",
         "oit_accumulate",
         "refraction_draw",
         "ssao_resolve",
@@ -1598,6 +1604,123 @@ fn the_basepass_replaces_the_prepass_and_the_resolve_runs_before_its_readers() {
             .iter()
             .all(|&pass| !["basepass", "deferred_resolve"].contains(&forward.graph.pass_name(pass)))
     );
+}
+
+/// The deferred frame lights its opaque surfaces in three nodes and has no
+/// forward pass: the stencil is written after the basepass and before the
+/// lighting that tests it; the lighting follows everything it reads — the
+/// shadows, the occlusion, the contact shadows, the volumes and the gather;
+/// and the composite follows the lighting and comes before the first pass that
+/// reads the lit frame. The G-buffer's depth goes from written to
+/// stencil-written to sampled by the resolve to a read-only attachment, which
+/// is the order the stencil has to be complete in before anything tests it.
+#[test]
+fn the_deferred_lighting_runs_between_its_inputs_and_the_lit_frames_readers() {
+    use orrin_core::gfx::graph::ImageLayout;
+    let config = FrameConfig {
+        deferred: true,
+        shadow_atlas: 4096,
+        contact_shadows: true,
+        ray_tracing: true,
+        gi_probes: 16,
+        gi_gather: 2,
+        transparency: true,
+        refraction: true,
+        ssr: true,
+        volumetric_fog: true,
+        ..reference_config(false, true)
+    };
+    let frame = declare(config).unwrap();
+    let graph = &frame.graph;
+    assert!(graph.culled().is_empty(), "{graph}");
+    let order: Vec<&str> = graph
+        .order()
+        .iter()
+        .map(|&pass| graph.pass_name(pass))
+        .collect();
+    let at = |name: &str| {
+        order
+            .iter()
+            .position(|&pass| pass == name)
+            .unwrap_or_else(|| panic!("{name} was not scheduled:\n{order:?}"))
+    };
+    assert!(!order.contains(&"forward"), "{order:?}");
+    for before in [
+        "basepass",
+        "deferred_resolve",
+        "shadows",
+        "ssao_blur",
+        "contact_shadows",
+        "gi_update",
+        "gi_gather_upscale",
+    ] {
+        assert!(at(before) < at("deferred_lighting"), "{before}: {order:?}");
+    }
+    assert!(at("basepass") < at("deferred_stencil"), "{order:?}");
+    assert!(
+        at("deferred_stencil") < at("deferred_lighting"),
+        "{order:?}"
+    );
+    assert!(
+        at("deferred_lighting") < at("deferred_composite"),
+        "{order:?}"
+    );
+    for after in [
+        "ssr_source",
+        "oit_accumulate",
+        "refraction_scene",
+        "taa_resolve",
+        "tonemap",
+    ] {
+        assert!(at("deferred_composite") < at(after), "{after}: {order:?}");
+    }
+
+    let gbuffer = frame.ids.gbuffer.unwrap();
+    let layouts: Vec<(&str, ImageLayout)> = graph
+        .order()
+        .iter()
+        .enumerate()
+        .flat_map(|(slot, &pass)| {
+            graph
+                .barriers_before(slot)
+                .iter()
+                .filter(|barrier| barrier.resource == gbuffer.depth)
+                .map(move |barrier| (graph.pass_name(pass), barrier.new_layout))
+        })
+        .collect();
+    assert_eq!(
+        layouts,
+        [
+            ("basepass", ImageLayout::DepthStencilAttachmentOptimal),
+            (
+                "deferred_stencil",
+                ImageLayout::DepthReadOnlyStencilAttachmentOptimal
+            ),
+            ("deferred_resolve", ImageLayout::ShaderReadOnlyOptimal),
+            (
+                "deferred_lighting",
+                ImageLayout::DepthStencilReadOnlyOptimal
+            ),
+        ]
+    );
+
+    for forward in [
+        reference_config(false, true),
+        FrameConfig {
+            deferred: false,
+            ..config
+        },
+    ] {
+        let forward = declare(forward).unwrap();
+        assert!(forward.ids.deferred_specular.is_none());
+        assert!(
+            forward
+                .graph
+                .order()
+                .iter()
+                .all(|&pass| !forward.graph.pass_name(pass).starts_with("deferred"))
+        );
+    }
 }
 
 /// The skin pass writes the arena's vertex streams, so it has to run before

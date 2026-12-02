@@ -174,6 +174,9 @@ pub enum StencilCompare {
     /// Against the reference, under the compare mask: how a pass runs over
     /// the pixels of one shading model and no other.
     Equal,
+    /// Against the reference, under the compare mask: how a pass skips the
+    /// pixels nothing was rasterised into, whose model is zero.
+    NotEqual,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

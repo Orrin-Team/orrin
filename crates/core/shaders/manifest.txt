@@ -6,7 +6,10 @@ color_pyramid_comp compute color_pyramid.comp
 contact_shadows_frag fragment contact_shadows.frag
 cull_comp compute cull.comp
 cull_reset_comp compute cull_reset.comp
+deferred_composite_frag fragment deferred_composite.frag
+deferred_light_frag fragment deferred_light.frag
 deferred_resolve_frag fragment deferred_resolve.frag
+deferred_stencil_frag fragment deferred_stencil.frag
 dof_composite_comp compute dof_composite.comp
 dof_gather_comp compute dof_gather.comp
 dof_prefilter_comp compute dof_prefilter.comp

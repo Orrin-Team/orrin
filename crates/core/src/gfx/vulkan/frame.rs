@@ -264,7 +264,10 @@ pub struct FrameConfig {
     ///
     /// Structural: the basepass takes the geometry prepass's place and a
     /// resolve writes the prepass images the G-buffer does not hold (see
-    /// `vulkan::gbuffer`). One sample, so `msaa` is off with it.
+    /// `vulkan::gbuffer`), and the opaque surfaces are lit by three nodes in
+    /// the forward pass's place (see `vulkan::deferred`). One sample, so `msaa`
+    /// is off with it, and no subsurface diffusion, whose input the forward
+    /// pass writes.
     ///
     /// [`RenderPath`]: crate::scene::RenderPath
     pub deferred: bool,
@@ -305,6 +308,13 @@ pub enum PassBody {
     Basepass,
     /// The prepass's depth and material targets, from the G-buffer.
     DeferredResolve,
+    /// Each pixel's shading model into the G-buffer's stencil.
+    DeferredStencil,
+    /// The G-buffer lit, a model at a time, into its emissive target and the
+    /// specular one.
+    DeferredLighting,
+    /// Those two summed into the lit frame.
+    DeferredComposite,
     /// Reduces the depth this frame rasterised to a max pyramid, for the *next*
     /// frame's cull to test against.
     OcclusionHiz,
@@ -493,6 +503,9 @@ pub struct FrameIds {
     pub prepass: Option<PrepassIds>,
     /// The G-buffer, in a deferred frame.
     pub gbuffer: Option<GbufferIds>,
+    /// The specular light the deferred lighting writes beside the diffuse it
+    /// adds onto the G-buffer's emissive.
+    pub deferred_specular: Option<ResourceId>,
     pub ssao: Option<SsaoIds>,
     /// The two pyramids occlusion culling carries across the frame boundary.
     /// `None` when the frame does not test against depth, along with the build.
@@ -774,7 +787,8 @@ pub struct PrepassIds {
 }
 
 /// The G-buffer the basepass writes. See `vulkan::gbuffer` for what each
-/// holds; the stencil beside the depth is cleared and not yet read.
+/// holds; the stencil beside the depth is the shading model's, which
+/// `vulkan::deferred` writes and tests.
 #[derive(Clone, Copy, Debug)]
 pub struct GbufferIds {
     pub depth: ResourceId,
@@ -1804,7 +1818,12 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
     // which is what lets the whole effect sit here rather than in the composite
     // chain after shading, and is why it fogs blended and refractive surfaces at
     // their own depth instead of at the opaque depth behind them.
-    let fog = config.volumetric_fog.then(|| {
+    //
+    // A deferred frame does not fog its opaque surfaces, so there the volume
+    // is built only for the blended queues, which fog themselves.
+    let fogged =
+        config.volumetric_fog && (!config.deferred || config.transparency || config.refraction);
+    let fog = fogged.then(|| {
         // Entry `ShaderReadOnlyOptimal` states the steady state, which the
         // ping-pong guarantees: this leaves every frame in exactly that layout
         // and is the allocation the *history* names next frame. On the first
@@ -1892,7 +1911,8 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
     // Declared before the pass that writes them, because the forward pass has to
     // declare them as attachments: a second colour target and its resolve, in the
     // same shape as the frame's first pair, and only in a frame that diffuses.
-    let subsurface_targets = config.subsurface.then(|| {
+    // Never in a deferred one, which has no forward pass to write them.
+    let subsurface_targets = (config.subsurface && !config.deferred).then(|| {
         (
             msaa.map(|_| {
                 builder.create_image(
@@ -1904,62 +1924,122 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
         )
     });
 
-    let mut forward = indirect(
-        builder
-            .pass("forward", PassKind::Inline)
-            .arena(skin, ArenaRead::Shade)
-            .access(object_transforms, Access::StorageRead)
-            .access(instance_index, Access::StorageRead),
-        draw_commands,
-    );
-    if let Some(ssao) = ssao {
-        forward = forward.access(ssao.ao, Access::Sampled);
-    }
-    if let Some(mask) = contact_shadows {
-        forward = forward.access(mask, Access::Sampled);
-    }
-    if let Some(atlas) = shadow_atlas {
-        forward = forward.access(atlas, Access::Sampled);
-    }
-    if let Some(fog) = fog {
-        forward = forward.access(fog.volume, Access::Sampled);
-    }
-    forward = reads_gi(forward, gi);
-    if let Some(gather) = gather {
-        forward = forward.access(gather.irradiance, Access::Sampled);
-    }
-    forward = match msaa {
-        Some(msaa) => forward
-            .access(msaa.hdr, Access::ColorAttachment)
-            .access(msaa.depth, Access::DepthAttachment)
-            .access(hdr_color, Access::ResolveAttachment),
-        // One sample, so there is nothing to resolve from: shade straight into
-        // the image the resolve used to land in, and attach the depth the
-        // prepass wrote read-only. `DepthAttachmentRead` is the declaration that
-        // makes it legal for the passes after this one to keep sampling it —
-        // the image never leaves `DepthStencilReadOnlyOptimal`, which is the
-        // same contract `oit_accumulate` and `refraction_draw` already sign.
-        None => forward.access(hdr_color, Access::ColorAttachment).access(
-            prepass
-                .expect("a one-sample forward pass depth-tests against the prepass")
-                .depth,
-            Access::DepthAttachmentRead,
-        ),
+    let deferred_specular = match (gbuffer, prepass) {
+        (None, _) => {
+            let mut forward = indirect(
+                builder
+                    .pass("forward", PassKind::Inline)
+                    .arena(skin, ArenaRead::Shade)
+                    .access(object_transforms, Access::StorageRead)
+                    .access(instance_index, Access::StorageRead),
+                draw_commands,
+            );
+            if let Some(ssao) = ssao {
+                forward = forward.access(ssao.ao, Access::Sampled);
+            }
+            if let Some(mask) = contact_shadows {
+                forward = forward.access(mask, Access::Sampled);
+            }
+            if let Some(atlas) = shadow_atlas {
+                forward = forward.access(atlas, Access::Sampled);
+            }
+            if let Some(fog) = fog {
+                forward = forward.access(fog.volume, Access::Sampled);
+            }
+            forward = reads_gi(forward, gi);
+            if let Some(gather) = gather {
+                forward = forward.access(gather.irradiance, Access::Sampled);
+            }
+            forward = match msaa {
+                Some(msaa) => forward
+                    .access(msaa.hdr, Access::ColorAttachment)
+                    .access(msaa.depth, Access::DepthAttachment)
+                    .access(hdr_color, Access::ResolveAttachment),
+                // One sample, so there is nothing to resolve from: shade straight into
+                // the image the resolve used to land in, and attach the depth the
+                // prepass wrote read-only. `DepthAttachmentRead` is the declaration that
+                // makes it legal for the passes after this one to keep sampling it —
+                // the image never leaves `DepthStencilReadOnlyOptimal`, which is the
+                // same contract `oit_accumulate` and `refraction_draw` already sign.
+                None => forward.access(hdr_color, Access::ColorAttachment).access(
+                    prepass
+                        .expect("a one-sample forward pass depth-tests against the prepass")
+                        .depth,
+                    Access::DepthAttachmentRead,
+                ),
+            };
+            // Between the first colour attachment and its resolve in the render pass's
+            // own declaration order, but the graph does not care about order — only that
+            // an attachment declared here is one the framebuffer binds. `PassFramebuffers`
+            // is what keeps the two lists in step.
+            if let Some((msaa_diffusible, diffusible)) = subsurface_targets {
+                forward = match msaa_diffusible {
+                    Some(msaa_diffusible) => forward
+                        .access(msaa_diffusible, Access::ColorAttachment)
+                        .access(diffusible, Access::ResolveAttachment),
+                    None => forward.access(diffusible, Access::ColorAttachment),
+                };
+            }
+            let id = forward.build();
+            record(id, PassBody::Forward, &mut bodies);
+            None
+        }
+        // The forward pass's lighting of the opaque surfaces, from the
+        // G-buffer: see `vulkan::deferred`. The stencil is written after the
+        // basepass by registration, and every reader of the depth follows it.
+        (Some(gbuffer), Some(prepass)) => {
+            let id = builder
+                .pass("deferred_stencil", PassKind::Inline)
+                .access(gbuffer.surface, Access::Sampled)
+                .access(gbuffer.depth, Access::StencilAttachment)
+                .build();
+            record(id, PassBody::DeferredStencil, &mut bodies);
+
+            let specular = builder.create_image(
+                "deferred_specular",
+                ImageDesc::new(super::deferred::SPECULAR_FORMAT),
+            );
+            // What the forward pass reads to light an opaque surface, but the
+            // G-buffer and the resolve's depth in place of its geometry.
+            let mut lighting = builder
+                .pass("deferred_lighting", PassKind::Inline)
+                .access(prepass.depth, Access::Sampled)
+                .access(gbuffer.normal, Access::Sampled)
+                .access(gbuffer.albedo, Access::Sampled)
+                .access(gbuffer.surface, Access::Sampled);
+            if let Some(ssao) = ssao {
+                lighting = lighting.access(ssao.ao, Access::Sampled);
+            }
+            if let Some(mask) = contact_shadows {
+                lighting = lighting.access(mask, Access::Sampled);
+            }
+            if let Some(atlas) = shadow_atlas {
+                lighting = lighting.access(atlas, Access::Sampled);
+            }
+            lighting = reads_gi(lighting, gi);
+            if let Some(gather) = gather {
+                lighting = lighting.access(gather.irradiance, Access::Sampled);
+            }
+            let id = lighting
+                .access(gbuffer.emissive, Access::ColorAttachment)
+                .access(specular, Access::ColorAttachment)
+                .access(gbuffer.depth, Access::DepthAttachmentRead)
+                .build();
+            record(id, PassBody::DeferredLighting, &mut bodies);
+
+            let id = builder
+                .pass("deferred_composite", PassKind::Inline)
+                .access(gbuffer.emissive, Access::Sampled)
+                .access(specular, Access::Sampled)
+                .access(hdr_color, Access::ColorAttachment)
+                .access(gbuffer.depth, Access::DepthAttachmentRead)
+                .build();
+            record(id, PassBody::DeferredComposite, &mut bodies);
+
+            Some(specular)
+        }
+        (Some(_), None) => unreachable!("a G-buffer is declared only with the prepass"),
     };
-    // Between the first colour attachment and its resolve in the render pass's
-    // own declaration order, but the graph does not care about order — only that
-    // an attachment declared here is one the framebuffer binds. `PassFramebuffers`
-    // is what keeps the two lists in step.
-    if let Some((msaa_diffusible, diffusible)) = subsurface_targets {
-        forward = match msaa_diffusible {
-            Some(msaa_diffusible) => forward
-                .access(msaa_diffusible, Access::ColorAttachment)
-                .access(diffusible, Access::ResolveAttachment),
-            None => forward.access(diffusible, Access::ColorAttachment),
-        };
-    }
-    let id = forward.build();
-    record(id, PassBody::Forward, &mut bodies);
 
     // Immediately after shading and before everything that reads the lit frame.
     // Both halves of that placement are load-bearing: there is nothing to diffuse
@@ -2950,6 +3030,7 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
             bloom,
             prepass,
             gbuffer,
+            deferred_specular,
             ssao,
             occlusion: occlusion_ids,
             contact_shadows,
