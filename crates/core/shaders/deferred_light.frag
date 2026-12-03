@@ -2,8 +2,10 @@
 #extension GL_EXT_samplerless_texture_functions : require
 
 // Deferred lighting: a full-screen triangle over the pixels of one shading
-// model, which the stencil test picks out before this runs, lit by the lights
-// that reach each pixel's cluster. `gfx/vulkan/deferred.rs` is the design.
+// model, which the stencil test picks out before this runs, lit by the ambient
+// light and the sun or, in an `ORRIN_LOCAL_LIGHT` variant, by the one point or
+// spot light whose volume the stencil also says the pixel is inside.
+// `gfx/vulkan/deferred.rs` is the design.
 //
 // The lighting is the forward pass's for an opaque surface, read from the
 // G-buffer instead of the varyings: the same headers at the same bindings,
@@ -36,9 +38,14 @@ const float PI = 3.14159265359;
 #define ORRIN_POINT_LIGHTS_BINDING 2
 #define ORRIN_SPOT_LIGHTS_BINDING 3
 #include "lights.glsl"
-#define ORRIN_CLUSTERS_SET 0
-#define ORRIN_CLUSTERS_BINDING 4
-#include "clusters.glsl"
+
+#ifdef ORRIN_LOCAL_LIGHT
+// The light this draw adds: its row in the point or the spot lights.
+layout(push_constant) uniform Push {
+    uint light;
+    uint spot;
+} push;
+#endif
 
 #include "material.glsl"
 layout(set = 1, binding = 0, std430) readonly buffer Materials {
@@ -101,7 +108,7 @@ vec3 gathered_irradiance(vec3 n) {
 #include "shadow_lookup.glsl"
 
 // The prepass's camera block, for where a pixel's depth puts it; the depth is
-// the resolve's copy, since the G-buffer's own is attached for the stencil.
+// the basepass's own, since the G-buffer's copy is attached for the stencil.
 layout(set = 5, binding = 0) uniform Frame {
     mat4 view;
     mat4 proj;
@@ -261,6 +268,50 @@ void add_light(
 #endif
 }
 
+#ifdef ORRIN_LOCAL_LIGHT
+// The forward pass's cluster loop for one point light, as a function.
+void add_point_light(
+    PointLight light, Surface s, vec3 P, uint channels, bool scatters,
+    inout vec3 diffuse, inout vec3 specular
+) {
+    if ((floatBitsToUint(light.shadow.z) & channels) == 0u) return;
+    vec3 to_light = light.position.xyz - P;
+    float dist = length(to_light);
+    float atten = attenuate(dist, light.position.w);
+    if (atten <= 0.0) return;
+    vec3 L = to_light / max(dist, 1e-4);
+    if (!scatters && dot(s.N, L) <= 0.0) return;
+    vec3 radiance = light.color.rgb * light.color.w * atten;
+    float back_shadow = scatters
+        ? point_shadow(light, P - s.N * s.thickness, -s.N, L)
+        : 1.0;
+    add_light(s, L, radiance, point_shadow(light, P, s.N, L), back_shadow, diffuse, specular);
+}
+
+// And for one spot.
+void add_spot_light(
+    SpotLight light, Surface s, vec3 P, uint channels, bool scatters,
+    inout vec3 diffuse, inout vec3 specular
+) {
+    if ((floatBitsToUint(light.params.w) & channels) == 0u) return;
+    vec3 to_light = light.position.xyz - P;
+    float dist = length(to_light);
+    float atten = attenuate(dist, light.position.w);
+    if (atten <= 0.0) return;
+    vec3 L = to_light / max(dist, 1e-4);
+    if (!scatters && dot(s.N, L) <= 0.0) return;
+    atten *= cone_falloff(light, L);
+    if (atten <= 0.0) return;
+    vec3 radiance = light.color.rgb * light.color.w * atten;
+    int face = int(light.params.y);
+    float shadow = face < 0 ? 1.0 : atlas_shadow(face, P, s.N, L);
+    float back_shadow = (face < 0 || !scatters)
+        ? 1.0
+        : atlas_shadow(face, P - s.N * s.thickness, -s.N, L);
+    add_light(s, L, radiance, shadow, back_shadow, diffuse, specular);
+}
+#endif
+
 void main() {
     ivec2 pixel = ivec2(gl_FragCoord.xy);
     vec2 uv = gl_FragCoord.xy * lighting.viewport.zw;
@@ -282,6 +333,18 @@ void main() {
     // below let its lights by, as `shade_surface`'s do.
     const bool scatters = MODEL_LOBE == MATERIAL_SUBSURFACE;
 
+#ifdef ORRIN_LOCAL_LIGHT
+    vec3 diffuse = vec3(0.0);
+    vec3 specular = vec3(0.0);
+    // The debug view of the bounced light shows no direct light.
+    if (gi.frame.z != 1u) {
+        if (push.spot != 0u) {
+            add_spot_light(spot_lights[push.light], s, P, channels, scatters, diffuse, specular);
+        } else {
+            add_point_light(point_lights[push.light], s, P, channels, scatters, diffuse, specular);
+        }
+    }
+#else
     float ao = texture(u_ao, uv).r;
     float contact = texture(u_contact_shadow, uv).r;
 
@@ -342,49 +405,7 @@ void main() {
         float back_shadow = scatters ? back_sun_shadow(P, s.N, L, view_dist, s.thickness) : 1.0;
         add_light(s, L, radiance, shadow, back_shadow, diffuse, specular);
     }
-
-    // Where the draft's per-light stencil volumes go: this loop takes every
-    // light the pixel's cluster lists, as the forward pass does.
-    float view_depth = dot(P - lighting.camera_pos.xyz, lighting.view_forward.xyz);
-    uvec4 cluster = cluster_ranges[light_cluster(gl_FragCoord.xy, view_depth)];
-
-    for (uint k = 0u; k < cluster.y; ++k) {
-        PointLight light = point_lights[cluster_lights[cluster.x + k]];
-        if ((floatBitsToUint(light.shadow.z) & channels) == 0u) continue;
-        vec3 to_light = light.position.xyz - P;
-        float dist = length(to_light);
-        float atten = attenuate(dist, light.position.w);
-        if (atten <= 0.0) continue;
-        vec3 L = to_light / max(dist, 1e-4);
-        if (!scatters && dot(s.N, L) <= 0.0) continue;
-        vec3 radiance = light.color.rgb * light.color.w * atten;
-        float back_shadow = scatters
-            ? point_shadow(light, P - s.N * s.thickness, -s.N, L)
-            : 1.0;
-        add_light(
-            s, L, radiance, point_shadow(light, P, s.N, L), back_shadow, diffuse, specular
-        );
-    }
-
-    for (uint k = 0u; k < cluster.w; ++k) {
-        SpotLight light = spot_lights[cluster_lights[cluster.z + k]];
-        if ((floatBitsToUint(light.params.w) & channels) == 0u) continue;
-        vec3 to_light = light.position.xyz - P;
-        float dist = length(to_light);
-        float atten = attenuate(dist, light.position.w);
-        if (atten <= 0.0) continue;
-        vec3 L = to_light / max(dist, 1e-4);
-        if (!scatters && dot(s.N, L) <= 0.0) continue;
-        atten *= cone_falloff(light, L);
-        if (atten <= 0.0) continue;
-        vec3 radiance = light.color.rgb * light.color.w * atten;
-        int face = int(light.params.y);
-        float shadow = face < 0 ? 1.0 : atlas_shadow(face, P, s.N, L);
-        float back_shadow = (face < 0 || !scatters)
-            ? 1.0
-            : atlas_shadow(face, P - s.N * s.thickness, -s.N, L);
-        add_light(s, L, radiance, shadow, back_shadow, diffuse, specular);
-    }
+#endif
 
     // Zero alpha, so the additive blend leaves the subsurface radius the
     // basepass wrote beside the emissive as it was.

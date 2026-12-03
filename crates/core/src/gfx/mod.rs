@@ -6,6 +6,7 @@ pub mod graph;
 pub mod headless;
 pub mod images;
 pub mod light_grid;
+pub mod light_volumes;
 #[cfg(target_os = "macos")]
 pub mod metal;
 pub mod probes;

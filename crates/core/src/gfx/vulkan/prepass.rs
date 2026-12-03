@@ -23,9 +23,9 @@
 
 use crate::gfx::format::SampleCount;
 use crate::gfx::rhi::{
-    BindGroupId, Binding, BindingResource, Blend, BlockKind, BufferId, CullMode, DepthTest, Device,
-    Encoder, GraphicsPipelineDesc, PipelineId, SamplerDesc, SamplerId, TextureViewId, Topology,
-    Viewport,
+    BindGroupId, Binding, BindingResource, Blend, BlockKind, BufferId, ColorWrites, CullMode,
+    DepthTest, Device, Encoder, GraphicsPipelineDesc, PipelineId, SamplerDesc, SamplerId,
+    TextureViewId, Topology, Viewport,
 };
 use crate::gfx::shaders::ShaderId;
 use crate::gfx::{PositionVertex, SurfaceVertex};
@@ -115,7 +115,7 @@ fn pipeline_desc(
         immutable_samplers: &[],
         blend: Blend::None,
         topology: Topology::Triangles,
-        mask_extra_attachments: false,
+        color_writes: ColorWrites::All,
         attachment_blends: &[],
         layout_from: None,
         layout_prefix_from: None,

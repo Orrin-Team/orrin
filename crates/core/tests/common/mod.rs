@@ -135,6 +135,22 @@ fn lobe_row(render_path: RenderPath) -> CaptureSettings {
     }
 }
 
+/// From inside the blue lamp's reach, by the rig's corner, toward the red lamp
+/// across the grid, whose reach it is outside of.
+fn light_volumes(render_path: RenderPath) -> CaptureSettings {
+    CaptureSettings {
+        shadows: true,
+        punctual_shadows: true,
+        render_path,
+        camera: Some(Camera {
+            position: Vec3::new(5.5, 1.8, 6.5),
+            target: Vec3::new(-4.0, 0.5, -4.0),
+            ..Camera::default()
+        }),
+        ..CaptureSettings::default()
+    }
+}
+
 /// Into the rooms scene's closed room, toward the thin wall, and into the
 /// room lit by its panel, from a corner; and down onto the red block on its
 /// white sheet in the courtyard, from the sunlit side.
@@ -418,6 +434,21 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
         // lighting to drop. The glass draws after both paths' opaque light.
         ("zoom-lobes", lobe_row(RenderPath::ForwardPlus)),
         ("deferred-zoom-lobes", lobe_row(RenderPath::Deferred)),
+        // Each lamp through a stencil volume of its own in the deferred one,
+        // held against the forward one, which it should match: the camera
+        // stands inside the blue lamp's reach, so that lamp's volume is cut by
+        // the near plane, and looks at the red lamp's pool and the cubes'
+        // shadows in it from outside its reach, with the green lamp's and the
+        // spot's edges in frame. The blue light on the floor at the bottom of
+        // the frame vanishing is the camera-inside case counted wrongly; a
+        // pool cut off by a hard-edged disc or rectangle where forward fades
+        // out is a volume or a scissor that clips the light's reach; a lamp
+        // missing everywhere is its faces' counts swapped.
+        ("light-volumes", light_volumes(RenderPath::ForwardPlus)),
+        (
+            "deferred-light-volumes",
+            light_volumes(RenderPath::Deferred),
+        ),
         // The sun alone from twenty metres up and back, over the sphere rows:
         // the distance an editor camera sits at, where a shadow's edge is read
         // from the sun's third view and its texels are several pixels each.

@@ -131,8 +131,9 @@ fn depth_written(target: TextureViewId, clear: f32) -> DepthAttachment {
     }
 }
 
-/// The G-buffer's depth: cleared to the far plane, written and kept, with its
-/// stencil cleared to zero (the sky's shading model) and kept beside it.
+/// The G-buffer's depth: every texel written by a full-screen draw and kept,
+/// with its stencil cleared to zero (the sky's shading model) and kept beside
+/// it.
 fn depth_stencil_written(target: TextureViewId) -> DepthAttachment {
     DepthAttachment {
         stencil: Some(StencilAttachment {
@@ -141,7 +142,7 @@ fn depth_stencil_written(target: TextureViewId) -> DepthAttachment {
             clear: 0,
             read_only: false,
         }),
-        ..depth_written(target, crate::gfx::depth::CLEAR)
+        ..depth_overwritten(target)
     }
 }
 
@@ -269,7 +270,14 @@ pub(super) fn rendering_info(
                     cleared(images.texture(gbuffer.emissive), [0.0; 4]),
                     cleared(images.texture(gbuffer.dual_normal), [0.5, 0.5, 0.5, 0.0]),
                 ],
-                depth: Some(depth_stencil_written(images.texture(gbuffer.depth))),
+                depth: Some(depth_written(
+                    images.texture(
+                        ids.prepass
+                            .expect("a basepass without the prepass's depth")
+                            .depth,
+                    ),
+                    crate::gfx::depth::CLEAR,
+                )),
             }
         }
         // One triangle over both targets, which `deferred_resolve.frag` writes
@@ -278,9 +286,10 @@ pub(super) fn rendering_info(
             let prepass = ids
                 .prepass
                 .expect("a resolve without the prepass it writes");
+            let gbuffer = ids.gbuffer.expect("a resolve without its G-buffer");
             RenderTargets {
                 colors: vec![overwritten(images.texture(prepass.material))],
-                depth: Some(depth_overwritten(images.texture(prepass.depth))),
+                depth: Some(depth_stencil_written(images.texture(gbuffer.depth))),
             }
         }
         // The G-buffer's depth with its stencil written under it, kept for the
@@ -294,6 +303,8 @@ pub(super) fn rendering_info(
         }
         // The diffuse light onto the emissive the basepass left, and the
         // specular onto zero, so a pixel no model's draw reaches holds none.
+        // The light volumes count into the stencil and leave it as they found
+        // it.
         PassBody::DeferredLighting => {
             let gbuffer = ids.gbuffer.expect("the lighting without its G-buffer");
             let specular = ids
@@ -304,7 +315,7 @@ pub(super) fn rendering_info(
                     drawn_over(images.texture(gbuffer.emissive)),
                     cleared(images.texture(specular), [0.0; 4]),
                 ],
-                depth: Some(depth_stencil_borrowed(images.texture(gbuffer.depth))),
+                depth: Some(depth_stencil_marked(images.texture(gbuffer.depth))),
             }
         }
         // Cleared to the background the forward pass clears to, which is what

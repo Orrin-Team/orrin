@@ -342,6 +342,9 @@ pub struct VulkanRenderer {
     /// Which punctual lights can reach each cluster of this frame's view, binned
     /// before the forward pass uploads them. See `gfx::clusters`.
     light_clusters: crate::gfx::clusters::LightClusters,
+    /// The point and spot lights a deferred frame lights through stencil
+    /// volumes, planned beside the clusters. See `gfx::light_volumes`.
+    light_volumes: crate::gfx::light_volumes::LightVolumes,
     /// Debug lines, recorded into the forward pass. Fed only through
     /// `render_with_overlay`.
     line: LinePass,
@@ -971,6 +974,7 @@ impl VulkanRenderer {
             shadow_plan: Arc::new(ShadowPlan::default()),
             shadow_atlas_fresh: false,
             light_clusters: Default::default(),
+            light_volumes: Default::default(),
             line,
             gizmo,
             outline,
@@ -3227,6 +3231,18 @@ impl VulkanRenderer {
                 camera.far,
             );
         }
+        if self.frame.ids.gbuffer.is_some() {
+            profile_scope!("light volumes");
+            let extent = self.backend.extent();
+            let aspect = extent[0] as f32 / extent[1].max(1) as f32;
+            self.light_volumes.plan(
+                lighting,
+                camera.view(),
+                camera.projection(aspect),
+                camera.near,
+                camera.far,
+            );
+        }
 
         // Built before the walk rather than inside the forward pass's body,
         // because two passes bind these five: the forward pass and the
@@ -3341,6 +3357,7 @@ impl VulkanRenderer {
             prepass: &self.prepass,
             gbuffer: self.gbuffer.as_ref(),
             deferred: self.deferred.as_ref(),
+            light_volumes: &self.light_volumes.volumes,
             refraction: &self.refraction,
             shadow: &self.shadow,
             ssao: &self.ssao,
@@ -3812,6 +3829,8 @@ struct FrameRecord<'a> {
     /// Built once a frame has taken the deferred path.
     gbuffer: Option<&'a gbuffer::GbufferPass>,
     deferred: Option<&'a deferred::DeferredPass>,
+    /// This frame's planned volumes, in a deferred frame.
+    light_volumes: &'a [crate::gfx::light_volumes::LightVolume],
     refraction: &'a RefractionPass,
     shadow: &'a ShadowPass,
     ssao: &'a SsaoPass,
@@ -4896,13 +4915,18 @@ impl FrameRecord<'_> {
                     .ids
                     .gbuffer
                     .expect("the graph scheduled the resolve with no G-buffer");
+                let prepass = self
+                    .frame
+                    .ids
+                    .prepass
+                    .expect("a deferred frame has the basepass's depth");
                 self.gbuffer
                     .expect("a deferred frame builds its basepass")
                     .record_resolve(
                         self.device,
                         encoder,
                         self.render_extent,
-                        self.table.texture(ids.depth),
+                        self.table.texture(prepass.depth),
                         self.table.texture(ids.albedo),
                         self.table.texture(ids.surface),
                     );
@@ -4999,7 +5023,7 @@ impl FrameRecord<'_> {
                     .frame
                     .ids
                     .prepass
-                    .expect("a deferred frame has the resolve's depth");
+                    .expect("a deferred frame has the basepass's depth");
                 self.deferred
                     .expect("a deferred frame builds its lighting")
                     .record_lighting(
@@ -5017,6 +5041,8 @@ impl FrameRecord<'_> {
                             dual_normal: self.table.texture(ids.dual_normal),
                         },
                         self.frame.ids.subsurface.is_some(),
+                        self.light_volumes,
+                        self.view.view_proj,
                     );
             }
             PassBody::DeferredComposite => {
@@ -5034,7 +5060,7 @@ impl FrameRecord<'_> {
                     .frame
                     .ids
                     .prepass
-                    .expect("a deferred frame has the resolve's depth");
+                    .expect("a deferred frame has the basepass's depth");
                 self.deferred
                     .expect("a deferred frame builds its lighting")
                     .record_composite(

@@ -23,8 +23,9 @@ use glam::{Mat3, Mat4, Vec3};
 use crate::gfx::format::{Format, SampleCount};
 use crate::gfx::graph::ImageUsage;
 use crate::gfx::rhi::{
-    Binding, BindingResource, BufferId, DepthTest, Device, Encoder, GraphicsPipelineDesc,
-    PipelineId, SamplerDesc, SamplerId, TextureDesc, TextureDimension, TextureViewId, Viewport,
+    Binding, BindingResource, BufferId, ColorWrites, DepthTest, Device, Encoder,
+    GraphicsPipelineDesc, PipelineId, SamplerDesc, SamplerId, TextureDesc, TextureDimension,
+    TextureViewId, Viewport,
 };
 use crate::gfx::sh::{self, SH9};
 use crate::gfx::shaders::ShaderId;
@@ -161,8 +162,8 @@ impl EnvironmentPass {
                 // output, and the subsurface target shape has two. The sky covers
                 // most of the frame, so an undeclared output left unmasked would
                 // be undefined data sitting under every blur tap near a
-                // silhouette — see `GraphicsPipelineDesc::mask_extra_attachments`.
-                mask_extra_attachments: true,
+                // silhouette — see `ColorWrites::First`.
+                color_writes: ColorWrites::First,
                 ..skybox_desc(&targets.colors(msaa, subsurface))
             })
         };

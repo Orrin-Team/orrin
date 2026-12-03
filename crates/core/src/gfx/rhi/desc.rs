@@ -115,6 +115,7 @@ pub struct VertexStream {
 pub enum CullMode {
     None,
     Back,
+    Front,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -184,15 +185,16 @@ pub enum StencilOp {
     Keep,
     /// Write the reference, under the write mask.
     Replace,
+    /// Add one, wrapping to zero past the top, under the write mask: a write
+    /// mask of the low bits makes them a counter that wraps within itself.
+    IncrementWrap,
+    /// Take one away, wrapping to the top below zero, under the write mask.
+    DecrementWrap,
 }
 
-/// The stencil test, the same for both faces. The reference is not part of
-/// it: it is set per draw with [`Encoder::set_stencil_reference`], so one
-/// pipeline serves every value it is compared against or writes.
-///
-/// [`Encoder::set_stencil_reference`]: super::Encoder::set_stencil_reference
+/// What one face's stencil test compares and does.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct StencilTest {
+pub struct StencilFace {
     pub compare: StencilCompare,
     /// Both tests passed.
     pub pass: StencilOp,
@@ -200,10 +202,48 @@ pub struct StencilTest {
     pub fail: StencilOp,
     /// The stencil test passed and the depth test failed.
     pub depth_fail: StencilOp,
+}
+
+/// The stencil test: a face of its own for front- and back-facing triangles,
+/// which a volume counted by its depth failures needs, under masks both share.
+/// The reference is not part of it: it is set per draw with
+/// [`Encoder::set_stencil_reference`], so one pipeline serves every value it
+/// is compared against or writes.
+///
+/// [`Encoder::set_stencil_reference`]: super::Encoder::set_stencil_reference
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct StencilTest {
+    pub front: StencilFace,
+    pub back: StencilFace,
     /// The bits the comparison reads.
     pub compare_mask: u8,
     /// The bits a write may change.
     pub write_mask: u8,
+}
+
+impl StencilTest {
+    /// The same test on both faces.
+    pub fn both(face: StencilFace, compare_mask: u8, write_mask: u8) -> Self {
+        Self {
+            front: face,
+            back: face,
+            compare_mask,
+            write_mask,
+        }
+    }
+}
+
+/// Which colour attachments a pipeline writes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ColorWrites {
+    All,
+    /// Only the first. For a pass that shares a render pass whose later
+    /// attachments belong to someone else and whose shader declares one
+    /// output: an undeclared output left unmasked is undefined data.
+    First,
+    /// None, for a draw whose whole purpose is the stencil it writes in a pass
+    /// whose colour attachments its neighbours draw into.
+    None,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -241,10 +281,7 @@ pub struct GraphicsPipelineDesc<'a> {
     pub immutable_samplers: &'a [(u32, u32, SamplerId)],
     pub blend: Blend,
     pub topology: Topology,
-    /// Write only the first colour attachment. For a pass that shares a render
-    /// pass whose later attachments belong to someone else and whose shader
-    /// declares one output: an undeclared output left unmasked is undefined data.
-    pub mask_extra_attachments: bool,
+    pub color_writes: ColorWrites,
     /// Blend per colour attachment, overriding `blend` where non-empty.
     pub attachment_blends: &'a [Blend],
     /// Use this pipeline's whole layout instead of deriving one, for a pipeline
@@ -278,7 +315,7 @@ impl<'a> GraphicsPipelineDesc<'a> {
             immutable_samplers: &[],
             blend: Blend::None,
             topology: Topology::Triangles,
-            mask_extra_attachments: false,
+            color_writes: ColorWrites::All,
             attachment_blends: &[],
             layout_from: None,
             layout_prefix_from: None,

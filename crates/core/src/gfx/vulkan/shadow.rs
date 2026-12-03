@@ -3,9 +3,9 @@ use crate::gfx::format::SampleCount;
 use crate::gfx::graph::ImageUsage;
 use crate::gfx::images::ImageEntry;
 use crate::gfx::rhi::{
-    BindGroupId, Binding, BindingResource, Blend, BlockKind, BufferId, CullMode, DepthCompare,
-    DepthTest, Device, Encoder, GraphicsPipelineDesc, PipelineId, SamplerId, TextureDesc,
-    TextureDimension, TextureViewId, Topology, Viewport,
+    BindGroupId, Binding, BindingResource, Blend, BlockKind, BufferId, ColorWrites, CullMode,
+    DepthCompare, DepthTest, Device, Encoder, GraphicsPipelineDesc, PipelineId, SamplerId,
+    TextureDesc, TextureDimension, TextureViewId, Topology, Viewport,
 };
 use crate::gfx::shaders::ShaderId;
 use crate::gfx::shadow_views::{AtlasRect, Layer, ShadowPlan, atlas_extent};
@@ -99,7 +99,7 @@ impl ShadowPass {
                 immutable_samplers: &[],
                 blend: Blend::None,
                 topology: Topology::Triangles,
-                mask_extra_attachments: false,
+                color_writes: ColorWrites::All,
                 attachment_blends: &[],
                 layout_from: None,
                 layout_prefix_from: None,

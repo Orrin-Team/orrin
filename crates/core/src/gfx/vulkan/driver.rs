@@ -62,10 +62,11 @@ use crate::gfx::Vertex;
 use crate::gfx::format::Format;
 use crate::gfx::rhi::{
     BindGroupId, Binding, BindingResource, Blend, BlockKind, BufferCopy, BufferDesc, BufferId,
-    ComputePipelineDesc, CullMode, DepthCompare, Encoder, Feature, GraphicsPipelineDesc, LoadOp,
-    MeshSpan, PipelineId, Pool, RayInstance, RenderTargets, SamplerDesc, SamplerId, ShaderModuleId,
-    ShaderRef, StencilCompare, StencilOp, StencilTest, StoreOp, TextureDesc, TextureDimension,
-    TextureViewId, Topology, VertexFormat, VertexStream, Viewport,
+    ColorWrites, ComputePipelineDesc, CullMode, DepthCompare, Encoder, Feature,
+    GraphicsPipelineDesc, LoadOp, MeshSpan, PipelineId, Pool, RayInstance, RenderTargets,
+    SamplerDesc, SamplerId, ShaderModuleId, ShaderRef, StencilCompare, StencilFace, StencilOp,
+    StencilTest, StoreOp, TextureDesc, TextureDimension, TextureViewId, Topology, VertexFormat,
+    VertexStream, Viewport,
 };
 use crate::gfx::shaders::{CompiledBindings, CompiledShader};
 
@@ -967,6 +968,7 @@ impl VkDriver {
                     cull_mode: match desc.cull {
                         CullMode::None => VkCullMode::None,
                         CullMode::Back => VkCullMode::Back,
+                        CullMode::Front => VkCullMode::Front,
                     },
                     depth_bias: desc.dynamic_depth_bias.then(DepthBiasState::default),
                     ..Default::default()
@@ -1006,7 +1008,12 @@ impl VkDriver {
                             .copied()
                             .unwrap_or(desc.blend);
                         attachment.blend = attachment_blend(blend);
-                        if desc.mask_extra_attachments && index > 0 {
+                        let written = match desc.color_writes {
+                            ColorWrites::All => true,
+                            ColorWrites::First => index == 0,
+                            ColorWrites::None => false,
+                        };
+                        if !written {
                             attachment.color_write_mask = ColorComponents::empty();
                         }
                     }
@@ -1383,19 +1390,20 @@ fn color_clear(format: VkFormat, clear: [f32; 4]) -> vulkano::format::ClearValue
     }
 }
 
-/// Both faces alike. The reference left here is a placeholder: the pipeline
-/// declares it dynamic.
+/// The reference left here is a placeholder: the pipeline declares it dynamic.
 fn stencil_state(test: StencilTest) -> StencilState {
     let op = |op: StencilOp| match op {
         StencilOp::Keep => VkStencilOp::Keep,
         StencilOp::Replace => VkStencilOp::Replace,
+        StencilOp::IncrementWrap => VkStencilOp::IncrementAndWrap,
+        StencilOp::DecrementWrap => VkStencilOp::DecrementAndWrap,
     };
-    let face = StencilOpState {
+    let face = |face: StencilFace| StencilOpState {
         ops: StencilOps {
-            fail_op: op(test.fail),
-            pass_op: op(test.pass),
-            depth_fail_op: op(test.depth_fail),
-            compare_op: match test.compare {
+            fail_op: op(face.fail),
+            pass_op: op(face.pass),
+            depth_fail_op: op(face.depth_fail),
+            compare_op: match face.compare {
                 StencilCompare::Always => CompareOp::Always,
                 StencilCompare::Equal => CompareOp::Equal,
                 StencilCompare::NotEqual => CompareOp::NotEqual,
@@ -1406,8 +1414,8 @@ fn stencil_state(test: StencilTest) -> StencilState {
         reference: 0,
     };
     StencilState {
-        front: face,
-        back: face,
+        front: face(test.front),
+        back: face(test.back),
     }
 }
 

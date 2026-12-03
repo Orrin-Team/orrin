@@ -15,7 +15,7 @@
 
 use crate::gfx::format::{Format, SampleCount};
 use crate::gfx::rhi::{
-    CullMode, DepthTest, Device, Encoder, GraphicsPipelineDesc, PipelineId, Topology,
+    ColorWrites, CullMode, DepthTest, Device, Encoder, GraphicsPipelineDesc, PipelineId, Topology,
     VertexAttribute, VertexFormat, VertexStream, Viewport,
 };
 use crate::gfx::shaders::ShaderId;
@@ -87,8 +87,8 @@ impl LinePass {
                 },
                 // Masked past the first attachment: this shader declares one
                 // output, and the subsurface target shape has two. See
-                // `GraphicsPipelineDesc::mask_extra_attachments`.
-                mask_extra_attachments: true,
+                // `ColorWrites::First`.
+                color_writes: ColorWrites::First,
                 ..line_desc(&targets.colors(msaa, subsurface), DEPTH_FORMAT)
             })
         };

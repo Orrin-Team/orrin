@@ -25,9 +25,9 @@ use super::convert::pixel_format;
 use super::{Held, MtlDriver, Shared, bind};
 use crate::gfx::format::SampleCount;
 use crate::gfx::rhi::{
-    Blend, ComputePipelineDesc, CullMode, DepthCompare, GraphicsPipelineDesc, PipelineId,
-    SamplerId, ShaderModuleId, ShaderRef, StencilCompare, StencilOp, StencilTest, Topology,
-    VertexFormat, VertexStream,
+    Blend, ColorWrites, ComputePipelineDesc, CullMode, DepthCompare, GraphicsPipelineDesc,
+    PipelineId, SamplerId, ShaderModuleId, ShaderRef, StencilCompare, StencilFace, StencilOp,
+    StencilTest, Topology, VertexFormat, VertexStream,
 };
 use crate::gfx::shaders::{CompiledShader, ShaderId, ShaderView, VERTEX_STREAM_BASE};
 
@@ -243,7 +243,12 @@ impl MtlDriver {
             }
             // The shader declares one output, and an undeclared one left
             // unmasked is undefined data under every blur tap near a silhouette.
-            if desc.mask_extra_attachments && index > 0 {
+            let written = match desc.color_writes {
+                ColorWrites::All => true,
+                ColorWrites::First => index == 0,
+                ColorWrites::None => false,
+            };
+            if !written {
                 attachment.setWriteMask(MTLColorWriteMask::empty());
             }
         }
@@ -283,9 +288,10 @@ impl MtlDriver {
                 stencil.setDepthWriteEnabled(test.write);
             }
             if let Some(test) = desc.stencil {
-                let face = stencil_descriptor(test);
-                stencil.setFrontFaceStencil(Some(&face));
-                stencil.setBackFaceStencil(Some(&face));
+                let front = stencil_descriptor(test, test.front);
+                let back = stencil_descriptor(test, test.back);
+                stencil.setFrontFaceStencil(Some(&front));
+                stencil.setBackFaceStencil(Some(&back));
             }
             self.device
                 .newDepthStencilStateWithDescriptor(&stencil)
@@ -315,6 +321,7 @@ impl MtlDriver {
             cull: match desc.cull {
                 CullMode::None => MTLCullMode::None,
                 CullMode::Back => MTLCullMode::Back,
+                CullMode::Front => MTLCullMode::Front,
             },
             topology: match desc.topology {
                 Topology::Triangles => MTLPrimitiveType::Triangle,
@@ -391,24 +398,27 @@ impl MtlDriver {
     }
 }
 
-/// One face's stencil test; the reference is the encoder's, set per draw.
-fn stencil_descriptor(test: StencilTest) -> Retained<MTLStencilDescriptor> {
+/// One face's stencil test under the masks both faces share; the reference is
+/// the encoder's, set per draw.
+fn stencil_descriptor(test: StencilTest, face: StencilFace) -> Retained<MTLStencilDescriptor> {
     let op = |op: StencilOp| match op {
         StencilOp::Keep => MTLStencilOperation::Keep,
         StencilOp::Replace => MTLStencilOperation::Replace,
+        StencilOp::IncrementWrap => MTLStencilOperation::IncrementWrap,
+        StencilOp::DecrementWrap => MTLStencilOperation::DecrementWrap,
     };
-    let face = MTLStencilDescriptor::new();
-    face.setStencilCompareFunction(match test.compare {
+    let descriptor = MTLStencilDescriptor::new();
+    descriptor.setStencilCompareFunction(match face.compare {
         StencilCompare::Always => MTLCompareFunction::Always,
         StencilCompare::Equal => MTLCompareFunction::Equal,
         StencilCompare::NotEqual => MTLCompareFunction::NotEqual,
     });
-    face.setStencilFailureOperation(op(test.fail));
-    face.setDepthFailureOperation(op(test.depth_fail));
-    face.setDepthStencilPassOperation(op(test.pass));
-    face.setReadMask(u32::from(test.compare_mask));
-    face.setWriteMask(u32::from(test.write_mask));
-    face
+    descriptor.setStencilFailureOperation(op(face.fail));
+    descriptor.setDepthFailureOperation(op(face.depth_fail));
+    descriptor.setDepthStencilPassOperation(op(face.pass));
+    descriptor.setReadMask(u32::from(test.compare_mask));
+    descriptor.setWriteMask(u32::from(test.write_mask));
+    descriptor
 }
 
 struct Factors {

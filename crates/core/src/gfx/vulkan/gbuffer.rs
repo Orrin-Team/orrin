@@ -9,7 +9,7 @@
 //!
 //! | target | format | holds |
 //! |---|---|---|
-//! | `gbuffer_depth` | D32 float + S8 | the camera's reversed depth (`gfx::depth`); the stencil is cleared to zero here, and carries the shading model in its high nibble once `deferred_stencil` has run, the low one kept for a light volume's count |
+//! | `gbuffer_depth` | D32 float + S8 | the resolve's copy of the basepass's reversed depth (`gfx::depth`), for the passes that test the stencil beside it; the stencil is cleared to zero there, carries the shading model in its high nibble once `deferred_stencil` has run, and a light volume's count in its low one while `deferred_lighting` draws |
 //! | `gbuffer_velocity` | RGBA16 float | `rg` the prepass's UV-space motion, `ba` reserved |
 //! | `gbuffer_normal` | RGB10A2 | `rgb` the view-space normal in the prepass's own encoding, `a` the object's first two light channels |
 //! | `gbuffer_albedo` | RGBA8 sRGB | `rgb` albedo after decals, `a` perceptual roughness |
@@ -51,19 +51,24 @@
 //! normal and motion are read by sampling `rgb` and `rg`, so the wider formats
 //! read the same values at better precision, and the frame names those
 //! G-buffer images in their place. The other two cannot be: the depth is
-//! attached by the forward, transparency and refraction passes, which need the
-//! D32 format their pipelines were built for, and the material target is `f0`,
-//! which nothing here stores. So a full-screen draw writes both, the depth
-//! through `gl_FragDepth` from a fetch of the G-buffer's — a copy to the bit,
-//! which the forward pass's `EQUAL` test requires.
+//! attached by the transparency and refraction passes, which need the D32
+//! format their pipelines were built for, and the material target is `f0`,
+//! which nothing here stores. So the basepass draws into the prepass's own
+//! depth, and a full-screen draw writes the material target and copies that
+//! depth into the G-buffer's depth-stencil target through `gl_FragDepth`, to
+//! the bit. The copy runs that way round because the stencil beside it is
+//! written after the resolve, by each light's volume (`vulkan::deferred`), and
+//! the render graph orders every read of an image after every write to it: a
+//! depth the resolve sampled could take no stencil written later.
 //!
 //! Built on the first frame that asks for the deferred path, so a session that
 //! never does compiles none of it.
 
 use crate::gfx::format::{Format, SampleCount};
 use crate::gfx::rhi::{
-    BindGroupId, Binding, BindingResource, Blend, BufferId, CullMode, DepthCompare, DepthTest,
-    Device, Encoder, GraphicsPipelineDesc, PipelineId, TextureViewId, Topology, Viewport,
+    BindGroupId, Binding, BindingResource, Blend, BufferId, ColorWrites, CullMode, DepthCompare,
+    DepthTest, Device, Encoder, GraphicsPipelineDesc, PipelineId, TextureViewId, Topology,
+    Viewport,
 };
 use crate::gfx::shaders::ShaderId;
 use crate::gfx::{PositionVertex, SurfaceVertex};
@@ -103,7 +108,7 @@ fn pipeline_desc(
         vertex: ShaderId::GbufferVert.into(),
         fragment,
         color_formats: &COLOR_FORMATS,
-        depth_format: Some(DEPTH_FORMAT),
+        depth_format: Some(PREPASS_DEPTH_FORMAT),
         vertex_streams: &[PositionVertex::STREAM, SurfaceVertex::STREAM],
         cull,
         depth_test: Some(DepthTest {
@@ -118,7 +123,7 @@ fn pipeline_desc(
         immutable_samplers: &[],
         blend: Blend::None,
         topology: Topology::Triangles,
-        mask_extra_attachments: false,
+        color_writes: ColorWrites::All,
         attachment_blends: &[],
         layout_from: None,
         layout_prefix_from: None,
@@ -141,7 +146,7 @@ impl GbufferPass {
             })
         };
         let resolve = device.create_graphics_pipeline(&GraphicsPipelineDesc {
-            depth_format: Some(PREPASS_DEPTH_FORMAT),
+            depth_format: Some(DEPTH_FORMAT),
             depth_test: Some(DepthTest {
                 write: true,
                 compare: DepthCompare::Always,
@@ -254,8 +259,8 @@ impl GbufferPass {
         }
     }
 
-    /// The full-screen draw that writes the prepass's depth and material
-    /// targets from the G-buffer.
+    /// The full-screen draw that writes the prepass's material target from the
+    /// G-buffer and the G-buffer's depth from `depth`, the basepass's.
     pub(super) fn record_resolve(
         &self,
         device: &Device,

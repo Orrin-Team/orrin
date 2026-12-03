@@ -23,9 +23,10 @@ use crate::gfx::format::{Format, SampleCount};
 use crate::gfx::graph::BufferUsage;
 use crate::gfx::rhi::MeshSpan;
 use crate::gfx::rhi::{
-    BindGroupId, Binding, BindingResource, Blend, BlockKind, BufferDesc, BufferId, CullMode,
-    DepthCompare, DepthTest, Device, Encoder, GraphicsPipelineDesc, MemoryLocation, PipelineId,
-    SamplerDesc, SamplerId, ShaderModuleId, ShaderRef, TextureViewId, Topology, Viewport,
+    BindGroupId, Binding, BindingResource, Blend, BlockKind, BufferDesc, BufferId, ColorWrites,
+    CullMode, DepthCompare, DepthTest, Device, Encoder, GraphicsPipelineDesc, MemoryLocation,
+    PipelineId, SamplerDesc, SamplerId, ShaderModuleId, ShaderRef, TextureViewId, Topology,
+    Viewport,
 };
 use crate::gfx::shaders::ShaderId;
 
@@ -802,7 +803,7 @@ impl ForwardPipelines {
 ///   narrower packed format directly.
 /// - **Diffusing** appends `SUBSURFACE_FORMAT` as a second colour target. The
 ///   skybox and the debug lines rasterise into these same shapes and write
-///   nothing to that attachment, which is what `GraphicsPipelineDesc::mask_extra_attachments` is for.
+///   nothing to that attachment, which is what `ColorWrites::First` is for.
 ///
 /// The depth format is the same in all four; what differs is what the pass does
 /// with it, and that is now a record-time decision rather than a property baked
@@ -1669,7 +1670,7 @@ fn pipeline_desc<'a>(
         immutable_samplers: samplers,
         blend: Blend::None,
         topology: Topology::Triangles,
-        mask_extra_attachments: false,
+        color_writes: ColorWrites::All,
         attachment_blends: &[],
         layout_from: None,
         layout_prefix_from: None,

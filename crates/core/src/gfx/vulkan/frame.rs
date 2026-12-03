@@ -1621,17 +1621,17 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
             .access(gbuffer.surface, Access::ColorAttachment)
             .access(gbuffer.emissive, Access::ColorAttachment)
             .access(gbuffer.dual_normal, Access::ColorAttachment)
-            .access(gbuffer.depth, Access::DepthAttachment)
+            .access(prepass.depth, Access::DepthAttachment)
             .build();
             record(id, PassBody::Basepass, &mut bodies);
 
             let id = builder
                 .pass("deferred_resolve", PassKind::Inline)
-                .access(gbuffer.depth, Access::Sampled)
+                .access(prepass.depth, Access::Sampled)
                 .access(gbuffer.albedo, Access::Sampled)
                 .access(gbuffer.surface, Access::Sampled)
                 .access(prepass.material, Access::ColorAttachment)
-                .access(prepass.depth, Access::DepthAttachment)
+                .access(gbuffer.depth, Access::DepthAttachment)
                 .build();
             record(id, PassBody::DeferredResolve, &mut bodies);
         }
@@ -2040,7 +2040,7 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
                 ImageDesc::new(super::deferred::SPECULAR_FORMAT),
             );
             // What the forward pass reads to light an opaque surface, but the
-            // G-buffer and the resolve's depth in place of its geometry.
+            // G-buffer and the basepass's depth in place of its geometry.
             let mut lighting = builder
                 .pass("deferred_lighting", PassKind::Inline)
                 .access(prepass.depth, Access::Sampled)
@@ -2061,10 +2061,12 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
             if let Some(gather) = gather {
                 lighting = lighting.access(gather.irradiance, Access::Sampled);
             }
+            // The stencil written, by each light's volume and back to zero by
+            // its lighting.
             let id = lighting
                 .access(gbuffer.emissive, Access::ColorAttachment)
                 .access(specular, Access::ColorAttachment)
-                .access(gbuffer.depth, Access::DepthAttachmentRead)
+                .access(gbuffer.depth, Access::StencilAttachment)
                 .build();
             record(id, PassBody::DeferredLighting, &mut bodies);
 

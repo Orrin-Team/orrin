@@ -1464,15 +1464,17 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
     ]
 }
 
-/// The deferred frame draws its geometry once, into the G-buffer, after the
-/// cull; and the resolve that writes the prepass's depth and material from it
-/// runs before every pass that reads either. The passes after it read the
-/// G-buffer's normal and motion in the prepass's place, so those have to
-/// follow the basepass, and nothing but the resolve may write the two images
-/// it owns — a second writer would be a pass that could put a depth under the
-/// blended queues' test that the G-buffer does not have. The G-buffer itself
-/// has exactly two writers after the basepass: the stencil, into the depth
-/// target's stencil, and the lighting, onto the emissive.
+/// The deferred frame draws its geometry once, into the G-buffer and the
+/// prepass's depth, after the cull; and the resolve that writes the prepass's
+/// material from it runs before every pass that reads that. The passes after
+/// it read the G-buffer's normal and motion in the prepass's place, so those
+/// have to follow the basepass, and nothing but the basepass may write the
+/// prepass's depth, nor anything but the resolve its material — a second
+/// writer would be a pass that could put a depth under the blended queues'
+/// test that the G-buffer does not have. The G-buffer itself has exactly these
+/// writers after the basepass: the resolve, which copies the depth into the
+/// depth-stencil target; the stencil and the lighting's light volumes, into
+/// that target's stencil; and the lighting, onto the emissive.
 #[test]
 fn the_basepass_replaces_the_prepass_and_the_resolve_runs_before_its_readers() {
     use orrin_core::gfx::graph::Access;
@@ -1515,7 +1517,10 @@ fn the_basepass_replaces_the_prepass_and_the_resolve_runs_before_its_readers() {
         assert!(image_desc(graph, name).is_none(), "{name} is declared");
     }
 
-    let written_by_resolve = [prepass.depth, prepass.material];
+    let owned = [
+        (prepass.depth, "basepass"),
+        (prepass.material, "deferred_resolve"),
+    ];
     let gbuffer_images = [
         gbuffer.depth,
         gbuffer.velocity,
@@ -1529,8 +1534,8 @@ fn the_basepass_replaces_the_prepass_and_the_resolve_runs_before_its_readers() {
     for (slot, &pass) in graph.order().iter().enumerate() {
         let name = graph.pass_name(pass);
         for &(resource, access) in graph.accesses(pass) {
-            if written_by_resolve.contains(&resource) {
-                if name == "deferred_resolve" {
+            if let Some(&(_, writer)) = owned.iter().find(|(owned, _)| *owned == resource) {
+                if name == writer {
                     assert!(access.is_write(), "{name} {access:?}");
                 } else {
                     assert!(
@@ -1538,17 +1543,16 @@ fn the_basepass_replaces_the_prepass_and_the_resolve_runs_before_its_readers() {
                         "{name} writes {}",
                         graph.resource_name(resource)
                     );
-                    assert!(
-                        slot > at("deferred_resolve"),
-                        "{name} reads before the resolve"
-                    );
+                    assert!(slot > at(writer), "{name} reads before {writer}");
                     readers.push(name);
                 }
             }
             if gbuffer_images.contains(&resource) && name != "basepass" {
                 let later_writer = match name {
-                    "deferred_stencil" => resource == gbuffer.depth,
-                    "deferred_lighting" => resource == gbuffer.emissive,
+                    "deferred_resolve" | "deferred_stencil" => resource == gbuffer.depth,
+                    "deferred_lighting" => {
+                        resource == gbuffer.emissive || resource == gbuffer.depth
+                    }
                     _ => false,
                 };
                 assert!(
@@ -1571,7 +1575,7 @@ fn the_basepass_replaces_the_prepass_and_the_resolve_runs_before_its_readers() {
     ] {
         assert!(
             readers.contains(&expected),
-            "{expected} does not read the resolve's images"
+            "{expected} does not read the prepass's images"
         );
     }
 
@@ -1612,9 +1616,10 @@ fn the_basepass_replaces_the_prepass_and_the_resolve_runs_before_its_readers() {
 /// lighting that tests it; the lighting follows everything it reads — the
 /// shadows, the occlusion, the contact shadows, the volumes and the gather;
 /// and the composite follows the lighting and comes before the first pass that
-/// reads the lit frame. The G-buffer's depth goes from written to
-/// stencil-written to sampled by the resolve to a read-only attachment, which
-/// is the order the stencil has to be complete in before anything tests it.
+/// reads the lit frame. The G-buffer's depth goes from written by the resolve's
+/// copy to stencil-written by the stencil and again by the light volumes under
+/// a read-only depth test, to a read-only attachment, which is the order the
+/// stencil has to be complete in before anything tests it; nothing samples it.
 #[test]
 fn the_deferred_lighting_runs_between_its_inputs_and_the_lit_frames_readers() {
     use orrin_core::gfx::graph::ImageLayout;
@@ -1692,14 +1697,20 @@ fn the_deferred_lighting_runs_between_its_inputs_and_the_lit_frames_readers() {
     assert_eq!(
         layouts,
         [
-            ("basepass", ImageLayout::DepthStencilAttachmentOptimal),
+            (
+                "deferred_resolve",
+                ImageLayout::DepthStencilAttachmentOptimal
+            ),
             (
                 "deferred_stencil",
                 ImageLayout::DepthReadOnlyStencilAttachmentOptimal
             ),
-            ("deferred_resolve", ImageLayout::ShaderReadOnlyOptimal),
             (
                 "deferred_lighting",
+                ImageLayout::DepthReadOnlyStencilAttachmentOptimal
+            ),
+            (
+                "deferred_composite",
                 ImageLayout::DepthStencilReadOnlyOptimal
             ),
         ]

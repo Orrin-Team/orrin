@@ -28,10 +28,11 @@ pub(crate) use pool::{Pool, has_retired};
 
 pub use desc::{
     Binding, BindingResource, Blend, BlockKind, BufferCopy, BufferDesc, ColorAttachment,
-    ComputePipelineDesc, CullMode, DepthAttachment, DepthCompare, DepthTest, Feature,
+    ColorWrites, ComputePipelineDesc, CullMode, DepthAttachment, DepthCompare, DepthTest, Feature,
     GeometryStream, GraphicsPipelineDesc, LoadOp, MemoryLocation, RayInstance, RenderTargets,
-    SamplerDesc, ShaderRef, StencilAttachment, StencilCompare, StencilOp, StencilTest, StoreOp,
-    TextureDesc, TextureDimension, Topology, VertexAttribute, VertexFormat, VertexStream, Viewport,
+    SamplerDesc, ShaderRef, StencilAttachment, StencilCompare, StencilFace, StencilOp, StencilTest,
+    StoreOp, TextureDesc, TextureDimension, Topology, VertexAttribute, VertexFormat, VertexStream,
+    Viewport,
 };
 
 use super::format::Format;
