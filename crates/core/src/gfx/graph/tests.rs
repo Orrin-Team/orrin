@@ -268,6 +268,36 @@ fn an_attachment_only_image_is_marked_memoryless() {
     assert!(created.usage.contains(ImageUsage::TRANSIENT_ATTACHMENT));
 }
 
+/// But one attached by a second pass after the first has to be kept between
+/// them, however it is attached: a depth the next pass tests against is lost
+/// if it never leaves tile memory.
+#[test]
+fn an_image_attached_by_two_passes_is_not_memoryless() {
+    let mut builder = GraphBuilder::new();
+    let target = builder.import_image(
+        "target",
+        image(),
+        ImageLayout::Undefined,
+        ImageLayout::PresentSrc,
+    );
+    let depth = builder.create_image("depth", ImageDesc::new(Format::D32Float));
+    builder
+        .pass("draw", PassKind::Inline)
+        .access(target, Access::ColorAttachment)
+        .access(depth, Access::DepthAttachment)
+        .build();
+    builder
+        .pass("test", PassKind::Inline)
+        .access(target, Access::ColorAttachment)
+        .access(depth, Access::DepthAttachmentRead)
+        .build();
+
+    let graph = compile(builder).unwrap();
+    let (_, created) = graph.transient_images().next().unwrap();
+    assert!(!created.memoryless);
+    assert!(!created.usage.contains(ImageUsage::TRANSIENT_ATTACHMENT));
+}
+
 #[test]
 fn a_write_then_read_produces_one_transition_and_one_dependency() {
     let mut builder = GraphBuilder::new();

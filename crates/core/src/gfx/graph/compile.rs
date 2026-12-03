@@ -16,8 +16,8 @@ use super::{
 pub struct TransientImage {
     pub desc: ImageDesc,
     pub usage: ImageUsage,
-    /// Every access is an attachment, so the image never leaves the render pass
-    /// that wrote it. On a tiler that means it can live in tile memory and cost
+    /// One pass touches it, only as an attachment, so the image never leaves
+    /// the render pass that wrote it. On a tiler that means it can live in tile memory and cost
     /// no DRAM at all — the property the MSAA color and depth targets rely on
     /// for the 4x HDR buffer to be affordable on Apple hardware.
     pub memoryless: bool,
@@ -778,8 +778,19 @@ fn derive_images(
         if accesses.is_empty() {
             continue;
         }
+        let touching = order
+            .iter()
+            .filter(|id| {
+                passes[id.index()]
+                    .accesses
+                    .iter()
+                    .any(|(resource, _)| resource.index() == index)
+            })
+            .count();
 
-        let memoryless = accesses.iter().all(|access| access.is_attachment());
+        // One pass, or the contents would have to outlive the render pass
+        // that wrote them, which tile memory cannot.
+        let memoryless = touching == 1 && accesses.iter().all(|access| access.is_attachment());
         let mut usage = accesses.iter().fold(ImageUsage::empty(), |usage, access| {
             usage | access.image_usage()
         });
