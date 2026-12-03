@@ -15,7 +15,7 @@
 //! material casts the shadow of its standard alpha (`gfx::surface`).
 //!
 //! **Built on first use.** Compiling the forward shader for a new attachment
-//! shape is tens of milliseconds a pipeline, and a surface shader has fifteen
+//! shape is tens of milliseconds a pipeline, and a surface shader has over a dozen
 //! possible twins of which a scene uses two or three. So loading builds the
 //! two every opaque material needs in the frame's current shape, which is also
 //! what proves an artifact builds at all; the rest are built before the first
@@ -79,6 +79,9 @@ pub(super) enum Twin {
     Basepass {
         masked: bool,
     },
+    /// The basepass's draw of what its depth prepass drew, under an equal
+    /// test. Never masked, since no cutout is prepassed.
+    Prepassed,
     Transparency,
     Refraction,
     MaterialPreview {
@@ -117,6 +120,7 @@ impl Twin {
             Twin::Prepass { masked: true } => ShaderId::PrepassFragMasked,
             Twin::Basepass { masked: false } => ShaderId::GbufferFrag,
             Twin::Basepass { masked: true } => ShaderId::GbufferFragMasked,
+            Twin::Prepassed => ShaderId::GbufferFrag,
             Twin::Transparency => ShaderId::OitFrag,
             Twin::Refraction => ShaderId::RefractionFrag,
             Twin::MaterialPreview { masked: false } => ShaderId::ForwardFrag,
@@ -325,7 +329,7 @@ impl SurfaceShaders {
     /// classes.
     pub(super) fn ensure(
         &mut self,
-        wants: impl Fn(u32) -> [Option<Twin>; 3],
+        wants: impl Fn(u32) -> [Option<Twin>; 4],
         build: &Builder<'_>,
     ) -> bool {
         let mut failed = false;
@@ -410,9 +414,13 @@ impl SurfaceShaders {
             self.forward = find(Twin::forward_family).map(group);
         }
         if self.prepass.is_none() {
-            self.prepass =
-                find(|twin| matches!(twin, Twin::Prepass { .. } | Twin::Basepass { .. }))
-                    .map(group);
+            self.prepass = find(|twin| {
+                matches!(
+                    twin,
+                    Twin::Prepass { .. } | Twin::Basepass { .. } | Twin::Prepassed
+                )
+            })
+            .map(group);
         }
         Some(SurfaceFrame {
             time,
@@ -553,6 +561,7 @@ mod tests {
             Twin::Prepass { masked: true },
             Twin::Basepass { masked: false },
             Twin::Basepass { masked: true },
+            Twin::Prepassed,
             Twin::Transparency,
             Twin::Refraction,
             Twin::MaterialPreview { masked: false },

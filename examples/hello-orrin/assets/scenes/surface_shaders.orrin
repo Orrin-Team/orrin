@@ -76,6 +76,8 @@ entity b9ca7a25-bcea-49bd-85eb-6af6357f70ec "Render Settings"
       thickness = 0.2
     decals
       enabled = true
+    deferred
+      prepass_size = 0.05
     dof
       enabled = false
       f_number = 2.8

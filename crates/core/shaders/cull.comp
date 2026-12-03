@@ -76,8 +76,18 @@ struct View {
     // The light channels the view takes casters from: its light's. An object
     // a light does not light casts nothing into its shadows.
     uint channels;
-    uint _padding[3];
+    // Which side of the cutoff the view keeps: SPLIT_NONE is at or above it;
+    // the camera's two halves on a deferred frame with a depth prepass are
+    // the large side, with FLAG_PREPASS counted large, and the rest. See
+    // `Split` in cull.rs.
+    uint split;
+    uint _padding[2];
 };
+
+const uint SPLIT_NONE = 0u;
+const uint SPLIT_LARGE = 1u;
+// Lock-stepped with `FLAG_PREPASS` in cull.rs.
+const uint FLAG_PREPASS = 8u;
 
 struct DrawCommand {
     uint index_count;
@@ -254,6 +264,7 @@ void main() {
     // every compare instead.
     bool measurable = all(lessThanEqual(bmin, bmax));
 
+    bool large = (instance.flags & FLAG_PREPASS) != 0u;
     bool wanted = true;
     if (measurable) {
         mat4 model = object_model(object);
@@ -272,13 +283,21 @@ void main() {
         // deep into it the caster stands, which its near plane measures.
         float depth = dot(view.planes[4].xyz, center) + view.planes[4].w;
         float cutoff = view.sweep_max.z + view.sweep_max.w * max(depth, 0.0);
-        wanted = wanted && 2.0 * max(extents.x, max(extents.y, extents.z)) >= cutoff;
-        // View 0 is the camera, and only the camera has a pyramid. A cascade or
-        // a light face keeps what the frustum kept: an object the eye cannot see
-        // still casts a shadow the eye can.
-        if (wanted && push.occlusion != 0u && view_index == 0u) {
+        bool above = 2.0 * max(extents.x, max(extents.y, extents.z)) >= cutoff;
+        large = large || above;
+        wanted = wanted
+            && (view.split == SPLIT_NONE ? above : large == (view.split == SPLIT_LARGE));
+        // View 0 is the camera, as are both halves of a split one, and only
+        // the camera has a pyramid. A cascade or a light face keeps what the
+        // frustum kept: an object the eye cannot see still casts a shadow the
+        // eye can.
+        if (wanted && push.occlusion != 0u && (view_index == 0u || view.split != SPLIT_NONE)) {
             wanted = !occluded(center, extents);
         }
+    } else if (view.split != SPLIT_NONE) {
+        // No size to split by, so large only when marked: in one half either
+        // way, never both.
+        wanted = large == (view.split == SPLIT_LARGE);
     }
     if (!wanted) {
         return;

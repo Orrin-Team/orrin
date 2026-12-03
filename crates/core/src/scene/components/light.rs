@@ -183,6 +183,11 @@ pub struct MeshLighting {
     /// shadow caster, only if they share one.
     pub channels: u32,
     pub shadows: ShadowCasting,
+    /// Drawn into the deferred path's depth prepass whatever its size on
+    /// screen, for what is small but hides much behind it. The forward path
+    /// ignores it.
+    #[reflect(default)]
+    pub always_prepass: bool,
 }
 
 impl Default for MeshLighting {
@@ -190,6 +195,7 @@ impl Default for MeshLighting {
         Self {
             channels: ALL_CHANNELS,
             shadows: ShadowCasting::Auto,
+            always_prepass: false,
         }
     }
 }

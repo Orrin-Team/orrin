@@ -1630,6 +1630,7 @@ mod tests {
             instance,
             channels: crate::scene::ALL_CHANNELS,
             shadows: Default::default(),
+            always_prepass: false,
         }
     }
 

@@ -163,6 +163,15 @@ fn depth_overwritten(target: TextureViewId) -> DepthAttachment {
     }
 }
 
+/// A depth attachment drawn into over what a pass before wrote, and kept: the
+/// basepass's after the deferred prepass.
+fn depth_drawn_over(target: TextureViewId) -> DepthAttachment {
+    DepthAttachment {
+        load: LoadOp::Load,
+        ..depth_written(target, crate::gfx::depth::CLEAR)
+    }
+}
+
 /// A depth attachment drawn into over what it already holds, and kept: a shadow
 /// atlas, most of whose tiles a frame leaves as they were.
 fn depth_kept(target: TextureViewId) -> DepthAttachment {
@@ -277,9 +286,22 @@ pub(super) fn rendering_info(
         // diffuse, for the same reason with the composite as a reader too;
         // one that does blurs it across the silhouette and masks its taps by
         // the zero radius the sky clears to.
+        // Depth alone, cleared to far, for the basepass to draw over.
+        PassBody::DeferredPrepass => RenderTargets {
+            colors: Vec::new(),
+            depth: Some(depth_written(
+                images.texture(ids.prepass.expect("a prepass without its depth").depth),
+                crate::gfx::depth::CLEAR,
+            )),
+        },
         PassBody::Basepass => {
             let gbuffer = ids.gbuffer.expect("a basepass without its G-buffer");
             let emissive = images.texture(gbuffer.emissive);
+            let depth = images.texture(
+                ids.prepass
+                    .expect("a basepass without the prepass's depth")
+                    .depth,
+            );
             RenderTargets {
                 colors: vec![
                     cleared(images.texture(gbuffer.velocity), [0.0; 4]),
@@ -292,14 +314,11 @@ pub(super) fn rendering_info(
                     },
                     written_where_read(images.texture(gbuffer.dual_normal)),
                 ],
-                depth: Some(depth_written(
-                    images.texture(
-                        ids.prepass
-                            .expect("a basepass without the prepass's depth")
-                            .depth,
-                    ),
-                    crate::gfx::depth::CLEAR,
-                )),
+                depth: Some(if ids.deferred_prepass {
+                    depth_drawn_over(depth)
+                } else {
+                    depth_written(depth, crate::gfx::depth::CLEAR)
+                }),
             }
         }
         // Blended over what the basepass wrote, and kept for the resolve and

@@ -242,6 +242,9 @@ pub struct RenderItem {
     /// [`MeshLighting`](crate::scene::MeshLighting).
     pub channels: u32,
     pub shadows: crate::scene::ShadowCasting,
+    /// Whether a deferred frame draws it into its depth prepass whatever its
+    /// size. See [`MeshLighting`](crate::scene::MeshLighting).
+    pub always_prepass: bool,
 }
 
 /// One pass's draw order over a shared item array.
@@ -985,6 +988,7 @@ mod draw_list_tests {
             instance: 0,
             channels: crate::scene::ALL_CHANNELS,
             shadows: Default::default(),
+            always_prepass: false,
         }
     }
 

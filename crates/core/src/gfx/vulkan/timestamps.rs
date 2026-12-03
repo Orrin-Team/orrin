@@ -511,6 +511,7 @@ mod tests {
             sun_shadow_mask: false,
             decals: false,
             decal_materials: false,
+            deferred_prepass: false,
         };
         let frame = declare(config).expect("the busiest frame must compile");
 

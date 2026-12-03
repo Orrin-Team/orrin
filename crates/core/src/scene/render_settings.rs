@@ -28,6 +28,7 @@
 use orrin_ecs::{Entity, World};
 use orrin_registry::Reflect;
 
+use super::DeferredSettings;
 use super::{
     AmbientLight, BloomSettings, ContactShadowSettings, DecalSettings, DofSettings,
     EnvironmentSettings, FogSettings, GiSettings, HdrSettings, LoadedScenes, MotionBlurSettings,
@@ -62,6 +63,8 @@ pub struct RenderSettings {
     pub gi: GiSettings,
     #[reflect(default)]
     pub render_path: RenderPath,
+    #[reflect(default)]
+    pub deferred: DeferredSettings,
 }
 
 /// What the resources held before a scene's settings replaced them. Present
@@ -134,6 +137,7 @@ pub fn capture(world: &World) -> RenderSettings {
         ray_tracing: *world.resource(),
         gi: *world.resource(),
         render_path: *world.resource(),
+        deferred: *world.resource(),
     }
 }
 
@@ -160,6 +164,7 @@ fn apply(world: &World, settings: &RenderSettings) {
         ray_tracing,
         gi,
         render_path,
+        deferred,
     } = settings;
     *world.resource_mut() = *ambient;
     *world.resource_mut() = *exposure;
@@ -176,6 +181,7 @@ fn apply(world: &World, settings: &RenderSettings) {
     *world.resource_mut() = *dof;
     *world.resource_mut() = *fog;
     *world.resource_mut() = *render_path;
+    *world.resource_mut() = *deferred;
 
     let mut live = world.resource_mut::<RayTracingSettings>();
     *live = RayTracingSettings {
@@ -277,7 +283,8 @@ mod tests {
     /// A scene saved before the shadow filter had a width carries none of its
     /// four fields, and has to load as the scene it was rather than fail. One
     /// saved before the render path could be chosen carries no path, and has
-    /// to be drawn forward+ as it was then.
+    /// to be drawn forward+ as it was then; nor any deferred prepass size,
+    /// and takes the default.
     #[test]
     fn settings_saved_before_their_newer_fields_existed_still_load() {
         let mut registry = Registry::new();
@@ -287,12 +294,15 @@ mod tests {
 
         let saved = crate::scene::save(&mut world, &registry);
         assert!(saved.contains("render_path"), "{saved}");
+        assert!(saved.contains("prepass_size"), "{saved}");
         let older: String = saved
             .lines()
             .filter(|line| {
                 !line.contains("softness")
                     && !line.contains("sharpness")
                     && !line.contains("render_path")
+                    && !line.contains("prepass_size")
+                    && line.trim() != "deferred"
             })
             .map(|line| format!("{line}\n"))
             .collect();

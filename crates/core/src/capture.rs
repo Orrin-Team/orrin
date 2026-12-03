@@ -129,6 +129,8 @@ pub struct CaptureSettings {
     /// taken before there was a choice is the frame it was; deferred is the
     /// other half of the A/B, from the same build.
     pub render_path: crate::scene::RenderPath,
+    /// What a deferred capture draws into depth before its basepass.
+    pub deferred: crate::scene::DeferredSettings,
     /// The air, or `None` for whatever the scene asked for.
     ///
     /// Overridden whole rather than by a flag, because the A/B the fog captures
@@ -231,6 +233,7 @@ impl Default for CaptureSettings {
             upscaler: crate::scene::Upscaler::BuiltIn,
             upscaler_debug_view: false,
             render_path: crate::scene::RenderPath::ForwardPlus,
+            deferred: crate::scene::DeferredSettings::default(),
             fog: None,
             scene: SceneChoice::default(),
             camera: None,
@@ -550,6 +553,7 @@ pub fn render(
         ..Default::default()
     });
     renderer.set_render_path(settings.render_path);
+    renderer.set_deferred(settings.deferred);
     for _ in 0..settings.frames.max(1) {
         // Extraction reads *world* transforms, and a freshly built scene has
         // only local ones — the propagation that derives them is a system, not

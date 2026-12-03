@@ -56,6 +56,36 @@
 //! antialiasing widens that by, since a decal may change the roughness after
 //! it and lighting widens what the decals left.
 //!
+//! **The prepass and the order** are the draft's partial prepass and its
+//! alternated basepass. The cull divides the camera into two views by size
+//! (`cull::Split`): a surface is large when the longest side of its bounds
+//! spans [`DeferredSettings::prepass_size`] of the view's height at its depth,
+//! or when its mesh is marked `always_prepass`. `deferred_prepass` draws the
+//! large unmasked surfaces into the basepass's depth alone, from the position
+//! stream alone, through the basepass's own transform (`prepass.vert` built
+//! with `ORRIN_DEPTH_ONLY`, its `gl_Position` invariant), so the two agree to
+//! the bit. Skinned meshes are in it, since both read the pose the arena
+//! holds, and so are surface shaders, which can neither move a vertex nor
+//! discard. Cutouts are not: a depth-only cut samples and discards, which
+//! costs the early test the pass exists for. The basepass then draws the
+//! large cutouts, the small surfaces and the small cutouts, nearer-tested and
+//! written as before, and last the prepassed surfaces under an equal test
+//! with no depth write, so their G-buffer texels are written once a pixel and
+//! everything they hide is rejected before it shades. A frame whose prepass
+//! would be empty declares no node and culls one camera view, and a size of
+//! zero culls one view all of it large.
+//!
+//! Nothing is sorted front to back. A multi-draw draws its batches in their
+//! order and each batch's instances in the order the cull appended them, and
+//! a coarser order would be a camera view per depth bin: another row of the
+//! dispatch and block of commands apiece. What it could save is little, since
+//! the prepass's own overdraw writes depth alone and the equal draws have
+//! none; only the small surfaces overdraw each other unsorted, and they are
+//! the cheap ones. Order does decide exact ties, which the prepass moves: two
+//! prepassed surfaces at one depth both pass the equal test and the later
+//! wins, and a small surface at a prepassed one's depth fails the nearer test
+//! and loses, where in one pass the earlier drawn won either way.
+//!
 //! **The decals** are the draft's direct G-buffer decal pass
 //! (`deferred_decals`), in place of the basepass stamping them: no D-buffer
 //! and no target of their own, each decal blended straight into the albedo
@@ -148,6 +178,8 @@
 //!
 //! Built on the first frame that asks for the deferred path, so a session that
 //! never does compiles none of it.
+//!
+//! [`DeferredSettings::prepass_size`]: crate::scene::DeferredSettings::prepass_size
 
 use glam::{Mat4, Vec3};
 
@@ -160,7 +192,7 @@ use crate::gfx::rhi::{
 use crate::gfx::shaders::ShaderId;
 use crate::gfx::{DecalInstance, MAX_DECALS, PositionVertex, SurfaceVertex};
 
-use super::cull::{Draws, Surface};
+use super::cull::{DrawRegion, Draws, Surface};
 use super::prepass::{GeometryPrepass, MATERIAL_FORMAT};
 use super::surface::{Surfaces, Twin};
 use super::swapchain::DEPTH_FORMAT as PREPASS_DEPTH_FORMAT;
@@ -204,6 +236,13 @@ const DECAL_ID_FORMATS: [Format; 3] = [SURFACE_FORMAT, DUAL_NORMAL_FORMAT, EMISS
 /// The material table's set, in the prepass's layout.
 const MATERIAL_SET: u32 = 2;
 
+/// What the prepass drew into depth is drawn last by the basepass, under this
+/// test and with the depth left as the prepass wrote it.
+const PREPASSED_DEPTH: DepthTest = DepthTest {
+    write: false,
+    compare: DepthCompare::Equal,
+};
+
 /// The basepass pipeline, built-in or a surface shader's twin of it.
 fn pipeline_desc(
     fragment: crate::gfx::rhi::ShaderRef,
@@ -235,10 +274,26 @@ fn pipeline_desc(
     }
 }
 
+/// What the basepass draws, by the camera's halves (`cull::Split`): the small
+/// surfaces, drawn as they come, and the large, whose unmasked part the
+/// prepass drew into depth first. A frame with no prepass has the small half
+/// alone, which is then the undivided camera; one where every surface is
+/// large has the large alone.
+#[derive(Clone, Copy)]
+pub(super) struct BasepassDraws<'a> {
+    pub small: Option<Draws<'a>>,
+    pub large: Option<Draws<'a>>,
+}
+
 pub(super) struct GbufferPass {
     pipeline: PipelineId,
     /// Two-sided with a cut, for the reason the prepass has its own pair.
     masked_pipeline: PipelineId,
+    /// The unmasked pipeline under [`PREPASSED_DEPTH`].
+    prepassed: PipelineId,
+    /// The prepass's: positions in, depth out, through the basepass's own
+    /// transform so the two agree to the bit.
+    depth: PipelineId,
     /// A decal's first draw, indexed by whether it authors a roughness: the
     /// albedo target's alpha is then faded under it rather than kept.
     decal_first: [PipelineId; 2],
@@ -307,9 +362,23 @@ impl GbufferPass {
                 ..decal_desc(blends, writes)
             })
         };
+        // The shadow pass's empty fragment shader, for the reason it has one.
+        let depth = device.create_graphics_pipeline(&GraphicsPipelineDesc {
+            vertex: ShaderId::PrepassVertDepth.into(),
+            color_formats: &[],
+            vertex_streams: &[PositionVertex::STREAM],
+            layout_from: Some(prepass.layout_source()),
+            ..pipeline_desc(ShaderId::ShadowFrag.into(), CullMode::Back)
+        });
         Self {
             pipeline: pipeline(ShaderId::GbufferFrag, CullMode::Back),
             masked_pipeline: pipeline(ShaderId::GbufferFragMasked, CullMode::None),
+            prepassed: device.create_graphics_pipeline(&GraphicsPipelineDesc {
+                layout_from: Some(prepass.layout_source()),
+                depth_test: Some(PREPASSED_DEPTH),
+                ..pipeline_desc(ShaderId::GbufferFrag.into(), CullMode::Back)
+            }),
+            depth,
             decal_first: [
                 decal_first,
                 decal_layout(
@@ -329,13 +398,14 @@ impl GbufferPass {
         }
     }
 
-    /// A surface shader's twin of the plain or the masked pipeline: the same
-    /// state with `fragment`, the prepass's four sets lifted, and set 5 for
-    /// the parameters.
+    /// A surface shader's twin of the plain, the masked or the prepassed
+    /// pipeline: the same state with `fragment`, the prepass's four sets
+    /// lifted, and set 5 for the parameters.
     pub(super) fn build_twin(
         &self,
         device: &Device,
         masked: bool,
+        prepassed: bool,
         fragment: crate::gfx::rhi::ShaderModuleId,
     ) -> Result<PipelineId, String> {
         let (built_in, cull) = if masked {
@@ -343,34 +413,55 @@ impl GbufferPass {
         } else {
             (self.pipeline, CullMode::Back)
         };
+        let desc = pipeline_desc(fragment.into(), cull);
         device.try_create_graphics_pipeline(&GraphicsPipelineDesc {
             layout_prefix_from: Some((built_in, PREPASS_SETS)),
-            ..pipeline_desc(fragment.into(), cull)
+            depth_test: if prepassed {
+                Some(PREPASSED_DEPTH)
+            } else {
+                desc.depth_test
+            },
+            ..desc
         })
     }
 
-    /// Draw the camera view's opaque commands into the G-buffer, binding the
-    /// sets the renderer built for the prepass. `frame` is the prepass's
-    /// camera block and `decals` the block its layout holds beside it, which
-    /// the basepass leaves unread.
+    /// Draw the large half's unmasked commands into the basepass's depth
+    /// alone. The sets are the basepass's first two, since the transform is
+    /// all it reads.
     #[allow(
         clippy::too_many_arguments,
         reason = "a pass records from the frame's bindings; a params struct only renames the list"
     )]
-    pub(super) fn record(
+    pub(super) fn record_prepass(
         &self,
         device: &Device,
         encoder: &mut Encoder,
-        draws: Draws<'_>,
+        large: Draws<'_>,
         extent: [u32; 2],
         frame: BufferId,
         decals: BufferId,
         object_set: BindGroupId,
-        material_set: BindGroupId,
-        texture_set: BindGroupId,
-        surfaces: Surfaces<'_>,
     ) {
-        let frame_set = device.create_transient_bind_group(
+        let frame_set = self.frame_set(device, frame, decals);
+        encoder.set_viewport(Viewport {
+            origin: [0.0, 0.0],
+            extent: [extent[0] as f32, extent[1] as f32],
+            depth_range: [0.0, 1.0],
+        });
+        encoder.bind_pipeline(self.depth);
+        encoder.bind_group(0, frame_set);
+        encoder.bind_group(1, object_set);
+        encoder.bind_geometry(true);
+        for region in large
+            .regions_by_mask()
+            .filter(|region| !region.variant.masked)
+        {
+            encoder.draw_indexed_indirect(region.commands, region.range);
+        }
+    }
+
+    fn frame_set(&self, device: &Device, frame: BufferId, decals: BufferId) -> BindGroupId {
+        device.create_transient_bind_group(
             self.pipeline,
             0,
             &[
@@ -383,7 +474,33 @@ impl GbufferPass {
                     resource: BindingResource::StorageBuffer(decals),
                 },
             ],
-        );
+        )
+    }
+
+    /// Draw the camera's opaque commands into the G-buffer, binding the sets
+    /// the renderer built for the prepass, in the draft's order: the large
+    /// cutouts, the small surfaces and then the small cutouts, each tested and
+    /// written as nearer, and last what the prepass drew, under an equal test.
+    /// `frame` is the prepass's camera block and `decals` the block its layout
+    /// holds beside it, which the basepass leaves unread.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "a pass records from the frame's bindings; a params struct only renames the list"
+    )]
+    pub(super) fn record(
+        &self,
+        device: &Device,
+        encoder: &mut Encoder,
+        draws: BasepassDraws<'_>,
+        extent: [u32; 2],
+        frame: BufferId,
+        decals: BufferId,
+        object_set: BindGroupId,
+        material_set: BindGroupId,
+        texture_set: BindGroupId,
+        surfaces: Surfaces<'_>,
+    ) {
+        let frame_set = self.frame_set(device, frame, decals);
 
         encoder.set_viewport(Viewport {
             origin: [0.0, 0.0],
@@ -401,10 +518,17 @@ impl GbufferPass {
 
         encoder.bind_geometry(false);
 
-        for region in draws.regions_by_surface_shader() {
+        let draw = |encoder: &mut Encoder, region: DrawRegion, prepassed: bool| {
             let masked = region.variant.masked;
             let twin = match region.variant.surface {
-                Surface::Custom(slot) => surfaces.for_slot(slot, Twin::Basepass { masked }),
+                Surface::Custom(slot) => surfaces.for_slot(
+                    slot,
+                    if prepassed {
+                        Twin::Prepassed
+                    } else {
+                        Twin::Basepass { masked }
+                    },
+                ),
                 _ => None,
             };
             match twin {
@@ -414,7 +538,9 @@ impl GbufferPass {
                 }
                 None => bind_all(
                     encoder,
-                    if masked {
+                    if prepassed {
+                        self.prepassed
+                    } else if masked {
                         self.masked_pipeline
                     } else {
                         self.pipeline
@@ -422,6 +548,26 @@ impl GbufferPass {
                 ),
             }
             encoder.draw_indexed_indirect(region.commands, region.range);
+        };
+
+        let large = || {
+            draws
+                .large
+                .into_iter()
+                .flat_map(Draws::regions_by_surface_shader)
+        };
+        for region in large().filter(|region| region.variant.masked) {
+            draw(encoder, region, false);
+        }
+        for region in draws
+            .small
+            .into_iter()
+            .flat_map(Draws::regions_by_surface_shader)
+        {
+            draw(encoder, region, false);
+        }
+        for region in large().filter(|region| !region.variant.masked) {
+            draw(encoder, region, true);
         }
     }
 

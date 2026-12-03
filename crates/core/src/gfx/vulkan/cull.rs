@@ -31,7 +31,8 @@
 //! # The layout the three buffers agree on
 //!
 //! Views are numbered: the camera first, then each cascade, then each punctual
-//! face. `instance_index` is that numbering major — view `v` owns the block at
+//! face, and last the large half of a camera a deferred frame splits
+//! ([`Split`]), whose small half is then the first. `instance_index` is that numbering major — view `v` owns the block at
 //! `v * stride`, and within it batch `b` owns the slice at `instance_base[b]`,
 //! wide enough for every live instance of that batch. Nothing is compacted
 //! across batches, so a slice is written by one batch's atomics alone and its
@@ -97,11 +98,39 @@ pub(super) struct CullView {
     /// The size below which an instance is not worth this view drawing: a
     /// length in metres, and a further length per metre of depth into a
     /// perspective view. Zero for the camera, whose pixels are not this
-    /// dispatch's to give up.
+    /// dispatch's to give up, unless it is [`Split`], where it is the size
+    /// that makes a surface large. The depth is measured from the volume's
+    /// fifth plane, which a frustum built for a reversed camera has as its far
+    /// one, so a split camera's volume lists its planes with the near one
+    /// there.
     pub cutoff: [f32; 2],
     /// The light channels the view takes instances from.
     pub channels: u32,
+    /// Which side of `cutoff` the view keeps.
+    pub split: Split,
 }
+
+/// Which side of its cutoff a view keeps. A deferred frame whose depth prepass
+/// draws the large surfaces first (`vulkan::gbuffer`) culls the camera as two
+/// views, one per side, with the instances [`FLAG_PREPASS`] marks counted
+/// large whatever their size: the halves partition what one camera view would
+/// keep, an unmeasurable mesh going to the small one, so nothing is drawn
+/// twice or lost. Two views of one dispatch rather than a pass of its own over
+/// the instances, because the size test is the one every view already runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Split {
+    /// At or above the cutoff: every shadow view, and an undivided camera.
+    None,
+    /// At or above it, or marked.
+    Large,
+    /// Below it, and not marked.
+    Small,
+}
+
+/// An instance flag beside [`shadow_casters`](crate::gfx::shadow_casters)'
+/// three, which no view's caster mask names: the mesh is always drawn into the
+/// deferred depth prepass. Lock-stepped with `FLAG_PREPASS` in `cull.comp`.
+pub(super) const FLAG_PREPASS: u32 = 8;
 
 /// How many planes a view's volume may have. Lock-stepped with `MAX_PLANES` in
 /// `cull.comp`.
@@ -126,7 +155,9 @@ struct GpuView {
     base: u32,
     plane_count: u32,
     channels: u32,
-    _padding: [u32; 3],
+    /// The view's [`Split`], as `cull.comp` numbers it.
+    split: u32,
+    _padding: [u32; 2],
 }
 
 /// Layout-frozen against `Batch` in both shaders.
@@ -600,7 +631,7 @@ impl CullPass {
             self.instances.push(GpuInstance {
                 row: item.instance,
                 batch: id,
-                flags: flags(item.instance),
+                flags: flags(item.instance) | if item.always_prepass { FLAG_PREPASS } else { 0 },
             });
         }
 
@@ -837,7 +868,12 @@ impl CullPass {
                     base,
                     plane_count,
                     channels: view.channels,
-                    _padding: [0; 3],
+                    split: match view.split {
+                        Split::None => 0,
+                        Split::Large => 1,
+                        Split::Small => 2,
+                    },
+                    _padding: [0; 2],
                 }
             })
             .collect();

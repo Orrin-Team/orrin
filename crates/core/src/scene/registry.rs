@@ -382,6 +382,25 @@ entity #1
         assert_eq!(shadows, crate::scene::LightShadows::default());
     }
 
+    /// A mesh's lighting saved before it could be marked for the deferred
+    /// depth prepass loads unmarked, rather than losing the entity.
+    #[test]
+    fn mesh_lighting_saved_before_the_prepass_mark_still_loads() {
+        let old = Value::strukt([
+            ("channels", Value::U32(2)),
+            ("shadows", crate::scene::ShadowCasting::Static.to_value()),
+        ]);
+        let lit = MeshLighting::from_value(&old).expect("older mesh lighting must still load");
+        assert_eq!(
+            lit,
+            MeshLighting {
+                channels: 2,
+                shadows: crate::scene::ShadowCasting::Static,
+                always_prepass: false,
+            }
+        );
+    }
+
     /// The other half of the bargain in `Light`'s doc comment: a light authored
     /// against the pre-photometric `intensity` field must fail loudly rather than
     /// load dark.

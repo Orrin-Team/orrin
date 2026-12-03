@@ -423,6 +423,12 @@ pub struct VulkanRenderer {
     /// How the next frame lights its opaque surfaces, as
     /// [`set_render_path`](Self::set_render_path) last left it.
     render_path: crate::scene::RenderPath,
+    /// What a deferred frame draws into depth before its basepass, as
+    /// [`set_deferred`](Self::set_deferred) last left it.
+    deferred_settings: crate::scene::DeferredSettings,
+    /// The cull's views of the camera this frame, which
+    /// [`render_frame`](Self::render_frame) decides with the graph.
+    camera_split: CameraSplit,
     /// The mode the material texture sets were last built for, and a sampler
     /// per mode that has been used, each with that mode's level-of-detail
     /// bias. A handful at most, and kept: a device sampler is not something
@@ -939,6 +945,7 @@ impl VulkanRenderer {
             sun_shadow_mask: false,
             decals: false,
             decal_materials: false,
+            deferred_prepass: false,
         };
         let frame = frame::declare(config).expect("the engine's frame must compile");
         let slots = image_slots(&frame.graph);
@@ -1010,6 +1017,8 @@ impl VulkanRenderer {
                 ..Default::default()
             },
             render_path: crate::scene::RenderPath::ForwardPlus,
+            deferred_settings: crate::scene::DeferredSettings::default(),
+            camera_split: CameraSplit::Whole,
             texture_bias: crate::scene::Upscaling::Native,
             biased_samplers: Vec::new(),
             upscaler: upscaler::VendorUpscaler::new(),
@@ -2095,6 +2104,12 @@ impl VulkanRenderer {
         self.render_path = path;
     }
 
+    /// What the deferred frames from here on draw into depth before their
+    /// basepass.
+    pub fn set_deferred(&mut self, settings: crate::scene::DeferredSettings) {
+        self.deferred_settings = settings;
+    }
+
     /// Whether the next frame takes the deferred path: asked for, and possible
     /// on this device. Where it is not, [`set_render_path`](Self::set_render_path)
     /// said so once.
@@ -2358,6 +2373,15 @@ impl VulkanRenderer {
         // Everything else about this call — how many objects, which camera, what
         // exposure — flows through the same compiled schedule.
         let deferred = self.deferred();
+        // Whether a mesh is marked is asked only where the size alone leaves
+        // the prepass empty.
+        self.camera_split = if deferred {
+            CameraSplit::deferred(self.deferred_settings.prepass_size, || {
+                (0..draws.len()).any(|index| draws.item(index).always_prepass)
+            })
+        } else {
+            CameraSplit::Whole
+        };
         let sun = deferred::SunDraw::new(
             &lighting.sun,
             (self.shadow_plan.views.sun > 0 && shadows.is_some_and(|s| s.strength > 0.0))
@@ -2453,6 +2477,7 @@ impl VulkanRenderer {
                     .iter()
                     .take(crate::gfx::MAX_DECALS)
                     .any(|decal| decal.material.is_some()),
+            deferred_prepass: self.camera_split != CameraSplit::Whole,
         });
 
         self.follow_texture_bias();
@@ -2766,6 +2791,7 @@ impl VulkanRenderer {
             let msaa = self.frame.ids.msaa.is_some();
             let subsurface = self.frame.ids.subsurface.is_some();
             let deferred = self.frame.ids.gbuffer.is_some();
+            let prepassed = self.frame.ids.deferred_prepass;
             let previewed = preview
                 .as_ref()
                 .map(|(_, request)| request.subject.material.0);
@@ -2788,10 +2814,11 @@ impl VulkanRenderer {
                         } else {
                             Twin::Prepass { masked }
                         }),
+                        (prepassed && !masked).then_some(Twin::Prepassed),
                         preview,
                     ],
-                    BlendMode::Blend => [Some(Twin::Transparency), None, preview],
-                    BlendMode::Transmissive => [Some(Twin::Refraction), None, preview],
+                    BlendMode::Blend => [Some(Twin::Transparency), None, None, preview],
+                    BlendMode::Transmissive => [Some(Twin::Refraction), None, None, preview],
                 }
             };
             let passes = twin_passes!(self);
@@ -3084,14 +3111,36 @@ impl VulkanRenderer {
         // the plan's order. A shadow view the plan leaves alone offers the
         // dispatch nothing, so it has no block and no number.
         let cull_views: Vec<CullView> = {
-            let mut views = vec![CullView {
-                volume: CullVolume::Frustum(Frustum::from_view_projection(
-                    view.unjittered_view_proj,
-                )),
-                casters: crate::gfx::shadow_casters::FLAG_VISIBLE,
-                cutoff: [0.0; 2],
-                channels: crate::scene::ALL_CHANNELS,
-            }];
+            let camera_view = |split| {
+                let frustum = Frustum::from_view_projection(view.unjittered_view_proj);
+                if split == cull::Split::None {
+                    return CullView {
+                        volume: CullVolume::Frustum(frustum),
+                        casters: crate::gfx::shadow_casters::FLAG_VISIBLE,
+                        cutoff: [0.0; 2],
+                        channels: crate::scene::ALL_CHANNELS,
+                        split,
+                    };
+                }
+                // The near plane fifth, where the cutoff's depth is measured
+                // from: see `CullView::cutoff`.
+                let p = frustum.planes();
+                let mut planes = [glam::Vec4::ZERO; cull::MAX_PLANES];
+                planes[..6].copy_from_slice(&[p[0], p[1], p[2], p[3], p[5], p[4]]);
+                CullView {
+                    volume: CullVolume::Planes(planes, 6),
+                    casters: crate::gfx::shadow_casters::FLAG_VISIBLE,
+                    cutoff: prepass_cutoff(self.deferred_settings.prepass_size, camera),
+                    channels: crate::scene::ALL_CHANNELS,
+                    split,
+                }
+            };
+            let halves = self.camera_split == CameraSplit::Halves;
+            let mut views = vec![camera_view(if halves {
+                cull::Split::Small
+            } else {
+                cull::Split::None
+            })];
             if let Some(shadows) = shadows {
                 views.extend(shadows.plan.draws.iter().map(|draw| CullView {
                     volume: match draw.volume {
@@ -3106,7 +3155,11 @@ impl VulkanRenderer {
                     casters: draw.casters.mask(),
                     cutoff: draw.cutoff,
                     channels: shadows.views.views[draw.view].channels,
+                    split: cull::Split::None,
                 }));
+            }
+            if halves {
+                views.push(camera_view(cull::Split::Large));
             }
             views
         };
@@ -3410,6 +3463,7 @@ impl VulkanRenderer {
             object_rows,
             cull_frame,
             cull_views: &cull_views,
+            camera_split: self.camera_split,
             occlusion_test: self.occlusion.test(occlusion_live),
             occlusion: &self.occlusion,
             caster_sets,
@@ -3781,7 +3835,11 @@ impl TwinPasses<'_> {
             Twin::Basepass { masked } => self
                 .gbuffer
                 .ok_or_else(|| "the basepass is not built: no frame has been deferred".to_string())?
-                .build_twin(self.device, masked, fragment),
+                .build_twin(self.device, masked, false, fragment),
+            Twin::Prepassed => self
+                .gbuffer
+                .ok_or_else(|| "the basepass is not built: no frame has been deferred".to_string())?
+                .build_twin(self.device, false, true, fragment),
             Twin::Transparency => self.oit.build_twin(self.device, fragment),
             Twin::Refraction => self.refraction.build_twin(self.device, fragment),
             Twin::MaterialPreview { masked } => {
@@ -3883,6 +3941,7 @@ struct FrameRecord<'a> {
     /// geometry pass draws its indirect commands through.
     cull_frame: cull::CullFrame,
     cull_views: &'a [CullView],
+    camera_split: CameraSplit,
     /// The previous frame's pyramid, and whether the cull may conclude anything
     /// from it. Assembled here rather than reached for through `self` because
     /// what the cull binds when the frame does not test is a fallback the pass
@@ -3970,6 +4029,46 @@ fn require_gpu_culling(ctx: &VkContext) {
          (`multiDrawIndirect` and `drawIndirectFirstInstance`), which drawing the \
          GPU-culled opaque queue needs"
     );
+}
+
+/// How the cull views the camera, which on a deferred frame with a depth
+/// prepass is as two halves split by size (`cull::Split`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum CameraSplit {
+    /// One view and no prepass: a forward frame, or a deferred one where
+    /// nothing is large.
+    Whole,
+    /// One view, all of it large: a size of zero, which has no small half to
+    /// cull or to draw.
+    Large,
+    /// The small half as view 0 and the large after every shadow view, so the
+    /// shadow views keep their numbers.
+    Halves,
+}
+
+impl CameraSplit {
+    /// For a deferred frame whose prepass takes what spans `size` of the view
+    /// and whatever `marked` says it has marked.
+    fn deferred(size: f32, marked: impl FnOnce() -> bool) -> Self {
+        if size <= 0.0 {
+            CameraSplit::Large
+        } else if size.is_finite() || marked() {
+            CameraSplit::Halves
+        } else {
+            CameraSplit::Whole
+        }
+    }
+}
+
+/// A split camera's cutoff for surfaces spanning `size` of the view's height:
+/// what that share is in metres at the near plane, and its growth per metre
+/// past it.
+fn prepass_cutoff(size: f32, camera: &Camera) -> [f32; 2] {
+    if !size.is_finite() {
+        return [f32::INFINITY, 0.0];
+    }
+    let per_metre = size * 2.0 * (camera.fov_y * 0.5).tan();
+    [per_metre * camera.near, per_metre]
 }
 
 /// Whether the cull also drops what the previous frame's depth already covered:
@@ -4078,14 +4177,34 @@ impl FrameRecord<'_> {
     /// culled for it.
     ///
     /// The view numbering is `cull.rs`'s and is stated once here — the camera,
-    /// then each shadow view in the plan's order — because the dispatch wrote
-    /// its blocks in that order and a pass reading the wrong one draws another
-    /// view's visible set without anything failing.
+    /// then each shadow view in the plan's order, then a split camera's large
+    /// half — because the dispatch wrote its blocks in that order and a pass
+    /// reading the wrong one draws another view's visible set without anything
+    /// failing.
     fn opaque_draws(&self, view: u32) -> Draws<'_> {
         Draws {
             frame: &self.cull_frame,
             view,
             commands: self.cull.commands(),
+        }
+    }
+
+    /// The camera's halves, as the deferred prepass and basepass draw them.
+    fn basepass_draws(&self) -> gbuffer::BasepassDraws<'_> {
+        let camera = Some(self.opaque_draws(0));
+        match self.camera_split {
+            CameraSplit::Whole => gbuffer::BasepassDraws {
+                small: camera,
+                large: None,
+            },
+            CameraSplit::Large => gbuffer::BasepassDraws {
+                small: None,
+                large: camera,
+            },
+            CameraSplit::Halves => gbuffer::BasepassDraws {
+                small: camera,
+                large: Some(self.opaque_draws(self.cull_views.len() as u32 - 1)),
+            },
         }
     }
 
@@ -4919,13 +5038,28 @@ impl FrameRecord<'_> {
                     self.surfaces,
                 );
             }
+            PassBody::DeferredPrepass => {
+                self.gbuffer
+                    .expect("a deferred frame builds its basepass")
+                    .record_prepass(
+                        self.device,
+                        encoder,
+                        self.basepass_draws()
+                            .large
+                            .expect("the graph scheduled a prepass with nothing large"),
+                        self.render_extent,
+                        self.frame_uniforms.unwrap(),
+                        self.decal_block,
+                        self.prepass_object_set.unwrap(),
+                    );
+            }
             PassBody::Basepass => {
                 self.gbuffer
                     .expect("a deferred frame builds its basepass")
                     .record(
                         self.device,
                         encoder,
-                        self.opaque_draws(0),
+                        self.basepass_draws(),
                         self.render_extent,
                         self.frame_uniforms.unwrap(),
                         self.decal_block,

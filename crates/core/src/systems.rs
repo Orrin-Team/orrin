@@ -228,6 +228,7 @@ pub fn extract_geometry(world: &World, aspect: f32, out: &mut FrameGeometry) {
                 instance: entity.index(),
                 channels: lit.map_or(ALL_CHANNELS, |lit| lit.channels),
                 shadows: lit.map_or(ShadowCasting::Auto, |lit| lit.shadows),
+                always_prepass: lit.is_some_and(|lit| lit.always_prepass),
             });
 
             match mode {

@@ -285,6 +285,11 @@ pub struct FrameConfig {
     /// Whether one of those decals names a material, which a node after them
     /// stamps into the G-buffer's integer target (see `vulkan::gbuffer`).
     pub decal_materials: bool,
+    /// Whether a deferred frame draws its large unmasked surfaces into depth
+    /// in a node of its own before the basepass, which then draws them last
+    /// under an equal test (see `vulkan::gbuffer`). Ignored by a forward
+    /// frame.
+    pub deferred_prepass: bool,
 }
 
 /// What a screenshot shows.
@@ -318,6 +323,8 @@ pub enum PassBody {
     /// survive to their batch's slice of that view's instance list.
     Cull,
     GeometryPrepass,
+    /// The large unmasked surfaces into the basepass's depth alone.
+    DeferredPrepass,
     /// Every opaque surface into the G-buffer, in the prepass's place.
     Basepass,
     /// Each decal blended into the G-buffer the basepass wrote.
@@ -525,6 +532,9 @@ pub struct FrameIds {
     pub prepass: Option<PrepassIds>,
     /// The G-buffer, in a deferred frame.
     pub gbuffer: Option<GbufferIds>,
+    /// Whether the basepass draws over the depth a prepass of its own left,
+    /// rather than clearing it.
+    pub deferred_prepass: bool,
     /// The specular light the deferred lighting writes beside the diffuse it
     /// adds onto the G-buffer's emissive.
     pub deferred_specular: Option<ResourceId>,
@@ -1611,6 +1621,7 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
     };
     let hdr_color = builder.create_image("hdr_color", ImageDesc::new(color_format));
 
+    let deferred_prepass = config.deferred_prepass && gbuffer.is_some();
     match (prepass, gbuffer) {
         (Some(prepass), None) => {
             let id = indirect(
@@ -1630,6 +1641,21 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
         }
         // The prepass's own reads, since it draws what the prepass would.
         (Some(prepass), Some(gbuffer)) => {
+            // Depth alone, so the positions alone, and before the basepass by
+            // registration, which is the order the depth is written in.
+            if deferred_prepass {
+                let id = indirect(
+                    builder
+                        .pass("deferred_prepass", PassKind::Inline)
+                        .arena(skin, ArenaRead::Depth)
+                        .access(object_transforms, Access::StorageRead)
+                        .access(instance_index, Access::StorageRead),
+                    draw_commands,
+                )
+                .access(prepass.depth, Access::DepthAttachment)
+                .build();
+                record(id, PassBody::DeferredPrepass, &mut bodies);
+            }
             let id = indirect(
                 builder
                     .pass("basepass", PassKind::Inline)
@@ -3179,6 +3205,7 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
             bloom,
             prepass,
             gbuffer,
+            deferred_prepass,
             deferred_specular,
             shadow_mask,
             ssao,

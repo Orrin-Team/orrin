@@ -1,6 +1,10 @@
 #version 460
 
 layout(location = 0) in vec3 position;
+// The deferred path's depth prepass is built with ORRIN_DEPTH_ONLY: the
+// position stream alone and `gl_Position` alone, from the very lines below, so
+// the basepass's `EQUAL` test finds the depth it wrote (`vulkan::gbuffer`).
+#ifndef ORRIN_DEPTH_ONLY
 layout(location = 1) in vec2 normal; // octahedral; see octahedral.glsl
 layout(location = 2) in vec4 color;
 layout(location = 3) in vec2 uv;
@@ -40,6 +44,7 @@ layout(location = 8) out vec3 v_world_pos;
 // pipeline variant, so there is no per-draw push to put it in. `flat` because it
 // is a number, not a quantity to interpolate.
 layout(location = 9) flat out uint v_material;
+#endif
 #ifdef ORRIN_GBUFFER
 // The basepass's build: the object's light channels, which the G-buffer
 // keeps beside the normal for lighting to test a light's mask against.
@@ -98,12 +103,14 @@ layout(set = 1, binding = 2, std430) readonly buffer Previous {
 void main() {
     uvec2 entry = instances[uint(gl_InstanceIndex)];
     uint object = entry.x;
+#ifndef ORRIN_DEPTH_ONLY
     v_material = entry.y;
+#endif
     mat4 model = object_model(objects[object]);
 #ifdef ORRIN_GBUFFER
     v_channels = objects[object].flags.x;
 #endif
-
+#ifndef ORRIN_DEPTH_ONLY
     // Same construction as forward.vert, one space along: Gram-Schmidt against
     // the normal, handedness from the tangent's w.
     vec3 world_n = normal_matrix(model) * oct_decode(normal);
@@ -116,15 +123,18 @@ void main() {
     v_view_bitangent = cross(N, T) * tangent.w;
     v_uv = uv;
     v_color = color.rgb;
+#endif
 
     // `proj * view` is the same view-projection the forward pass pushes; taking
     // it from the frame UBO keeps the prepass push to the one instance offset.
     vec4 world_pos = model * vec4(position, 1.0);
+#ifndef ORRIN_DEPTH_ONLY
     v_world_pos = world_pos.xyz;
     vec4 view_pos = frame.view * world_pos;
     v_view_pos = view_pos.xyz;
+#endif
     gl_Position = frame.view_proj * world_pos;
-
+#ifndef ORRIN_DEPTH_ONLY
     // Still by way of view space, unlike the position above: this feeds the
     // jitter removal below rather than the rasteriser, so it is not the value
     // the depth test compares and nothing downstream needs it bit-exact.
@@ -141,4 +151,5 @@ void main() {
             previous_positions[at], previous_positions[at + 1u], previous_positions[at + 2u]);
     }
     v_previous_clip = frame.prev_view_proj * object_prev_model(objects[object]) * vec4(previous_position, 1.0);
+#endif
 }

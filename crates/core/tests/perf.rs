@@ -92,7 +92,13 @@
 //!   rather than forward+ (`RenderPath::Deferred`): the `basepass`,
 //!   `deferred_resolve`, `deferred_stencil`, `deferred_shadow_mask`,
 //!   `deferred_lighting`, `deferred_composite` and `deferred_sky` rows in the
-//!   `geometry_prepass` and `forward` rows' place.
+//!   `geometry_prepass` and `forward` rows' place, and `deferred_prepass`
+//!   before the basepass where the prepass takes anything.
+//! - `ORRIN_PERF_PREPASS` is the deferred depth prepass's
+//!   `DeferredSettings::prepass_size`: the share of the view's height a
+//!   surface must span to be drawn into depth first, `0` for every unmasked
+//!   surface and `inf` for none, which declares no prepass. Unset, the
+//!   default.
 //! - `ORRIN_PERF_UPSCALE` is `quality`, `balanced`, `performance` or `ultra`:
 //!   the scene rendered at that fraction of `ORRIN_PERF_EXTENT` and the
 //!   temporal resolve bringing it up. Every pass up to the resolve is then
@@ -382,6 +388,14 @@ fn frame_cost() {
 
     if env_usize("ORRIN_PERF_DEFERRED", 0) != 0 {
         renderer.set_render_path(orrin_core::scene::RenderPath::Deferred);
+    }
+    if let Ok(size) = std::env::var("ORRIN_PERF_PREPASS") {
+        renderer.set_deferred(orrin_core::scene::DeferredSettings {
+            prepass_size: size
+                .trim()
+                .parse()
+                .expect("ORRIN_PERF_PREPASS is a share of the view's height, or inf"),
+        });
     }
 
     if env_usize("ORRIN_PERF_RAYS", 0) != 0 {
