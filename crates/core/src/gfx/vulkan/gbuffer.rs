@@ -3,9 +3,10 @@
 //! resolve that hands the rest of the frame the geometry prepass it expects.
 //!
 //! **The layout** is the Threat Interactive draft's, which the deferred path
-//! follows wherever it and this engine's own habits disagree. One sample in this
-//! milestone; `shaders/gbuffer.glsl` is the packing, once, for every pass that
-//! writes or reads it.
+//! follows wherever it and this engine's own habits disagree. One sample, or
+//! the draft's two where [`DeferredSettings::msaa`] asks (below);
+//! `shaders/gbuffer.glsl` is the packing, once, for every pass that writes or
+//! reads it.
 //!
 //! | target | format | holds |
 //! |---|---|---|
@@ -210,11 +211,39 @@
 //! occlusion. [`DeferredSettings::detail_depth`] turns it off, which is that
 //! forward picture.
 //!
+//! **Two samples** are the draft's: every G-buffer target and the basepass's
+//! depth at two, behind [`DeferredSettings::msaa`] and `Feature::DeferredMsaa`.
+//! The depth prepass, the basepass and both decal nodes draw into two-sample
+//! twins of their targets, through pipelines built at two samples from the
+//! same descriptions, so the prepass's equal test holds sample by sample. A
+//! cutout is still cut by its test. The surface target is a sixteen-bit UNORM
+//! at two samples: an integer target multisampled needs
+//! `framebufferIntegerColorSampleCounts` above one, which many drivers do not
+//! report, and the UNORM carries the same integers exactly (`gbuffer.glsl`),
+//! so every writer of it at two samples is a variant that stores them so, a
+//! surface shader's twin included. A decal reads sample 0's depth at that
+//! sample's location and writes every sample of a pixel its box covers.
+//!
+//! Then `deferred_msaa_resolve`, after both decal nodes, hands the rest of the
+//! frame the single-sample G-buffer it was written against: one full-screen
+//! draw copies sample 0 of the six targets to their single-sample images,
+//! marks in `deferred_edges` the pixels whose two samples are different
+//! surfaces (another BRDF id or shading model, normals more than about 26
+//! degrees apart, or view distances more than 2% apart), and writes the
+//! prepass's depth: the mean of the two where they are one surface, which is
+//! the pixel centre's depth on a plane and so what one sample rasterises, and
+//! sample 0's at an edge. Everything from the resolve above on runs over those
+//! unchanged, which is why the frame is lit once a pixel, from sample 0, and
+//! antialiases nothing yet: the copies are the price of touching no lighting.
+//! Seven colour targets and a depth, within the eight a pass may attach.
+//!
 //! Built on the first frame that asks for the deferred path, so a session that
-//! never does compiles none of it.
+//! never does compiles none of it; the two-sample pass on the first frame
+//! drawn at two.
 //!
 //! [`DeferredSettings::prepass_size`]: crate::scene::DeferredSettings::prepass_size
 //! [`DeferredSettings::detail_depth`]: crate::scene::DeferredSettings::detail_depth
+//! [`DeferredSettings::msaa`]: crate::scene::DeferredSettings::msaa
 
 use glam::{Mat4, Vec3};
 
@@ -243,6 +272,15 @@ pub(super) const DUAL_NORMAL_FORMAT: Format = Format::Rgb10A2Unorm;
 /// attachment is the copy, and the depth's own 32-bit float.
 pub(super) const DETAIL_DEPTH_FORMAT: Format = Format::R32Float;
 
+/// The draft's two samples.
+pub(super) const MSAA_SAMPLES: SampleCount = SampleCount::Sample2;
+/// The surface target's format at two samples: the integers, carried exactly.
+pub(super) const MSAA_SURFACE_FORMAT: Format = Format::Rgba16Unorm;
+/// The basepass's depth at two samples, in its own format.
+pub(super) const MSAA_DEPTH_FORMAT: Format = PREPASS_DEPTH_FORMAT;
+/// Marks a pixel whose two samples are different surfaces.
+pub(super) const EDGES_FORMAT: Format = Format::R8Unorm;
+
 /// In the order `gbuffer.frag` declares its outputs.
 const COLOR_FORMATS: [Format; 6] = [
     VELOCITY_FORMAT,
@@ -251,6 +289,28 @@ const COLOR_FORMATS: [Format; 6] = [
     SURFACE_FORMAT,
     EMISSIVE_FORMAT,
     DUAL_NORMAL_FORMAT,
+];
+
+/// The same at two samples.
+pub(super) const MSAA_COLOR_FORMATS: [Format; 6] = [
+    VELOCITY_FORMAT,
+    NORMAL_FORMAT,
+    ALBEDO_FORMAT,
+    MSAA_SURFACE_FORMAT,
+    EMISSIVE_FORMAT,
+    DUAL_NORMAL_FORMAT,
+];
+
+/// What `deferred_msaa_resolve.frag` writes: the single-sample G-buffer in
+/// the basepass's order, then the edges.
+const MSAA_RESOLVE_FORMATS: [Format; 7] = [
+    VELOCITY_FORMAT,
+    NORMAL_FORMAT,
+    ALBEDO_FORMAT,
+    SURFACE_FORMAT,
+    EMISSIVE_FORMAT,
+    DUAL_NORMAL_FORMAT,
+    EDGES_FORMAT,
 ];
 
 /// The sets the prepass's layout holds, which a twin lifts before its own.
@@ -267,10 +327,6 @@ const DECAL_DEPTH_SET: u32 = PREPASS_SETS;
 /// declares its outputs.
 const DECAL_FORMATS: [Format; 2] = [ALBEDO_FORMAT, NORMAL_FORMAT];
 
-/// The targets a decal's material is cut into, in the order the
-/// `ORRIN_DECAL_ID` variant declares its outputs.
-const DECAL_ID_FORMATS: [Format; 3] = [SURFACE_FORMAT, DUAL_NORMAL_FORMAT, EMISSIVE_FORMAT];
-
 /// The material table's set, in the prepass's layout.
 const MATERIAL_SET: u32 = 2;
 
@@ -281,15 +337,49 @@ const PREPASSED_DEPTH: DepthTest = DepthTest {
     compare: DepthCompare::Equal,
 };
 
+/// What differs between the geometry drawn at one sample and at two.
+struct Shape {
+    samples: SampleCount,
+    color_formats: &'static [Format; 6],
+    /// The targets a decal's material is cut into, in the order the
+    /// `ORRIN_DECAL_ID` variant declares its outputs.
+    decal_id_formats: [Format; 3],
+    basepass: ShaderId,
+    masked: ShaderId,
+    decal: ShaderId,
+    decal_id: ShaderId,
+}
+
+const ONE_SAMPLE: Shape = Shape {
+    samples: SampleCount::Sample1,
+    color_formats: &COLOR_FORMATS,
+    decal_id_formats: [SURFACE_FORMAT, DUAL_NORMAL_FORMAT, EMISSIVE_FORMAT],
+    basepass: ShaderId::GbufferFrag,
+    masked: ShaderId::GbufferFragMasked,
+    decal: ShaderId::GbufferDecalFrag,
+    decal_id: ShaderId::GbufferDecalFragId,
+};
+
+const TWO_SAMPLES: Shape = Shape {
+    samples: MSAA_SAMPLES,
+    color_formats: &MSAA_COLOR_FORMATS,
+    decal_id_formats: [MSAA_SURFACE_FORMAT, DUAL_NORMAL_FORMAT, EMISSIVE_FORMAT],
+    basepass: ShaderId::GbufferFragMsaa,
+    masked: ShaderId::GbufferFragMaskedMsaa,
+    decal: ShaderId::GbufferDecalFragMsaa,
+    decal_id: ShaderId::GbufferDecalFragIdMsaa,
+};
+
 /// The basepass pipeline, built-in or a surface shader's twin of it.
 fn pipeline_desc(
+    shape: &'static Shape,
     fragment: crate::gfx::rhi::ShaderRef,
     cull: CullMode,
 ) -> GraphicsPipelineDesc<'static> {
     GraphicsPipelineDesc {
         vertex: ShaderId::GbufferVert.into(),
         fragment,
-        color_formats: &COLOR_FORMATS,
+        color_formats: shape.color_formats,
         depth_format: Some(PREPASS_DEPTH_FORMAT),
         vertex_streams: &[PositionVertex::STREAM, SurfaceVertex::STREAM],
         cull,
@@ -300,7 +390,7 @@ fn pipeline_desc(
         stencil: None,
         partial_texture_set: Some(PREPASS_SETS - 1),
         dynamic_depth_bias: false,
-        samples: SampleCount::Sample1,
+        samples: shape.samples,
         alpha_to_coverage: false,
         immutable_samplers: &[],
         blend: Blend::None,
@@ -324,6 +414,7 @@ pub(super) struct BasepassDraws<'a> {
 }
 
 pub(super) struct GbufferPass {
+    shape: &'static Shape,
     pipeline: PipelineId,
     /// Two-sided with a cut, for the reason the prepass has its own pair.
     masked_pipeline: PipelineId,
@@ -342,18 +433,25 @@ pub(super) struct GbufferPass {
     resolve: PipelineId,
     /// The resolve that also writes the detail depth.
     resolve_detail: PipelineId,
+    /// At two samples, the draw that writes the single-sample G-buffer, the
+    /// edges and the prepass's depth from them.
+    msaa_resolve: Option<PipelineId>,
 }
 
 impl GbufferPass {
-    pub fn new(device: &Device, prepass: &GeometryPrepass) -> Self {
+    /// The basepass and everything after it to the resolve, at two samples
+    /// where `msaa` asks: each sample count is a pass of its own, built on the
+    /// first frame drawn at it.
+    pub fn new(device: &Device, prepass: &GeometryPrepass, msaa: bool) -> Self {
+        let shape = if msaa { &TWO_SAMPLES } else { &ONE_SAMPLE };
         let pipeline = |fragment: ShaderId, cull| {
             device.create_graphics_pipeline(&GraphicsPipelineDesc {
                 layout_from: Some(prepass.layout_source()),
-                ..pipeline_desc(fragment.into(), cull)
+                ..pipeline_desc(shape, fragment.into(), cull)
             })
         };
-        let resolve_desc = |fragment, formats| GraphicsPipelineDesc {
-            depth_format: Some(DEPTH_FORMAT),
+        let resolve_desc = |fragment, formats, depth_format| GraphicsPipelineDesc {
+            depth_format: Some(depth_format),
             depth_test: Some(DepthTest {
                 write: true,
                 compare: DepthCompare::Always,
@@ -363,11 +461,20 @@ impl GbufferPass {
         let resolve = device.create_graphics_pipeline(&resolve_desc(
             ShaderId::DeferredResolveFrag,
             &[MATERIAL_FORMAT],
+            DEPTH_FORMAT,
         ));
         let resolve_detail = device.create_graphics_pipeline(&resolve_desc(
             ShaderId::DeferredResolveFragDetail,
             &[MATERIAL_FORMAT, DETAIL_DEPTH_FORMAT],
+            DEPTH_FORMAT,
         ));
+        let msaa_resolve = msaa.then(|| {
+            device.create_graphics_pipeline(&resolve_desc(
+                ShaderId::DeferredMsaaResolveFrag,
+                &MSAA_RESOLVE_FORMATS,
+                PREPASS_DEPTH_FORMAT,
+            ))
+        });
         // Front faces culled, no depth: the box's back faces reach every pixel
         // it holds a surface at, and the shader tests the depth it samples,
         // since a pass may not both sample an image and attach it.
@@ -376,15 +483,16 @@ impl GbufferPass {
             partial_texture_set: Some(TEXTURE_SET),
             attachment_blends: blends,
             color_writes: writes,
+            samples: shape.samples,
             ..GraphicsPipelineDesc::fullscreen(
                 ShaderId::GbufferDecalVert,
-                ShaderId::GbufferDecalFrag,
+                shape.decal,
                 &DECAL_FORMATS,
             )
         };
         let decal_id_desc = GraphicsPipelineDesc {
-            fragment: ShaderId::GbufferDecalFragId.into(),
-            color_formats: &DECAL_ID_FORMATS,
+            fragment: shape.decal_id.into(),
+            color_formats: &shape.decal_id_formats,
             // Unblended, as an integer target must be, and masked to what
             // follows from the material.
             ..decal_desc(
@@ -412,15 +520,16 @@ impl GbufferPass {
             color_formats: &[],
             vertex_streams: &[PositionVertex::STREAM],
             layout_from: Some(prepass.layout_source()),
-            ..pipeline_desc(ShaderId::ShadowFrag.into(), CullMode::Back)
+            ..pipeline_desc(shape, ShaderId::ShadowFrag.into(), CullMode::Back)
         });
         Self {
-            pipeline: pipeline(ShaderId::GbufferFrag, CullMode::Back),
-            masked_pipeline: pipeline(ShaderId::GbufferFragMasked, CullMode::None),
+            shape,
+            pipeline: pipeline(shape.basepass, CullMode::Back),
+            masked_pipeline: pipeline(shape.masked, CullMode::None),
             prepassed: device.create_graphics_pipeline(&GraphicsPipelineDesc {
                 layout_from: Some(prepass.layout_source()),
                 depth_test: Some(PREPASSED_DEPTH),
-                ..pipeline_desc(ShaderId::GbufferFrag.into(), CullMode::Back)
+                ..pipeline_desc(shape, shape.basepass.into(), CullMode::Back)
             }),
             depth,
             decal_first: [
@@ -440,6 +549,7 @@ impl GbufferPass {
             }),
             resolve,
             resolve_detail,
+            msaa_resolve,
         }
     }
 
@@ -458,7 +568,7 @@ impl GbufferPass {
         } else {
             (self.pipeline, CullMode::Back)
         };
-        let desc = pipeline_desc(fragment.into(), cull);
+        let desc = pipeline_desc(self.shape, fragment.into(), cull);
         device.try_create_graphics_pipeline(&GraphicsPipelineDesc {
             layout_prefix_from: Some((built_in, PREPASS_SETS)),
             depth_test: if prepassed {
@@ -563,15 +673,16 @@ impl GbufferPass {
 
         encoder.bind_geometry(false);
 
+        let msaa = self.shape.samples != SampleCount::Sample1;
         let draw = |encoder: &mut Encoder, region: DrawRegion, prepassed: bool| {
             let masked = region.variant.masked;
             let twin = match region.variant.surface {
                 Surface::Custom(slot) => surfaces.for_slot(
                     slot,
                     if prepassed {
-                        Twin::Prepassed
+                        Twin::Prepassed { msaa }
                     } else {
-                        Twin::Basepass { masked }
+                        Twin::Basepass { masked, msaa }
                     },
                 ),
                 _ => None,
@@ -815,6 +926,59 @@ impl GbufferPass {
             );
             encoder.bind_group(1, frame_set);
         }
+        encoder.draw(3, 1, 0, 0);
+    }
+}
+
+/// The views [`GbufferPass::record_msaa_resolve`] reads, each at two samples.
+pub(super) struct MsaaViews {
+    pub depth: TextureViewId,
+    pub velocity: TextureViewId,
+    pub normal: TextureViewId,
+    pub albedo: TextureViewId,
+    pub surface: TextureViewId,
+    pub emissive: TextureViewId,
+    pub dual_normal: TextureViewId,
+}
+
+impl GbufferPass {
+    /// The full-screen draw that writes the single-sample G-buffer from sample
+    /// 0 of the two-sample one, the pixels whose samples are different
+    /// surfaces into the edges, and the prepass's depth.
+    pub(super) fn record_msaa_resolve(
+        &self,
+        device: &Device,
+        encoder: &mut Encoder,
+        extent: [u32; 2],
+        views: MsaaViews,
+    ) {
+        let pipeline = self
+            .msaa_resolve
+            .expect("the multisampled resolve is the two-sample pass's");
+        let texture = |binding, view| Binding {
+            binding,
+            resource: BindingResource::Texture(view),
+        };
+        let group = device.create_bind_group(
+            pipeline,
+            0,
+            &[
+                texture(0, views.depth),
+                texture(1, views.velocity),
+                texture(2, views.normal),
+                texture(3, views.albedo),
+                texture(4, views.surface),
+                texture(5, views.emissive),
+                texture(6, views.dual_normal),
+            ],
+        );
+        encoder.set_viewport(Viewport {
+            origin: [0.0, 0.0],
+            extent: [extent[0] as f32, extent[1] as f32],
+            depth_range: [0.0, 1.0],
+        });
+        encoder.bind_pipeline(pipeline);
+        encoder.bind_group(0, group);
         encoder.draw(3, 1, 0, 0);
     }
 }

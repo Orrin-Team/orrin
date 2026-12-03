@@ -161,6 +161,8 @@
 //! medium, the froxel volume, the cascades and the atlas at the bindings the
 //! forward pass reads them from. Fogging the sum is exact: the in-scatter is
 //! added once and the transmittance taken off light that is already one value.
+//! In a frame drawn at two samples it also reads the edges the multisampled
+//! resolve found (`vulkan::gbuffer`), for a debug view that paints them.
 //!
 //! **The sky** (`deferred_sky`) follows the composite, as the draft orders it:
 //! the forward pass's skybox, fogged by its own shader, drawn where the
@@ -374,6 +376,9 @@ pub(super) struct DeferredPass {
     sphere: Range<u32>,
     cone: Range<u32>,
     composite: PipelineId,
+    /// The composite that paints a two-sample frame's edges, built on the
+    /// first such frame.
+    composite_edges: Option<PipelineId>,
     sky: PipelineId,
     lines: PipelineId,
 }
@@ -577,16 +582,8 @@ impl DeferredPass {
             },
             bytes,
         );
-        let composite = device.create_graphics_pipeline(&GraphicsPipelineDesc {
-            depth_format: Some(DEPTH_FORMAT),
-            stencil: Some(tested(StencilCompare::NotEqual)),
-            layout_prefix_from: Some((forward.layout_source(), FORWARD_SETS)),
-            ..GraphicsPipelineDesc::fullscreen(
-                ShaderId::FullscreenVert,
-                ShaderId::DeferredCompositeFrag,
-                &[HDR_FORMAT],
-            )
-        });
+        let composite = device
+            .create_graphics_pipeline(&composite_desc(forward, ShaderId::DeferredCompositeFrag));
         let sky = device.create_graphics_pipeline(&GraphicsPipelineDesc {
             depth_format: Some(DEPTH_FORMAT),
             stencil: Some(tested(StencilCompare::Equal)),
@@ -610,8 +607,19 @@ impl DeferredPass {
             sphere: meshes.sphere,
             cone: meshes.cone,
             composite,
+            composite_edges: None,
             sky,
             lines,
+        }
+    }
+
+    /// Build the composite's edge view, if no frame has yet.
+    pub(super) fn build_edges_view(&mut self, device: &Device, forward: &ForwardPass) {
+        if self.composite_edges.is_none() {
+            self.composite_edges = Some(device.create_graphics_pipeline(&composite_desc(
+                forward,
+                ShaderId::DeferredCompositeFragEdges,
+            )));
         }
     }
 
@@ -859,8 +867,8 @@ impl DeferredPass {
     }
 
     /// The diffuse and specular light summed into the frame's colour and
-    /// fogged. `sets` and `frame` are what [`Self::record_lighting`] takes, and
-    /// `depth` the basepass's.
+    /// fogged. `sets` and `frame` are what [`Self::record_lighting`] takes,
+    /// `depth` the basepass's, and `edges` a two-sample frame's, to paint.
     #[allow(
         clippy::too_many_arguments,
         reason = "a pass records from the frame's bindings; a params struct only renames the list"
@@ -875,32 +883,58 @@ impl DeferredPass {
         depth: TextureViewId,
         diffuse: TextureViewId,
         specular: TextureViewId,
+        edges: Option<TextureViewId>,
     ) {
         let texture = |binding, view| Binding {
             binding,
             resource: BindingResource::Texture(view),
         };
-        let group = device.create_transient_bind_group(
-            self.composite,
-            GBUFFER_SET,
-            &[
-                Binding {
-                    binding: 0,
-                    resource: BindingResource::UniformBuffer(frame),
-                },
-                texture(1, depth),
-                texture(2, diffuse),
-                texture(3, specular),
-            ],
-        );
+        let pipeline = match edges {
+            Some(_) => self
+                .composite_edges
+                .expect("a two-sample frame builds the edge view"),
+            None => self.composite,
+        };
+        let bindings = [
+            Binding {
+                binding: 0,
+                resource: BindingResource::UniformBuffer(frame),
+            },
+            texture(1, depth),
+            texture(2, diffuse),
+            texture(3, specular),
+            texture(4, edges.unwrap_or(specular)),
+        ];
+        let count = if edges.is_some() { 5 } else { 4 };
+        let group = device.create_transient_bind_group(pipeline, GBUFFER_SET, &bindings[..count]);
         set_viewport(encoder, extent);
-        encoder.bind_pipeline(self.composite);
+        encoder.bind_pipeline(pipeline);
         for (set, forward) in sets.groups().iter().enumerate() {
             encoder.bind_group(set as u32, *forward);
         }
         encoder.bind_group(GBUFFER_SET, group);
         encoder.set_stencil_reference(model_reference(0));
         encoder.draw(3, 1, 0, 0);
+    }
+}
+
+/// The composite or its edge view: the sum over every surface pixel, with the
+/// forward layout's sets lifted.
+fn composite_desc(forward: &ForwardPass, fragment: ShaderId) -> GraphicsPipelineDesc<'static> {
+    GraphicsPipelineDesc {
+        depth_format: Some(DEPTH_FORMAT),
+        stencil: Some(StencilTest::both(
+            StencilFace {
+                compare: StencilCompare::NotEqual,
+                pass: StencilOp::Keep,
+                fail: StencilOp::Keep,
+                depth_fail: StencilOp::Keep,
+            },
+            MODEL_MASK,
+            0,
+        )),
+        layout_prefix_from: Some((forward.layout_source(), FORWARD_SETS)),
+        ..GraphicsPipelineDesc::fullscreen(ShaderId::FullscreenVert, fragment, &[HDR_FORMAT])
     }
 }
 

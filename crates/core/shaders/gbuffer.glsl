@@ -6,6 +6,10 @@
 // ORRIN_GBUFFER_CAMERA before including this file and gets
 // `gbuffer_world_position` with it. A pass with no camera block, like the
 // resolve, has nothing to unproject with and gets the packing alone.
+//
+// One that reads or writes the surface target at two samples defines
+// ORRIN_SURFACE_UNORM, which makes `GbufferSurfaceTexel` that target's
+// sixteen-bit UNORM in place of its integers.
 
 #ifndef ORRIN_GBUFFER_GLSL
 #define ORRIN_GBUFFER_GLSL
@@ -83,6 +87,31 @@ struct GbufferSurface {
     float specular_kernel;
 };
 
+// The surface target's texel as a pass holds it. At two samples it is an
+// RGBA16 UNORM carrying the same sixteen-bit integers, since few devices
+// multisample an integer target: `n` is written as `n / 65535`, which a
+// sixteen-bit UNORM stores exactly, and read back by rounding. A quarter
+// step above `n` in the write, so a conversion that truncates rather than
+// rounds lands on `n` too. Never blended or filtered, by every writer and
+// reader alike.
+#ifdef ORRIN_SURFACE_UNORM
+#define GbufferSurfaceTexel vec4
+vec4 gbuffer_surface_texel(uvec4 bits) {
+    return (vec4(bits) + 0.25) / 65535.0;
+}
+uvec4 gbuffer_surface_bits(vec4 texel) {
+    return uvec4(round(texel * 65535.0));
+}
+#else
+#define GbufferSurfaceTexel uvec4
+uvec4 gbuffer_surface_texel(uvec4 bits) {
+    return bits;
+}
+uvec4 gbuffer_surface_bits(uvec4 texel) {
+    return texel;
+}
+#endif
+
 uint gbuffer_unorm(float value, float scale) {
     return uint(round(clamp(value, 0.0, 1.0) * scale));
 }
@@ -100,15 +129,16 @@ float gbuffer_decode_depth_bias(uint bias) {
     return float(bias) * GBUFFER_DEPTH_BIAS_STEP;
 }
 
-uvec4 gbuffer_encode_surface(GbufferSurface s) {
-    return uvec4(
+GbufferSurfaceTexel gbuffer_encode_surface(GbufferSurface s) {
+    return gbuffer_surface_texel(uvec4(
         s.brdf & 0xFFFFu,
         (s.depth_bias & 0xFFFu) | ((s.shading_model & 0xFu) << 12),
         (gbuffer_unorm(s.metallic, 255.0) << 8) | gbuffer_unorm(s.reflectance, 255.0),
-        gbuffer_unorm(s.specular_kernel / SPEC_AA_KAPPA, 65535.0));
+        gbuffer_unorm(s.specular_kernel / SPEC_AA_KAPPA, 65535.0)));
 }
 
-GbufferSurface gbuffer_decode_surface(uvec4 texel) {
+GbufferSurface gbuffer_decode_surface(GbufferSurfaceTexel stored) {
+    uvec4 texel = gbuffer_surface_bits(stored);
     GbufferSurface s;
     s.brdf = texel.r;
     s.depth_bias = texel.g & 0xFFFu;

@@ -75,13 +75,17 @@ pub(super) enum Twin {
     Prepass {
         masked: bool,
     },
-    /// The deferred path's basepass, which draws in the prepass's place.
+    /// The deferred path's basepass, which draws in the prepass's place, at
+    /// one sample or at two.
     Basepass {
         masked: bool,
+        msaa: bool,
     },
     /// The basepass's draw of what its depth prepass drew, under an equal
     /// test. Never masked, since no cutout is prepassed.
-    Prepassed,
+    Prepassed {
+        msaa: bool,
+    },
     Transparency,
     Refraction,
     MaterialPreview {
@@ -118,9 +122,26 @@ impl Twin {
             },
             Twin::Prepass { masked: false } => ShaderId::PrepassFrag,
             Twin::Prepass { masked: true } => ShaderId::PrepassFragMasked,
-            Twin::Basepass { masked: false } => ShaderId::GbufferFrag,
-            Twin::Basepass { masked: true } => ShaderId::GbufferFragMasked,
-            Twin::Prepassed => ShaderId::GbufferFrag,
+            // At two samples the surface target is a UNORM one, which the
+            // integers are written into through a variant of their own.
+            Twin::Basepass {
+                masked: false,
+                msaa: false,
+            }
+            | Twin::Prepassed { msaa: false } => ShaderId::GbufferFrag,
+            Twin::Basepass {
+                masked: true,
+                msaa: false,
+            } => ShaderId::GbufferFragMasked,
+            Twin::Basepass {
+                masked: false,
+                msaa: true,
+            }
+            | Twin::Prepassed { msaa: true } => ShaderId::GbufferFragMsaa,
+            Twin::Basepass {
+                masked: true,
+                msaa: true,
+            } => ShaderId::GbufferFragMaskedMsaa,
             Twin::Transparency => ShaderId::OitFrag,
             Twin::Refraction => ShaderId::RefractionFrag,
             Twin::MaterialPreview { masked: false } => ShaderId::ForwardFrag,
@@ -417,7 +438,7 @@ impl SurfaceShaders {
             self.prepass = find(|twin| {
                 matches!(
                     twin,
-                    Twin::Prepass { .. } | Twin::Basepass { .. } | Twin::Prepassed
+                    Twin::Prepass { .. } | Twin::Basepass { .. } | Twin::Prepassed { .. }
                 )
             })
             .map(group);
@@ -559,15 +580,16 @@ mod tests {
         let mut twins = vec![
             Twin::Prepass { masked: false },
             Twin::Prepass { masked: true },
-            Twin::Basepass { masked: false },
-            Twin::Basepass { masked: true },
-            Twin::Prepassed,
             Twin::Transparency,
             Twin::Refraction,
             Twin::MaterialPreview { masked: false },
             Twin::MaterialPreview { masked: true },
         ];
         for msaa in [false, true] {
+            twins.push(Twin::Prepassed { msaa });
+            for masked in [false, true] {
+                twins.push(Twin::Basepass { masked, msaa });
+            }
             for subsurface in [false, true] {
                 for masked in [false, true] {
                     twins.push(Twin::Forward {

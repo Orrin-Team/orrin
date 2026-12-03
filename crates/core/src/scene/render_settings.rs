@@ -285,7 +285,8 @@ mod tests {
     /// saved before the render path could be chosen carries no path, and has
     /// to be drawn forward+ as it was then; nor any deferred prepass size,
     /// and takes the default. One saved with the prepass size but before the
-    /// detail depth could be turned off has it on, as it ships.
+    /// detail depth could be turned off has it on, as it ships; one saved
+    /// before the G-buffer could be multisampled draws it at one sample.
     #[test]
     fn settings_saved_before_their_newer_fields_existed_still_load() {
         let mut registry = Registry::new();
@@ -318,20 +319,27 @@ mod tests {
 
         let mut flat = foggy();
         flat.deferred.detail_depth = false;
+        flat.deferred.msaa = true;
         let mut world = World::new();
         with_settings(&mut world, flat);
         let saved = crate::scene::save(&mut world, &registry);
+        // The forward path's `msaa` is saved false beside it.
         let older: String = saved
             .lines()
-            .filter(|line| !line.contains("detail_depth"))
+            .filter(|line| !line.contains("detail_depth") && !line.contains("msaa = true"))
             .map(|line| format!("{line}\n"))
             .collect();
-        assert_ne!(older.len(), saved.len(), "the detail depth was never saved");
+        assert_eq!(
+            saved.lines().count() - older.lines().count(),
+            2,
+            "the detail depth or the samples were never saved:\n{saved}"
+        );
         let mut loaded = World::new();
         crate::scene::load(&older, &mut loaded, &registry).unwrap();
         let entity = source(&loaded).expect("the settings entity came back");
         let settings = loaded.get::<RenderSettings>(entity).unwrap();
         assert!(settings.deferred.detail_depth);
+        assert!(!settings.deferred.msaa);
         assert_eq!(
             settings.deferred.prepass_size,
             foggy().deferred.prepass_size

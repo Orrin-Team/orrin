@@ -78,6 +78,7 @@ entity b9ca7a25-bcea-49bd-85eb-6af6357f70ec "Render Settings"
       enabled = true
     deferred
       detail_depth = true
+      msaa = false
       prepass_size = 0.05
     dof
       enabled = false

@@ -193,6 +193,7 @@ pub fn compile(builder: GraphBuilder) -> Result<FrameGraph, GraphError> {
         check_single_access_per_resource(pass, &resources)?;
         check_compute_declares_no_attachment(pass, &resources)?;
         check_attachments_share_an_extent(pass, &resources, upscaled)?;
+        check_attachments_share_a_sample_count(pass, &resources)?;
         check_acceleration_structure_accesses(pass, &resources)?;
     }
 
@@ -338,6 +339,38 @@ fn check_attachments_share_an_extent(
             None => first = Some((decl.name, extent)),
             Some((name, other)) if other != extent => {
                 return Err(GraphError::AttachmentExtents {
+                    pass: pass.name,
+                    first: name,
+                    second: decl.name,
+                });
+            }
+            Some(_) => {}
+        }
+    }
+    Ok(())
+}
+
+/// A render pass rasterises at one sample count, and every attachment it draws
+/// into has to hold that many: Vulkan leaves a mismatch undefined and Metal
+/// refuses it. A resolve attachment is the exception, single-sample by
+/// definition, so it is not compared.
+fn check_attachments_share_a_sample_count(
+    pass: &PassDecl,
+    resources: &[ResourceDecl],
+) -> Result<(), GraphError> {
+    let mut first: Option<(&'static str, crate::gfx::format::SampleCount)> = None;
+    for &(resource, access) in &pass.accesses {
+        let decl = &resources[resource.index()];
+        let Some(desc) = decl
+            .image_desc()
+            .filter(|_| access.is_attachment() && access != Access::ResolveAttachment)
+        else {
+            continue;
+        };
+        match first {
+            None => first = Some((decl.name, desc.samples)),
+            Some((name, samples)) if samples != desc.samples => {
+                return Err(GraphError::AttachmentSamples {
                     pass: pass.name,
                     first: name,
                     second: decl.name,

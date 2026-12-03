@@ -16,6 +16,11 @@
 // The `ORRIN_DECAL_ID` variant is the third draw of a decal that names a
 // material: that material cut into the integer target and the two it must
 // agree with, where the coverage reaches a half.
+//
+// The `ORRIN_MSAA` variants draw into the G-buffer at two samples. They read
+// the depth of sample 0 and put the position back at that sample's standard
+// location, so it is a point the basepass rasterised; a draw then writes every
+// sample of the pixel the box covers.
 
 layout(push_constant) uniform Push {
     // After the vertex stage's matrix.
@@ -29,7 +34,6 @@ layout(push_constant) uniform Push {
 } push;
 
 #ifdef ORRIN_DECAL_ID
-layout(location = 0) out uvec4 f_surface;
 layout(location = 1) out vec4 f_dual_normal;
 layout(location = 2) out vec4 f_emissive;
 
@@ -57,7 +61,25 @@ const int MAX_TEXTURES = 192;
 layout(set = 3, binding = 0) uniform texture2D u_textures[MAX_TEXTURES];
 layout(set = 3, binding = 1) uniform sampler u_sampler;
 
+#ifdef ORRIN_MSAA
+layout(set = 4, binding = 0) uniform texture2DMS u_depth;
+const vec2 DEPTH_SAMPLE = vec2(0.75);
+float depth_at(ivec2 pixel) {
+    return texelFetch(u_depth, pixel, 0).r;
+}
+ivec2 depth_size() {
+    return textureSize(u_depth);
+}
+#else
 layout(set = 4, binding = 0) uniform texture2D u_depth;
+const vec2 DEPTH_SAMPLE = vec2(0.5);
+float depth_at(ivec2 pixel) {
+    return texelFetch(u_depth, pixel, 0).r;
+}
+ivec2 depth_size() {
+    return textureSize(u_depth, 0);
+}
+#endif
 
 // The index is the decal's, uniform across the draw.
 vec4 decal_sample(uint index, vec2 uv, vec2 dx, vec2 dy) {
@@ -68,19 +90,24 @@ vec4 decal_sample(uint index, vec2 uv, vec2 dx, vec2 dy) {
 #define ORRIN_GBUFFER_CAMERA
 #include "gbuffer.glsl"
 
+#ifdef ORRIN_DECAL_ID
+// After the packing, which says whether the target holds integers.
+layout(location = 0) out GbufferSurfaceTexel f_surface;
+#endif
+
 vec3 position_at(ivec2 pixel, vec2 size) {
-    return gbuffer_world_position((vec2(pixel) + 0.5) / size, texelFetch(u_depth, pixel, 0).r);
+    return gbuffer_world_position((vec2(pixel) + DEPTH_SAMPLE) / size, depth_at(pixel));
 }
 
 void main() {
     ivec2 pixel = ivec2(gl_FragCoord.xy);
-    float depth = texelFetch(u_depth, pixel, 0).r;
+    float depth = depth_at(pixel);
     if (depth_is_far(depth)) {
         discard;
     }
-    ivec2 last = textureSize(u_depth, 0) - 1;
+    ivec2 last = depth_size() - 1;
     vec2 size = vec2(last + 1);
-    vec3 P = gbuffer_world_position(gl_FragCoord.xy / size, depth);
+    vec3 P = gbuffer_world_position((vec2(pixel) + DEPTH_SAMPLE) / size, depth);
 
     // A thousandth of the box's own size more than forward's test, because a
     // position put back from the depth is a few millionths off where the

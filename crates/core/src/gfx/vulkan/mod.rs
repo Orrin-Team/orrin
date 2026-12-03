@@ -277,6 +277,11 @@ pub struct VulkanRenderer {
     /// The deferred path's basepass and resolve. Built on the first frame that
     /// asks for the path, so a session that never does compiles none of it.
     gbuffer: Option<gbuffer::GbufferPass>,
+    /// The same at two samples, built on the first frame drawn so.
+    gbuffer_msaa: Option<gbuffer::GbufferPass>,
+    /// Whether a two-sample deferred frame paints the pixels it found edges
+    /// at, as [`set_deferred_edges_view`](Self::set_deferred_edges_view) left it.
+    deferred_edges_view: bool,
     /// The deferred path's lighting, built beside the basepass.
     deferred: Option<deferred::DeferredPass>,
     ssao: SsaoPass,
@@ -630,7 +635,10 @@ impl VulkanRenderer {
                 masked: false,
             },
             if self.config.deferred {
-                surface::Twin::Basepass { masked: false }
+                surface::Twin::Basepass {
+                    masked: false,
+                    msaa: self.config.deferred_msaa,
+                }
             } else {
                 surface::Twin::Prepass { masked: false }
             },
@@ -947,6 +955,7 @@ impl VulkanRenderer {
             decal_materials: false,
             deferred_prepass: false,
             detail_depth: false,
+            deferred_msaa: false,
         };
         let frame = frame::declare(config).expect("the engine's frame must compile");
         let slots = image_slots(&frame.graph);
@@ -963,6 +972,8 @@ impl VulkanRenderer {
             bloom,
             prepass,
             gbuffer: None,
+            gbuffer_msaa: None,
+            deferred_edges_view: false,
             deferred: None,
             ssao,
             contact_shadows,
@@ -1128,9 +1139,26 @@ impl VulkanRenderer {
         if self.config != config {
             self.frame = frame::declare(config).expect("the engine's frame must compile");
             self.config = config;
-            if config.deferred && self.gbuffer.is_none() {
-                self.gbuffer = Some(gbuffer::GbufferPass::new(&self.device, &self.prepass));
+            if config.deferred && self.deferred.is_none() {
                 self.deferred = Some(deferred::DeferredPass::new(&self.device, &self.forward));
+            }
+            let basepass = if config.deferred_msaa {
+                &mut self.gbuffer_msaa
+            } else {
+                &mut self.gbuffer
+            };
+            if config.deferred && basepass.is_none() {
+                *basepass = Some(gbuffer::GbufferPass::new(
+                    &self.device,
+                    &self.prepass,
+                    config.deferred_msaa,
+                ));
+            }
+            if config.deferred_msaa {
+                self.deferred
+                    .as_mut()
+                    .expect("built above")
+                    .build_edges_view(&self.device, &self.forward);
             }
         } else if !self.backend.is_stale(self.extents()) {
             return;
@@ -2106,9 +2134,25 @@ impl VulkanRenderer {
     }
 
     /// What the deferred frames from here on draw into depth before their
-    /// basepass.
+    /// basepass, and at how many samples.
     pub fn set_deferred(&mut self, settings: crate::scene::DeferredSettings) {
+        if settings.msaa
+            && !self.deferred_settings.msaa
+            && !self.device.supports(Feature::DeferredMsaa)
+        {
+            tracing::warn!(
+                "this device cannot draw the G-buffer at two samples and read each of them, \
+                 so the deferred path draws at one"
+            );
+        }
         self.deferred_settings = settings;
+    }
+
+    /// Whether a deferred frame at two samples paints the pixels whose
+    /// samples are different surfaces, over its lit frame: what the edges the
+    /// multisampled resolve found look like, as a debug view.
+    pub fn set_deferred_edges_view(&mut self, on: bool) {
+        self.deferred_edges_view = on;
     }
 
     /// Whether the next frame takes the deferred path: asked for, and possible
@@ -2480,6 +2524,10 @@ impl VulkanRenderer {
                     .any(|decal| decal.material.is_some()),
             deferred_prepass: self.camera_split != CameraSplit::Whole,
             detail_depth: deferred && self.deferred_settings.detail_depth,
+            // Where it cannot, `set_deferred` said so once.
+            deferred_msaa: deferred
+                && self.deferred_settings.msaa
+                && self.device.supports(Feature::DeferredMsaa),
         });
 
         self.follow_texture_bias();
@@ -2793,6 +2841,7 @@ impl VulkanRenderer {
             let msaa = self.frame.ids.msaa.is_some();
             let subsurface = self.frame.ids.subsurface.is_some();
             let deferred = self.frame.ids.gbuffer.is_some();
+            let deferred_msaa = self.config.deferred_msaa;
             let prepassed = self.frame.ids.deferred_prepass;
             let previewed = preview
                 .as_ref()
@@ -2812,11 +2861,16 @@ impl VulkanRenderer {
                             masked,
                         }),
                         Some(if deferred {
-                            Twin::Basepass { masked }
+                            Twin::Basepass {
+                                masked,
+                                msaa: deferred_msaa,
+                            }
                         } else {
                             Twin::Prepass { masked }
                         }),
-                        (prepassed && !masked).then_some(Twin::Prepassed),
+                        (prepassed && !masked).then_some(Twin::Prepassed {
+                            msaa: deferred_msaa,
+                        }),
                         preview,
                     ],
                     BlendMode::Blend => [Some(Twin::Transparency), None, None, preview],
@@ -3428,7 +3482,12 @@ impl VulkanRenderer {
             motion_blur: &self.motion_blur,
             oit: &self.oit,
             prepass: &self.prepass,
-            gbuffer: self.gbuffer.as_ref(),
+            gbuffer: if self.config.deferred_msaa {
+                self.gbuffer_msaa.as_ref()
+            } else {
+                self.gbuffer.as_ref()
+            },
+            deferred_edges_view: self.deferred_edges_view,
             deferred: self.deferred.as_ref(),
             light_volumes: &self.light_volumes.volumes,
             deferred_sun: sun,
@@ -3798,6 +3857,7 @@ macro_rules! twin_passes {
             forward: &$renderer.forward,
             prepass: &$renderer.prepass,
             gbuffer: $renderer.gbuffer.as_ref(),
+            gbuffer_msaa: $renderer.gbuffer_msaa.as_ref(),
             oit: &$renderer.oit,
             refraction: &$renderer.refraction,
         }
@@ -3810,11 +3870,23 @@ struct TwinPasses<'a> {
     forward: &'a ForwardPass,
     prepass: &'a GeometryPrepass,
     gbuffer: Option<&'a gbuffer::GbufferPass>,
+    gbuffer_msaa: Option<&'a gbuffer::GbufferPass>,
     oit: &'a OitPass,
     refraction: &'a RefractionPass,
 }
 
 impl TwinPasses<'_> {
+    fn basepass(&self, msaa: bool) -> Result<&gbuffer::GbufferPass, String> {
+        if msaa {
+            self.gbuffer_msaa
+        } else {
+            self.gbuffer
+        }
+        .ok_or_else(|| {
+            "the basepass is not built: no frame has been deferred at its samples".to_string()
+        })
+    }
+
     /// Ask the pass that owns `twin`'s built-in pipeline to build it with
     /// `fragment`.
     fn build(
@@ -3834,14 +3906,14 @@ impl TwinPasses<'_> {
             Twin::Prepass { masked } => self.prepass.build_twin(self.device, masked, fragment),
             // A twin is asked for only in a frame shaped like it, and a
             // deferred frame builds the pass first.
-            Twin::Basepass { masked } => self
-                .gbuffer
-                .ok_or_else(|| "the basepass is not built: no frame has been deferred".to_string())?
-                .build_twin(self.device, masked, false, fragment),
-            Twin::Prepassed => self
-                .gbuffer
-                .ok_or_else(|| "the basepass is not built: no frame has been deferred".to_string())?
-                .build_twin(self.device, false, true, fragment),
+            Twin::Basepass { masked, msaa } => {
+                self.basepass(msaa)?
+                    .build_twin(self.device, masked, false, fragment)
+            }
+            Twin::Prepassed { msaa } => {
+                self.basepass(msaa)?
+                    .build_twin(self.device, false, true, fragment)
+            }
             Twin::Transparency => self.oit.build_twin(self.device, fragment),
             Twin::Refraction => self.refraction.build_twin(self.device, fragment),
             Twin::MaterialPreview { masked } => {
@@ -3906,8 +3978,11 @@ struct FrameRecord<'a> {
     motion_blur: &'a MotionBlurPass,
     oit: &'a OitPass,
     prepass: &'a GeometryPrepass,
-    /// Built once a frame has taken the deferred path.
+    /// Built once a frame has taken the deferred path, at this frame's
+    /// sample count.
     gbuffer: Option<&'a gbuffer::GbufferPass>,
+    /// Whether the composite paints a two-sample frame's edges.
+    deferred_edges_view: bool,
     deferred: Option<&'a deferred::DeferredPass>,
     /// This frame's planned volumes, in a deferred frame.
     light_volumes: &'a [crate::gfx::light_volumes::LightVolume],
@@ -5072,10 +5147,10 @@ impl FrameRecord<'_> {
                     );
             }
             PassBody::DeferredDecals => {
-                let prepass = self
+                let drawn = self
                     .frame
                     .ids
-                    .prepass
+                    .drawn_gbuffer()
                     .expect("a deferred frame has the basepass's depth");
                 self.gbuffer
                     .expect("a deferred frame builds its basepass")
@@ -5086,16 +5161,16 @@ impl FrameRecord<'_> {
                         self.frame_uniforms.unwrap(),
                         self.decal_block,
                         self.prepass_texture_set,
-                        self.table.texture(prepass.depth),
+                        self.table.texture(drawn.depth),
                         self.decals,
                         self.view.view_proj,
                     );
             }
             PassBody::DeferredDecalIds => {
-                let prepass = self
+                let drawn = self
                     .frame
                     .ids
-                    .prepass
+                    .drawn_gbuffer()
                     .expect("a deferred frame has the basepass's depth");
                 self.gbuffer
                     .expect("a deferred frame builds its basepass")
@@ -5107,9 +5182,34 @@ impl FrameRecord<'_> {
                         self.decal_block,
                         self.prepass_material_set,
                         self.prepass_texture_set,
-                        self.table.texture(prepass.depth),
+                        self.table.texture(drawn.depth),
                         self.decals,
                         self.view.view_proj,
+                    );
+            }
+            PassBody::DeferredMsaaResolve => {
+                let ids = self
+                    .frame
+                    .ids
+                    .gbuffer
+                    .and_then(|gbuffer| gbuffer.msaa)
+                    .expect("the graph scheduled the multisampled resolve with no samples");
+                let texture = |id| self.table.texture(id);
+                self.gbuffer
+                    .expect("a deferred frame builds its basepass")
+                    .record_msaa_resolve(
+                        self.device,
+                        encoder,
+                        self.render_extent,
+                        gbuffer::MsaaViews {
+                            depth: texture(ids.depth),
+                            velocity: texture(ids.velocity),
+                            normal: texture(ids.normal),
+                            albedo: texture(ids.albedo),
+                            surface: texture(ids.surface),
+                            emissive: texture(ids.emissive),
+                            dual_normal: texture(ids.dual_normal),
+                        },
                     );
             }
             PassBody::DeferredResolve => {
@@ -5322,6 +5422,9 @@ impl FrameRecord<'_> {
                                 .map_or(ids.emissive, |sss| sss.blurred_y),
                         ),
                         self.table.texture(specular),
+                        ids.msaa
+                            .filter(|_| self.deferred_edges_view)
+                            .map(|msaa| self.table.texture(msaa.edges)),
                     );
             }
             // What the forward pass draws after its geometry, in its order.

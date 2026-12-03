@@ -581,6 +581,45 @@ fn an_attachment_declared_by_a_compute_pass_is_rejected_by_name() {
     );
 }
 
+/// A render pass rasterises at one sample count, so a single-sample target
+/// beside a multisampled one is refused by name, as an attachment and as a
+/// depth; as the resolve of the multisampled one it is what a resolve is.
+#[test]
+fn attachments_at_different_sample_counts_are_rejected_unless_one_is_the_resolve() {
+    use crate::gfx::format::SampleCount;
+    let declare = |single: Access| {
+        let mut builder = GraphBuilder::new();
+        let two = builder.create_image("two", image().samples(SampleCount::Sample2));
+        let one = builder.import_image(
+            "one",
+            match single {
+                Access::DepthAttachment => ImageDesc::new(Format::D32Float),
+                _ => image(),
+            },
+            ImageLayout::Undefined,
+            ImageLayout::PresentSrc,
+        );
+        builder
+            .pass("draw", PassKind::Inline)
+            .access(two, Access::ColorAttachment)
+            .access(one, single)
+            .build();
+        compile(builder).map(|_| ())
+    };
+    for single in [Access::ColorAttachment, Access::DepthAttachment] {
+        assert_eq!(
+            declare(single),
+            Err(GraphError::AttachmentSamples {
+                pass: "draw",
+                first: "two",
+                second: "one",
+            }),
+            "{single:?}"
+        );
+    }
+    assert_eq!(declare(Access::ResolveAttachment), Ok(()));
+}
+
 /// An acceleration structure is not a buffer a shader stores to, and a barrier
 /// derived from calling it one would name the compute stage where the build
 /// stage does the writing: nothing would be ordered against the build at all.

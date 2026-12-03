@@ -47,6 +47,13 @@ pub enum GraphError {
         first: &'static str,
         second: &'static str,
     },
+    /// Two attachments of one pass at different sample counts: a render pass
+    /// rasterises at one, and every attachment but a resolve holds that many.
+    AttachmentSamples {
+        pass: &'static str,
+        first: &'static str,
+        second: &'static str,
+    },
     /// An acceleration structure declared with an access that is an image's or
     /// a buffer's, or the reverse. The barrier derived from it would name a
     /// stage the resource is never touched through.
@@ -118,6 +125,17 @@ impl fmt::Display for GraphError {
                  at the output extent, or a fixed size. A render pass covers one \
                  area, so sample the one that is not the pass's target instead \
                  of attaching it."
+            ),
+            GraphError::AttachmentSamples {
+                pass,
+                first,
+                second,
+            } => write!(
+                f,
+                "render graph: pass `{pass}` attaches `{first}` and `{second}`, \
+                 which have different sample counts. A render pass rasterises \
+                 at one, so declare both at it, attach the single-sample one \
+                 as the resolve of the other, or sample it instead."
             ),
             GraphError::NotAnAccelerationStructureAccess {
                 pass,

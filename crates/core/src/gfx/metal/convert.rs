@@ -29,6 +29,7 @@ pub(super) const fn pixel_format(format: Format) -> MTLPixelFormat {
         Format::Rgb10A2Unorm => MTLPixelFormat::RGB10A2Unorm,
         Format::D32FloatS8 => MTLPixelFormat::Depth32Float_Stencil8,
         Format::Rgba16Uint => MTLPixelFormat::RGBA16Uint,
+        Format::Rgba16Unorm => MTLPixelFormat::RGBA16Unorm,
     }
 }
 

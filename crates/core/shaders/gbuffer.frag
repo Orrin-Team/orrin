@@ -25,7 +25,6 @@ layout(location = 10) flat in uint v_channels;
 layout(location = 0) out vec4 f_velocity;
 layout(location = 1) out vec4 f_normal;
 layout(location = 2) out vec4 f_albedo;
-layout(location = 3) out uvec4 f_surface;
 layout(location = 4) out vec4 f_emissive;
 layout(location = 5) out vec4 f_dual_normal;
 
@@ -67,6 +66,9 @@ float parallax_height(uint index, vec2 uv, vec2 dx, vec2 dy) {
 #include "specular_aa.glsl"
 #define ORRIN_GBUFFER_CAMERA
 #include "gbuffer.glsl"
+
+// After the packing, which says whether the target holds integers.
+layout(location = 3) out GbufferSurfaceTexel f_surface;
 
 void main() {
     GpuMaterial m = materials[v_material];

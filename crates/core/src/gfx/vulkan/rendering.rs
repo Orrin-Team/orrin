@@ -286,22 +286,27 @@ pub(super) fn rendering_info(
         // diffuse, for the same reason with the composite as a reader too;
         // one that does blurs it across the silhouette and masks its taps by
         // the zero radius the sky clears to.
+        //
+        // At two samples these are the two-sample targets, cleared alike, and
+        // the multisampled resolve copies the sky's clears on.
         // Depth alone, cleared to far, for the basepass to draw over.
         PassBody::DeferredPrepass => RenderTargets {
             colors: Vec::new(),
             depth: Some(depth_written(
-                images.texture(ids.prepass.expect("a prepass without its depth").depth),
+                images.texture(
+                    ids.drawn_gbuffer()
+                        .expect("a prepass without its depth")
+                        .depth,
+                ),
                 crate::gfx::depth::CLEAR,
             )),
         },
         PassBody::Basepass => {
-            let gbuffer = ids.gbuffer.expect("a basepass without its G-buffer");
+            let gbuffer = ids
+                .drawn_gbuffer()
+                .expect("a basepass without its G-buffer");
             let emissive = images.texture(gbuffer.emissive);
-            let depth = images.texture(
-                ids.prepass
-                    .expect("a basepass without the prepass's depth")
-                    .depth,
-            );
+            let depth = images.texture(gbuffer.depth);
             RenderTargets {
                 colors: vec![
                     cleared(images.texture(gbuffer.velocity), [0.0; 4]),
@@ -324,7 +329,9 @@ pub(super) fn rendering_info(
         // Blended over what the basepass wrote, and kept for the resolve and
         // the lighting.
         PassBody::DeferredDecals => {
-            let gbuffer = ids.gbuffer.expect("the decals without their G-buffer");
+            let gbuffer = ids
+                .drawn_gbuffer()
+                .expect("the decals without their G-buffer");
             RenderTargets {
                 colors: vec![
                     drawn_over(images.texture(gbuffer.albedo)),
@@ -336,7 +343,9 @@ pub(super) fn rendering_info(
         // Cut into what the basepass wrote where a decal covers enough of it,
         // and kept elsewhere.
         PassBody::DeferredDecalIds => {
-            let gbuffer = ids.gbuffer.expect("the decals without their G-buffer");
+            let gbuffer = ids
+                .drawn_gbuffer()
+                .expect("the decals without their G-buffer");
             RenderTargets {
                 colors: vec![
                     drawn_over(images.texture(gbuffer.surface)),
@@ -344,6 +353,32 @@ pub(super) fn rendering_info(
                     drawn_over(images.texture(gbuffer.emissive)),
                 ],
                 depth: None,
+            }
+        }
+        // One triangle over every target and the depth, which
+        // `deferred_msaa_resolve.frag` writes on every path.
+        PassBody::DeferredMsaaResolve => {
+            let gbuffer = ids.gbuffer.expect("a resolve without its G-buffer");
+            let edges = gbuffer
+                .msaa
+                .expect("the multisampled resolve without its samples")
+                .edges;
+            let colors = [
+                gbuffer.velocity,
+                gbuffer.normal,
+                gbuffer.albedo,
+                gbuffer.surface,
+                gbuffer.emissive,
+                gbuffer.dual_normal,
+                edges,
+            ]
+            .map(|target| overwritten(images.texture(target)))
+            .to_vec();
+            RenderTargets {
+                colors,
+                depth: Some(depth_overwritten(
+                    images.texture(ids.prepass.expect("a resolve without the prepass").depth),
+                )),
             }
         }
         // One triangle over both targets, which `deferred_resolve.frag` writes
@@ -688,6 +723,7 @@ mod tests {
             ShaderId::SsaoFrag,
             ShaderId::SsaoBlurFrag,
             ShaderId::ContactShadowsFrag,
+            ShaderId::DeferredMsaaResolveFrag,
             ShaderId::DeferredResolveFrag,
             ShaderId::DeferredResolveFragDetail,
             ShaderId::DeferredLightFrag,
@@ -697,6 +733,7 @@ mod tests {
             ShaderId::DeferredLightFragSubsurface,
             ShaderId::DeferredLightFragShadowMask,
             ShaderId::DeferredCompositeFrag,
+            ShaderId::DeferredCompositeFragEdges,
             ShaderId::SkyboxFrag,
         ] {
             let blob = shader.blob();

@@ -488,6 +488,11 @@ pub enum Feature {
     /// its depth sampled. Vulkan mandates one of two depth-stencil formats, not
     /// this one, though every desktop driver has it.
     Stencil,
+    /// The deferred G-buffer at two samples: every target and the depth
+    /// attached and sampled at two, the standard sample locations, and
+    /// sample-rate shading (`vulkan::gbuffer`). False on Metal until its
+    /// driver draws one.
+    DeferredMsaa,
 }
 
 /// Which kind of buffer a per-frame block is bound as.

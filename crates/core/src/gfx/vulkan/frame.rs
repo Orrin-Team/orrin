@@ -265,8 +265,9 @@ pub struct FrameConfig {
     /// Structural: the basepass takes the geometry prepass's place and a
     /// resolve writes the prepass images the G-buffer does not hold (see
     /// `vulkan::gbuffer`), and the opaque surfaces are lit by three nodes in
-    /// the forward pass's place (see `vulkan::deferred`). One sample, so `msaa`
-    /// is off with it; the subsurface diffusion runs over the diffuse light
+    /// the forward pass's place (see `vulkan::deferred`). `msaa` is the forward
+    /// pass's and off with it, the G-buffer's samples being
+    /// `deferred_msaa`'s; the subsurface diffusion runs over the diffuse light
     /// the lighting leaves, and no composite of its own follows it.
     ///
     /// [`RenderPath`]: crate::scene::RenderPath
@@ -295,6 +296,12 @@ pub struct FrameConfig {
     /// and the ambient occlusion to read in its place (see `vulkan::gbuffer`).
     /// Ignored by a forward frame, and by one with neither of those readers.
     pub detail_depth: bool,
+    /// Whether a deferred frame draws its G-buffer at two samples, which a
+    /// node after the decals resolves to the single-sample G-buffer and
+    /// prepass depth the rest of the frame reads (see `vulkan::gbuffer`).
+    /// Needs `deferred`; ignored by a forward frame, which multisamples by
+    /// `msaa` alone.
+    pub deferred_msaa: bool,
 }
 
 /// What a screenshot shows.
@@ -336,6 +343,9 @@ pub enum PassBody {
     DeferredDecals,
     /// The material of each decal that names one, cut out into the G-buffer.
     DeferredDecalIds,
+    /// The single-sample G-buffer, the edges and the prepass's depth, from
+    /// the two-sample G-buffer.
+    DeferredMsaaResolve,
     /// The prepass's depth and material targets, from the G-buffer.
     DeferredResolve,
     /// Each pixel's shading model into the G-buffer's stencil.
@@ -594,6 +604,12 @@ pub struct FrameIds {
 }
 
 impl FrameIds {
+    /// What the depth prepass, the basepass and the decals draw into, in a
+    /// deferred frame.
+    pub fn drawn_gbuffer(&self) -> Option<DrawnGbuffer> {
+        Some(self.gbuffer?.drawn(self.prepass?.depth))
+    }
+
     /// The depth the contact shadows and the ambient occlusion read: the
     /// G-buffer's detail depth where the resolve writes one, and the
     /// prepass's otherwise.
@@ -856,6 +872,65 @@ pub struct GbufferIds {
     /// imprints the depth bias: the basepass's depth moved back by it, read
     /// by the contact shadows and the ambient occlusion alone.
     pub detail_depth: Option<ResourceId>,
+    /// The two-sample G-buffer, in a frame that draws one.
+    pub msaa: Option<MsaaGbufferIds>,
+}
+
+/// The G-buffer at two samples (`FrameConfig::deferred_msaa`): what the depth
+/// prepass, the basepass and the decals draw into in place of the
+/// single-sample targets and the prepass's depth, which
+/// `deferred_msaa_resolve` writes from these for every pass after it.
+#[derive(Clone, Copy, Debug)]
+pub struct MsaaGbufferIds {
+    pub depth: ResourceId,
+    pub velocity: ResourceId,
+    pub normal: ResourceId,
+    pub albedo: ResourceId,
+    pub surface: ResourceId,
+    pub emissive: ResourceId,
+    pub dual_normal: ResourceId,
+    /// Single-sample: set where a pixel's two samples are different surfaces.
+    pub edges: ResourceId,
+}
+
+/// The images the geometry is drawn into: the two-sample ones in a frame that
+/// has them, and otherwise the G-buffer's and the prepass's depth.
+#[derive(Clone, Copy, Debug)]
+pub struct DrawnGbuffer {
+    pub depth: ResourceId,
+    pub velocity: ResourceId,
+    pub normal: ResourceId,
+    pub albedo: ResourceId,
+    pub surface: ResourceId,
+    pub emissive: ResourceId,
+    pub dual_normal: ResourceId,
+}
+
+impl GbufferIds {
+    /// What the depth prepass, the basepass and the decals draw into, with
+    /// `prepass_depth` the frame's prepass depth.
+    pub fn drawn(&self, prepass_depth: ResourceId) -> DrawnGbuffer {
+        match self.msaa {
+            Some(msaa) => DrawnGbuffer {
+                depth: msaa.depth,
+                velocity: msaa.velocity,
+                normal: msaa.normal,
+                albedo: msaa.albedo,
+                surface: msaa.surface,
+                emissive: msaa.emissive,
+                dual_normal: msaa.dual_normal,
+            },
+            None => DrawnGbuffer {
+                depth: prepass_depth,
+                velocity: self.velocity,
+                normal: self.normal,
+                albedo: self.albedo,
+                surface: self.surface,
+                emissive: self.emissive,
+                dual_normal: self.dual_normal,
+            },
+        }
+    }
 }
 
 /// The froxel fog's two volumes.
@@ -1169,7 +1244,11 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
     }
     assert!(
         !(config.deferred && config.msaa),
-        "the G-buffer is single-sample"
+        "a deferred frame multisamples by `deferred_msaa`"
+    );
+    assert!(
+        config.deferred || !config.deferred_msaa,
+        "only a deferred frame has a G-buffer to multisample"
     );
     // A pass that shades a ray's hit reads the scene itself: every material's
     // textures, the shared geometry, the material table. Those belong to the
@@ -1603,6 +1682,23 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
                     ImageDesc::new(g::DETAIL_DEPTH_FORMAT),
                 )
             }),
+            msaa: config.deferred_msaa.then(|| {
+                let two = |format| ImageDesc::new(format).samples(g::MSAA_SAMPLES);
+                MsaaGbufferIds {
+                    depth: builder.create_image("gbuffer_msaa_depth", two(g::MSAA_DEPTH_FORMAT)),
+                    velocity: builder
+                        .create_image("gbuffer_msaa_velocity", two(g::VELOCITY_FORMAT)),
+                    normal: builder.create_image("gbuffer_msaa_normal", two(g::NORMAL_FORMAT)),
+                    albedo: builder.create_image("gbuffer_msaa_albedo", two(g::ALBEDO_FORMAT)),
+                    surface: builder
+                        .create_image("gbuffer_msaa_surface", two(g::MSAA_SURFACE_FORMAT)),
+                    emissive: builder
+                        .create_image("gbuffer_msaa_emissive", two(g::EMISSIVE_FORMAT)),
+                    dual_normal: builder
+                        .create_image("gbuffer_msaa_dual_normal", two(g::DUAL_NORMAL_FORMAT)),
+                    edges: builder.create_image("deferred_edges", ImageDesc::new(g::EDGES_FORMAT)),
+                }
+            }),
         }
     });
     let prepass = wants_prepass.then(|| match gbuffer {
@@ -1676,6 +1772,7 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
         }
         // The prepass's own reads, since it draws what the prepass would.
         (Some(prepass), Some(gbuffer)) => {
+            let drawn = gbuffer.drawn(prepass.depth);
             // Depth alone, so the positions alone, and before the basepass by
             // registration, which is the order the depth is written in.
             if deferred_prepass {
@@ -1687,7 +1784,7 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
                         .access(instance_index, Access::StorageRead),
                     draw_commands,
                 )
-                .access(prepass.depth, Access::DepthAttachment)
+                .access(drawn.depth, Access::DepthAttachment)
                 .build();
                 record(id, PassBody::DeferredPrepass, &mut bodies);
             }
@@ -1699,13 +1796,13 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
                     .access(instance_index, Access::StorageRead),
                 draw_commands,
             )
-            .access(gbuffer.velocity, Access::ColorAttachment)
-            .access(gbuffer.normal, Access::ColorAttachment)
-            .access(gbuffer.albedo, Access::ColorAttachment)
-            .access(gbuffer.surface, Access::ColorAttachment)
-            .access(gbuffer.emissive, Access::ColorAttachment)
-            .access(gbuffer.dual_normal, Access::ColorAttachment)
-            .access(prepass.depth, Access::DepthAttachment)
+            .access(drawn.velocity, Access::ColorAttachment)
+            .access(drawn.normal, Access::ColorAttachment)
+            .access(drawn.albedo, Access::ColorAttachment)
+            .access(drawn.surface, Access::ColorAttachment)
+            .access(drawn.emissive, Access::ColorAttachment)
+            .access(drawn.dual_normal, Access::ColorAttachment)
+            .access(drawn.depth, Access::DepthAttachment)
             .build();
             record(id, PassBody::Basepass, &mut bodies);
 
@@ -1715,9 +1812,9 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
             if config.decals {
                 let id = builder
                     .pass("deferred_decals", PassKind::Inline)
-                    .access(prepass.depth, Access::Sampled)
-                    .access(gbuffer.albedo, Access::ColorAttachment)
-                    .access(gbuffer.normal, Access::ColorAttachment)
+                    .access(drawn.depth, Access::Sampled)
+                    .access(drawn.albedo, Access::ColorAttachment)
+                    .access(drawn.normal, Access::ColorAttachment)
                     .build();
                 record(id, PassBody::DeferredDecals, &mut bodies);
             }
@@ -1726,12 +1823,36 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
             if config.decal_materials {
                 let id = builder
                     .pass("deferred_decal_ids", PassKind::Inline)
-                    .access(prepass.depth, Access::Sampled)
-                    .access(gbuffer.surface, Access::ColorAttachment)
-                    .access(gbuffer.dual_normal, Access::ColorAttachment)
-                    .access(gbuffer.emissive, Access::ColorAttachment)
+                    .access(drawn.depth, Access::Sampled)
+                    .access(drawn.surface, Access::ColorAttachment)
+                    .access(drawn.dual_normal, Access::ColorAttachment)
+                    .access(drawn.emissive, Access::ColorAttachment)
                     .build();
                 record(id, PassBody::DeferredDecalIds, &mut bodies);
+            }
+
+            // After both decal nodes, which draw at two samples too, and
+            // before every reader of the single-sample images it writes.
+            if let Some(msaa) = gbuffer.msaa {
+                let id = builder
+                    .pass("deferred_msaa_resolve", PassKind::Inline)
+                    .access(msaa.depth, Access::Sampled)
+                    .access(msaa.velocity, Access::Sampled)
+                    .access(msaa.normal, Access::Sampled)
+                    .access(msaa.albedo, Access::Sampled)
+                    .access(msaa.surface, Access::Sampled)
+                    .access(msaa.emissive, Access::Sampled)
+                    .access(msaa.dual_normal, Access::Sampled)
+                    .access(gbuffer.velocity, Access::ColorAttachment)
+                    .access(gbuffer.normal, Access::ColorAttachment)
+                    .access(gbuffer.albedo, Access::ColorAttachment)
+                    .access(gbuffer.surface, Access::ColorAttachment)
+                    .access(gbuffer.emissive, Access::ColorAttachment)
+                    .access(gbuffer.dual_normal, Access::ColorAttachment)
+                    .access(msaa.edges, Access::ColorAttachment)
+                    .access(prepass.depth, Access::DepthAttachment)
+                    .build();
+                record(id, PassBody::DeferredMsaaResolve, &mut bodies);
             }
 
             let mut resolve = builder
@@ -2253,6 +2374,10 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
             }
             if let Some(fog) = fog {
                 composite = composite.access(fog.volume, Access::Sampled);
+            }
+            // For its debug view, which is chosen as the frame records.
+            if let Some(msaa) = gbuffer.msaa {
+                composite = composite.access(msaa.edges, Access::Sampled);
             }
             let id = composite
                 .access(hdr_color, Access::ColorAttachment)

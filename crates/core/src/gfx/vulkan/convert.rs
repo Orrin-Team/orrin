@@ -36,6 +36,7 @@ pub(crate) const fn vk_format(format: Format) -> VkFormat {
         Format::Rgb10A2Unorm => VkFormat::A2B10G10R10_UNORM_PACK32,
         Format::D32FloatS8 => VkFormat::D32_SFLOAT_S8_UINT,
         Format::Rgba16Uint => VkFormat::R16G16B16A16_UINT,
+        Format::Rgba16Unorm => VkFormat::R16G16B16A16_UNORM,
     }
 }
 
@@ -230,6 +231,7 @@ mod tests {
             (Format::Rgb10A2Unorm, Vk::A2B10G10R10_UNORM_PACK32),
             (Format::D32FloatS8, Vk::D32_SFLOAT_S8_UINT),
             (Format::Rgba16Uint, Vk::R16G16B16A16_UINT),
+            (Format::Rgba16Unorm, Vk::R16G16B16A16_UNORM),
         ];
         assert_eq!(named.len(), Format::ALL.len(), "a format has no row");
         for (format, vk) in named {

@@ -42,6 +42,8 @@ impl MtlDriver {
             Feature::RayTracing => false,
             // Every Mac GPU renders and samples `Depth32Float_Stencil8`.
             Feature::Stencil => true,
+            // No pass here has been drawn multisampled into a G-buffer yet.
+            Feature::DeferredMsaa => false,
         }
     }
 

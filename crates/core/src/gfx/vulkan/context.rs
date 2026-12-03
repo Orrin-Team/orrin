@@ -63,6 +63,10 @@ pub struct VkContext {
     /// Whether `D32_SFLOAT_S8_UINT` can be rendered into and its depth
     /// sampled: [`Feature::Stencil`](crate::gfx::rhi::Feature::Stencil).
     pub depth_stencil: bool,
+    /// Whether the G-buffer can be drawn at two samples and read per sample:
+    /// [`Feature::DeferredMsaa`](crate::gfx::rhi::Feature::DeferredMsaa), see
+    /// [`probe_deferred_msaa`].
+    pub deferred_msaa: bool,
     /// The driver's compiled-shader cache, reloaded from disk and written back
     /// when this context is dropped. Passed to every pipeline constructor
     /// through [`pipeline_cache`](Self::pipeline_cache).
@@ -266,6 +270,12 @@ impl VkContext {
                 )
             });
 
+        let deferred_msaa = probe_deferred_msaa(&physical_device);
+        if let Err(missing) = &deferred_msaa {
+            tracing::info!("deferred 2xMSAA: off, the device lacks {missing}");
+        }
+        let deferred_msaa = deferred_msaa.is_ok();
+
         let ray_tracing = probe_ray_tracing(&physical_device);
         if ray_tracing {
             device_extensions.khr_acceleration_structure = true;
@@ -330,6 +340,7 @@ impl VkContext {
             dynamic_rendering: true,
             synchronization2: true,
             texture_compression_bc: samples_bc,
+            sample_rate_shading: deferred_msaa,
             acceleration_structure: ray_tracing,
             ray_query: ray_tracing,
             buffer_device_address: ray_tracing,
@@ -422,6 +433,7 @@ impl VkContext {
             profile,
             samples_bc,
             depth_stencil,
+            deferred_msaa,
             pipelines,
             partially_bound,
             multi_draw,
@@ -686,6 +698,48 @@ fn probe_ray_tracing(physical_device: &Arc<PhysicalDevice>) -> bool {
         // renderer an index into the texture array is not uniform across a
         // draw.
         && features.shader_sampled_image_array_non_uniform_indexing
+}
+
+/// Whether the deferred path can put its G-buffer at two samples, or the first
+/// thing it lacks.
+///
+/// Sample-rate shading, because lighting an edge's samples apart is what the
+/// samples are for; the standard sample locations, because the resolve takes
+/// the mean of two samples as the pixel centre's depth; and two samples of
+/// every target in the shape the frame uses it, attached and sampled. The
+/// surface target is asked in its multisampled format, a sixteen-bit UNORM:
+/// the integer one would need `framebufferIntegerColorSampleCounts` above one,
+/// which many drivers do not report (`vulkan::gbuffer`).
+fn probe_deferred_msaa(physical_device: &Arc<PhysicalDevice>) -> Result<(), String> {
+    use vulkano::image::{ImageFormatInfo, ImageUsage, SampleCounts};
+
+    if !physical_device.supported_features().sample_rate_shading {
+        return Err("sample-rate shading".into());
+    }
+    if !physical_device.properties().standard_sample_locations {
+        return Err("the standard sample locations".into());
+    }
+    let two_samples = |format, usage| {
+        physical_device
+            .image_format_properties(ImageFormatInfo {
+                format: vk_format(format),
+                usage: usage | ImageUsage::SAMPLED,
+                ..Default::default()
+            })
+            .ok()
+            .flatten()
+            .is_some_and(|properties| properties.sample_counts.contains(SampleCounts::SAMPLE_2))
+    };
+    for format in super::gbuffer::MSAA_COLOR_FORMATS {
+        if !two_samples(format, ImageUsage::COLOR_ATTACHMENT) {
+            return Err(format!("two samples of a {format:?} target"));
+        }
+    }
+    let depth = super::gbuffer::MSAA_DEPTH_FORMAT;
+    if !two_samples(depth, ImageUsage::DEPTH_STENCIL_ATTACHMENT) {
+        return Err(format!("two samples of a {depth:?} depth"));
+    }
+    Ok(())
 }
 
 /// The device's queue families, read for [`transfer_slot`].

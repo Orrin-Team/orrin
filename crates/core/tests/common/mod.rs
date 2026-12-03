@@ -260,6 +260,59 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
                 ..CaptureSettings::default()
             },
         ),
+        // The same at two samples, lit once a pixel from the first: against
+        // `deferred.png` the inside of every surface should match to a bit or
+        // two, and a silhouette is the first sample's coverage, as aliased as
+        // one sample's and moved by under a pixel. No edge is antialiased yet.
+        (
+            "deferred-msaa",
+            CaptureSettings {
+                render_path: RenderPath::Deferred,
+                deferred: orrin_core::scene::DeferredSettings {
+                    msaa: true,
+                    ..Default::default()
+                },
+                ..CaptureSettings::default()
+            },
+        ),
+        // That pair with the temporal resolve off, so what the two differ in
+        // is the samples alone, not the history they were averaged into.
+        (
+            "deferred-taa-off",
+            CaptureSettings {
+                render_path: RenderPath::Deferred,
+                taa: false,
+                ..CaptureSettings::default()
+            },
+        ),
+        (
+            "deferred-msaa-taa-off",
+            CaptureSettings {
+                render_path: RenderPath::Deferred,
+                taa: false,
+                deferred: orrin_core::scene::DeferredSettings {
+                    msaa: true,
+                    ..Default::default()
+                },
+                ..CaptureSettings::default()
+            },
+        ),
+        // `deferred-msaa-taa-off` with every pixel whose two samples are
+        // different surfaces painted magenta: where the lighting will shade
+        // both samples, and nowhere else.
+        (
+            "deferred-msaa-edges",
+            CaptureSettings {
+                render_path: RenderPath::Deferred,
+                taa: false,
+                deferred: orrin_core::scene::DeferredSettings {
+                    msaa: true,
+                    ..Default::default()
+                },
+                deferred_edges_view: true,
+                ..CaptureSettings::default()
+            },
+        ),
         // Five figures posed partway between their walk and their run, each
         // casting onto the ground, and the same five in their bind pose: the
         // second draws through the static path, so the pair is the skin pass,

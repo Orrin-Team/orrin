@@ -11,6 +11,10 @@
 // the shadow debug views over it. The same headers at the same bindings, since
 // this pipeline lifts the forward layout's first five sets as the lighting
 // does; set 5 is the composite's own.
+//
+// The `ORRIN_EDGES` variant is a debug view of a two-sample frame: it paints
+// the pixels the multisampled resolve marked as edges a flat magenta at the
+// ambient's luminance, as the shadow atlas's picture is scaled.
 
 #define ORRIN_LIGHTS_SET 0
 #define ORRIN_LIGHTING_BINDING 0
@@ -50,6 +54,9 @@ layout(set = 5, binding = 0) uniform Frame {
 layout(set = 5, binding = 1) uniform texture2D u_depth;
 layout(set = 5, binding = 2) uniform texture2D u_diffuse;
 layout(set = 5, binding = 3) uniform texture2D u_specular;
+#ifdef ORRIN_EDGES
+layout(set = 5, binding = 4) uniform texture2D u_edges;
+#endif
 
 #define ORRIN_GBUFFER_CAMERA
 #include "gbuffer.glsl"
@@ -99,6 +106,12 @@ void main() {
                 * lighting.ambient.w * 0.12;
         }
     }
+
+#ifdef ORRIN_EDGES
+    if (texelFetch(u_edges, pixel, 0).r > 0.5) {
+        color = vec3(1.0, 0.0, 1.0) * lighting.ambient.w;
+    }
+#endif
 
     f_color = vec4(color, 1.0);
 }

@@ -40,6 +40,13 @@ pub struct DeferredSettings {
     /// of those surfaces.
     #[reflect(default = true)]
     pub detail_depth: bool,
+    /// Whether the G-buffer is drawn at two samples, the draft's MSAA, where
+    /// the device can (`Feature::DeferredMsaa`); one where it cannot, with a
+    /// warning. Not the forward path's `TaaSettings::msaa`. Off: until the
+    /// lighting reads both samples, the frame is lit once a pixel from the
+    /// first, which costs more and antialiases nothing.
+    #[reflect(default)]
+    pub msaa: bool,
 }
 
 impl Default for DeferredSettings {
@@ -47,6 +54,7 @@ impl Default for DeferredSettings {
         Self {
             prepass_size: 0.05,
             detail_depth: true,
+            msaa: false,
         }
     }
 }

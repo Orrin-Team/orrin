@@ -29,10 +29,14 @@ pub enum Format {
     D32FloatS8,
     /// Unsigned integers, read with `texelFetch`: never blended or filtered.
     Rgba16Uint,
+    /// Sixteen bits a channel read as `[0, 1]`: the multisampled G-buffer's
+    /// stand-in for [`Rgba16Uint`](Format::Rgba16Uint), whose integers it
+    /// holds exactly.
+    Rgba16Unorm,
 }
 
 impl Format {
-    pub const ALL: [Format; 15] = [
+    pub const ALL: [Format; 16] = [
         Format::R8Unorm,
         Format::Rg8Unorm,
         Format::Rgba8Unorm,
@@ -48,6 +52,7 @@ impl Format {
         Format::Rgb10A2Unorm,
         Format::D32FloatS8,
         Format::Rgba16Uint,
+        Format::Rgba16Unorm,
     ];
 
     pub fn is_depth(self) -> bool {
