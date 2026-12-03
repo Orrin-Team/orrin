@@ -181,6 +181,9 @@ pub struct CaptureSettings {
     /// the rest of the lights. The lamp is ten times as bright, or the sun
     /// would leave too little of it to see which is which.
     pub restricted_lamp: bool,
+    /// The sun lit in the second light channel alone, so the cubes
+    /// `restricted_lamp` puts in the first take none of it.
+    pub restricted_sun: bool,
 }
 
 /// A reflective finish for the rig's ground, all metal so the reflection is
@@ -233,6 +236,7 @@ impl Default for CaptureSettings {
             rough_metal_sweep: false,
             bind_pose: false,
             restricted_lamp: false,
+            restricted_sun: false,
         }
     }
 }
@@ -333,6 +337,9 @@ pub fn prepare(world: &mut World, renderer: &mut VulkanRenderer, settings: &Capt
     }
     if settings.restricted_lamp {
         restrict_lamp(world);
+    }
+    if settings.restricted_sun {
+        restrict_sun(world);
     }
     if let Some(camera) = settings.camera {
         world.insert_resource(camera);
@@ -437,6 +444,25 @@ fn restrict_lamp(world: &mut World) {
                     },
                 );
             }
+        }
+    }
+}
+
+fn restrict_sun(world: &mut World) {
+    use crate::scene::Light;
+    let lights: Vec<_> = world
+        .entities()
+        .filter(|&entity| {
+            matches!(
+                world.get::<Light>(entity).as_deref(),
+                Some(Light::Directional { .. })
+            )
+        })
+        .collect();
+    assert!(!lights.is_empty(), "the scene has a sun");
+    for entity in lights {
+        if let Light::Directional { channels, .. } = &mut *world.get_mut::<Light>(entity).unwrap() {
+            *channels = 0b10;
         }
     }
 }

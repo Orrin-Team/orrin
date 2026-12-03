@@ -90,9 +90,9 @@
 //!   against the prepass, so it rasterises every triangle a second time.
 //! - `ORRIN_PERF_DEFERRED=1` lights the opaque surfaces from a G-buffer
 //!   rather than forward+ (`RenderPath::Deferred`): the `basepass`,
-//!   `deferred_resolve`, `deferred_stencil`, `deferred_lighting`,
-//!   `deferred_composite` and `deferred_sky` rows in the `geometry_prepass` and
-//!   `forward` rows' place.
+//!   `deferred_resolve`, `deferred_stencil`, `deferred_shadow_mask`,
+//!   `deferred_lighting`, `deferred_composite` and `deferred_sky` rows in the
+//!   `geometry_prepass` and `forward` rows' place.
 //! - `ORRIN_PERF_UPSCALE` is `quality`, `balanced`, `performance` or `ultra`:
 //!   the scene rendered at that fraction of `ORRIN_PERF_EXTENT` and the
 //!   temporal resolve bringing it up. Every pass up to the resolve is then

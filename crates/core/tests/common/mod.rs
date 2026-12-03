@@ -475,6 +475,24 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
             "deferred-restricted-lamp",
             restricted_lamp(RenderPath::Deferred),
         ),
+        // And the sun in the lamp's channel too, so the cubes in the other
+        // take only the sky and the other lamps, and cast no sun shadow. The
+        // deferred one tests the sun's channel in its shadow mask, so a sunlit
+        // face on one of those cubes is a pixel the mask let through.
+        (
+            "restricted-sun",
+            CaptureSettings {
+                restricted_sun: true,
+                ..restricted_lamp(RenderPath::ForwardPlus)
+            },
+        ),
+        (
+            "deferred-restricted-sun",
+            CaptureSettings {
+                restricted_sun: true,
+                ..restricted_lamp(RenderPath::Deferred)
+            },
+        ),
         // The sun alone from twenty metres up and back, over the sphere rows:
         // the distance an editor camera sits at, where a shadow's edge is read
         // from the sun's third view and its texels are several pixels each.

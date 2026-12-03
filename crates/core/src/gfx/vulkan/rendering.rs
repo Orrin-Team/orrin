@@ -301,6 +301,22 @@ pub(super) fn rendering_info(
                 depth: Some(depth_stencil_marked(images.texture(gbuffer.depth))),
             }
         }
+        // Cleared, since no draw reaches the sky's pixels, to the zero that
+        // is no sun there. The stencil is attached as the lighting's is, which
+        // is how the graph declares it.
+        PassBody::DeferredShadowMask => {
+            let gbuffer = ids.gbuffer.expect("the shadow mask without its G-buffer");
+            RenderTargets {
+                colors: vec![cleared(
+                    images.texture(
+                        ids.shadow_mask
+                            .expect("a shadow mask pass without its mask"),
+                    ),
+                    [0.0; 4],
+                )],
+                depth: Some(depth_stencil_marked(images.texture(gbuffer.depth))),
+            }
+        }
         // The diffuse light onto the emissive the basepass left, and the
         // specular onto zero, so a pixel no model's draw reaches holds none.
         // The light volumes count into the stencil and leave it as they found

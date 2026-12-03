@@ -508,6 +508,7 @@ mod tests {
             upscaling: crate::scene::Upscaling::Native,
             vendor_resolve: false,
             deferred: false,
+            sun_shadow_mask: false,
         };
         let frame = declare(config).expect("the busiest frame must compile");
 

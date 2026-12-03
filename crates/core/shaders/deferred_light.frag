@@ -3,11 +3,14 @@
 
 // Deferred lighting: a full-screen triangle over the pixels of one shading
 // model, which the stencil test picks out before this runs, lit by the ambient
-// light and the sun or, in an `ORRIN_LOCAL_LIGHT` variant, by the one point or
-// spot light whose volume the stencil also says the pixel is inside. That
-// light's channels were tested by its volume, so none are tested here; and an
+// light; in an `ORRIN_SUN` variant by the sun, through the shadow mask; or in
+// an `ORRIN_LOCAL_LIGHT` variant by the one point or spot light whose volume
+// the stencil also says the pixel is inside. That light's channels were tested
+// by its volume, and the sun's by the mask, so none are tested here; and an
 // `ORRIN_UNSHADOWED` variant is for a light with no shadow this frame, with
-// its lookups compiled out. `gfx/vulkan/deferred.rs` is the design.
+// its lookups compiled out. An `ORRIN_SHADOW_MASK` variant writes the sun's
+// mask instead, and `ORRIN_SUN_MARK` marks what it lights in the stencil.
+// `gfx/vulkan/deferred.rs` is the design.
 //
 // The lighting is the forward pass's for an opaque surface, read from the
 // G-buffer instead of the varyings: the same headers at the same bindings,
@@ -123,12 +126,18 @@ layout(set = 5, binding = 2) uniform texture2D u_normal;
 layout(set = 5, binding = 3) uniform texture2D u_albedo;
 layout(set = 5, binding = 4) uniform utexture2D u_surface;
 layout(set = 5, binding = 5) uniform texture2D u_dual_normal;
+// The sun's shadow mask: `r` its shadow on the surface, `g` behind it.
+layout(set = 5, binding = 6) uniform texture2D u_sun_mask;
 
 #define ORRIN_GBUFFER_CAMERA
 #include "gbuffer.glsl"
 
+#ifdef ORRIN_SHADOW_MASK
+layout(location = 0) out vec4 f_mask;
+#else
 layout(location = 0) out vec4 f_diffuse;
 layout(location = 1) out vec4 f_specular;
+#endif
 
 vec3 position_at(ivec2 pixel) {
     vec2 uv = (vec2(pixel) + 0.5) * lighting.viewport.zw;
@@ -318,6 +327,52 @@ void add_spot_light(
 }
 #endif
 
+// Whether the sun lights a surface in `channels`, of the two the G-buffer
+// keeps: one in both lights every surface, as a local light in both does.
+bool sun_lights(uint channels) {
+    uint sun = floatBitsToUint(lighting.sun_direction.w) & 3u;
+    return sun == 3u || (sun & channels) != 0u;
+}
+
+#if defined(ORRIN_SHADOW_MASK)
+// The sun's shadow as the forward pass takes it, cascades and contact, and the
+// back shadow the subsurface model transmits through; zero where the sun does
+// not light the surface, and on a face turned from it, whose lobes the sun
+// leaves dark whatever the mask says.
+void main() {
+    ivec2 pixel = ivec2(gl_FragCoord.xy);
+    vec2 uv = gl_FragCoord.xy * lighting.viewport.zw;
+    vec3 P = gbuffer_world_position(uv, texelFetch(u_depth, pixel, 0).r);
+    vec4 normal = texelFetch(u_normal, pixel, 0);
+    f_mask = vec4(0.0);
+    if (!sun_lights(gbuffer_channels(normal))) {
+        return;
+    }
+    vec3 N = transpose(mat3(frame.view)) * gbuffer_decode_normal(normal);
+    vec3 L = normalize(lighting.sun_direction.xyz);
+    float view_dist = length(P - lighting.camera_pos.xyz);
+#if ORRIN_SHADING_MODEL == 5
+    GbufferSurface packed = gbuffer_decode_surface(texelFetch(u_surface, pixel, 0));
+    float thickness = max(materials[packed.brdf].transmission.y, 0.0);
+    f_mask.g = back_sun_shadow(P, N, L, view_dist, thickness);
+#else
+    if (dot(N, L) > 0.0) {
+        f_mask.r = sun_shadow(P, N, geometric_normal(pixel, P, N), L, view_dist)
+            * texture(u_contact_shadow, uv).r;
+    }
+#endif
+}
+
+#elif defined(ORRIN_SUN_MARK)
+// Nothing but the stencil: a pixel the mask leaves the sun no light on is not
+// marked, so the sun's draws pass it by.
+void main() {
+    if (texelFetch(u_sun_mask, ivec2(gl_FragCoord.xy), 0).rg == vec2(0.0)) {
+        discard;
+    }
+}
+
+#else
 void main() {
     ivec2 pixel = ivec2(gl_FragCoord.xy);
     vec2 uv = gl_FragCoord.xy * lighting.viewport.zw;
@@ -336,7 +391,7 @@ void main() {
     // below let its lights by, as `shade_surface`'s do.
     const bool scatters = MODEL_LOBE == MATERIAL_SUBSURFACE;
 
-#ifdef ORRIN_LOCAL_LIGHT
+#if defined(ORRIN_LOCAL_LIGHT)
     vec3 diffuse = vec3(0.0);
     vec3 specular = vec3(0.0);
     // The debug view of the bounced light shows no direct light.
@@ -347,10 +402,21 @@ void main() {
             add_point_light(point_lights[push.light], s, P, scatters, diffuse, specular);
         }
     }
+#elif defined(ORRIN_SUN)
+    vec3 diffuse = vec3(0.0);
+    vec3 specular = vec3(0.0);
+    if (gi.frame.z != 1u) {
+        vec3 L = normalize(lighting.sun_direction.xyz);
+        vec3 radiance = lighting.sun_color.rgb * lighting.sun_color.w;
+#ifdef ORRIN_UNSHADOWED
+        add_light(s, L, radiance, 1.0, 1.0, diffuse, specular);
+#else
+        vec2 mask = texelFetch(u_sun_mask, pixel, 0).rg;
+        add_light(s, L, radiance, mask.r, mask.g, diffuse, specular);
+#endif
+    }
 #else
     float ao = texture(u_ao, uv).r;
-    float contact = texture(u_contact_shadow, uv).r;
-
     // The ambient term as `shade_surface` takes it for an opaque surface.
     vec3 irradiance = sh_irradiance(s.N);
     float reflection = 1.0;
@@ -396,21 +462,6 @@ void main() {
             reflect(-s.V, s.coat_N), coat_n_dot_v, vec3(0.04), s.coat_roughness, vec3(1.0)
         ) * s.coat * reflection * ao;
     }
-
-    // Two of the object's light channels: a sun in none but the higher ones
-    // misses a surface here that the forward pass would light.
-    uint channels = gbuffer_channels(normal);
-    float view_dist = length(P - lighting.camera_pos.xyz);
-    if ((floatBitsToUint(lighting.sun_direction.w) & channels) != 0u) {
-        vec3 L = normalize(lighting.sun_direction.xyz);
-        vec3 radiance = lighting.sun_color.rgb * lighting.sun_color.w;
-        float shadow = 1.0;
-        if (dot(s.N, L) > 0.0) {
-            shadow = sun_shadow(P, s.N, geometric_normal(pixel, P, s.N), L, view_dist) * contact;
-        }
-        float back_shadow = scatters ? back_sun_shadow(P, s.N, L, view_dist, s.thickness) : 1.0;
-        add_light(s, L, radiance, shadow, back_shadow, diffuse, specular);
-    }
 #endif
 
     // Zero alpha, so the additive blend leaves the subsurface radius the
@@ -418,3 +469,4 @@ void main() {
     f_diffuse = vec4(diffuse, 0.0);
     f_specular = vec4(specular, 0.0);
 }
+#endif

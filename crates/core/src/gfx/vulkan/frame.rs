@@ -271,6 +271,12 @@ pub struct FrameConfig {
     ///
     /// [`RenderPath`]: crate::scene::RenderPath
     pub deferred: bool,
+    /// Whether a deferred frame projects the sun's shadow into a mask before
+    /// lighting it, which it does where the sun lights anything and either
+    /// something shadows it or it lights only one of the G-buffer's two
+    /// channels (see `vulkan::deferred`). Off, the sun's draws read no mask
+    /// and the contact shadows have no reader. Ignored by a forward frame.
+    pub sun_shadow_mask: bool,
 }
 
 /// What a screenshot shows.
@@ -310,6 +316,8 @@ pub enum PassBody {
     DeferredResolve,
     /// Each pixel's shading model into the G-buffer's stencil.
     DeferredStencil,
+    /// The sun's shadow on each surface pixel, and behind each scattering one.
+    DeferredShadowMask,
     /// The G-buffer lit, a model at a time, into its emissive target and the
     /// specular one.
     DeferredLighting,
@@ -508,6 +516,9 @@ pub struct FrameIds {
     /// The specular light the deferred lighting writes beside the diffuse it
     /// adds onto the G-buffer's emissive.
     pub deferred_specular: Option<ResourceId>,
+    /// The sun's shadow mask, in a deferred frame that lights the sun through
+    /// one.
+    pub shadow_mask: Option<ResourceId>,
     pub ssao: Option<SsaoIds>,
     /// The two pyramids occlusion culling carries across the frame boundary.
     /// `None` when the frame does not test against depth, along with the build.
@@ -1684,7 +1695,12 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
     // a hard visibility term whose noise is a dithered ray origin, and a spatial
     // filter would smear the contact it exists to sharpen. The temporal resolve
     // is what averages it.
-    let contact_shadows = config.contact_shadows.then(|| {
+    //
+    // In a deferred frame only the sun's mask and the blended queues read it,
+    // and a node no pass reads is culled with its image.
+    let contact_read =
+        !config.deferred || config.sun_shadow_mask || config.transparency || config.refraction;
+    let contact_shadows = (config.contact_shadows && contact_read).then(|| {
         let prepass = prepass.expect("contact shadows read the geometry prepass");
         let mask = builder.create_image("contact_shadow_mask", ImageDesc::new(MASK_FORMAT));
 
@@ -1964,7 +1980,7 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
         )
     });
 
-    let (deferred_specular, deferred_subsurface) = match (gbuffer, prepass) {
+    let (deferred_specular, shadow_mask, deferred_subsurface) = match (gbuffer, prepass) {
         (None, _) => {
             let mut forward = indirect(
                 builder
@@ -2022,7 +2038,7 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
             }
             let id = forward.build();
             record(id, PassBody::Forward, &mut bodies);
-            (None, None)
+            (None, None, None)
         }
         // The forward pass's lighting of the opaque surfaces, from the
         // G-buffer: see `vulkan::deferred`. The stencil is written after the
@@ -2035,12 +2051,43 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
                 .build();
             record(id, PassBody::DeferredStencil, &mut bodies);
 
+            // What the sun's draws read in place of its shadow lookups, the
+            // draft's screen-space shadow mask: the contact shadows and the
+            // cascades, at the basepass's depth.
+            let shadow_mask = config.sun_shadow_mask.then(|| {
+                let mask = builder.create_image(
+                    "deferred_shadow_mask",
+                    ImageDesc::new(super::deferred::SHADOW_MASK_FORMAT),
+                );
+                let mut pass = builder
+                    .pass("deferred_shadow_mask", PassKind::Inline)
+                    .access(prepass.depth, Access::Sampled)
+                    .access(gbuffer.normal, Access::Sampled)
+                    .access(gbuffer.surface, Access::Sampled);
+                if let Some(contact) = contact_shadows {
+                    pass = pass.access(contact, Access::Sampled);
+                }
+                if let Some(atlas) = shadow_atlas {
+                    pass = pass.access(atlas, Access::Sampled);
+                }
+                // Stencil-written, though its draws only test it: the graph
+                // orders an image's reads after all its writes, and the
+                // lighting's volumes write it after this.
+                let id = pass
+                    .access(mask, Access::ColorAttachment)
+                    .access(gbuffer.depth, Access::StencilAttachment)
+                    .build();
+                record(id, PassBody::DeferredShadowMask, &mut bodies);
+                mask
+            });
+
             let specular = builder.create_image(
                 "deferred_specular",
                 ImageDesc::new(super::deferred::SPECULAR_FORMAT),
             );
             // What the forward pass reads to light an opaque surface, but the
-            // G-buffer and the basepass's depth in place of its geometry.
+            // G-buffer and the basepass's depth in place of its geometry and
+            // the mask in place of the sun's lookups.
             let mut lighting = builder
                 .pass("deferred_lighting", PassKind::Inline)
                 .access(prepass.depth, Access::Sampled)
@@ -2051,7 +2098,7 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
             if let Some(ssao) = ssao {
                 lighting = lighting.access(ssao.ao, Access::Sampled);
             }
-            if let Some(mask) = contact_shadows {
+            if let Some(mask) = shadow_mask {
                 lighting = lighting.access(mask, Access::Sampled);
             }
             if let Some(atlas) = shadow_atlas {
@@ -2118,7 +2165,7 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
                 .build();
             record(id, PassBody::DeferredSky, &mut bodies);
 
-            (Some(specular), subsurface)
+            (Some(specular), shadow_mask, subsurface)
         }
         (Some(_), None) => unreachable!("a G-buffer is declared only with the prepass"),
     };
@@ -3096,6 +3143,7 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
             prepass,
             gbuffer,
             deferred_specular,
+            shadow_mask,
             ssao,
             occlusion: occlusion_ids,
             contact_shadows,

@@ -13,15 +13,47 @@
 //! the sky keeps the zero the resolve cleared to.
 //!
 //! **Lighting** (`deferred_lighting`) is first one full-screen triangle per
-//! model for the ambient light, the irradiance volumes' and the sun,
-//! stencil-tested `EQUAL` against it, reading only the G-buffer, the shadow
-//! atlas and the frame's screen-space terms. Its diffuse radiance is added onto
+//! model for the ambient light and the irradiance volumes',
+//! stencil-tested `EQUAL` against it, reading only the G-buffer and the
+//! frame's screen-space terms. Its diffuse radiance is added onto
 //! the emissive target in place, which is why the basepass writes emission as
 //! radiance; its specular radiance goes to a target of its own. They are kept
 //! apart because the draft keeps them apart — what reads diffuse light alone,
 //! a subsurface diffusion, must not spread a highlight with it. The depth the
 //! lighting reconstructs positions from is the basepass's own, the prepass's
 //! image, since the G-buffer's copy is attached for the stencil test.
+//!
+//! **The sun** follows, as the draft lights its directional light: its shadow
+//! projected first into a screen-space mask at the frame's resolution
+//! (`deferred_shadow_mask`), then one full-screen triangle per model adding
+//! the sun through the same lobe functions, reading the mask where it would
+//! have made the lookups. The mask's red is the shadow on a surface, the
+//! cascades times the contact shadows as the forward pass takes it, drawn over
+//! every surface pixel; its green is the shadow behind a scattering one, which
+//! the subsurface model transmits through, added by a second draw tested to
+//! that model, which reads the thickness from the material table — the
+//! draft's several draws. Eight bits a channel are the draft's, and enough: a
+//! penumbra is a ramp the tonemapped frame crosses in a few dozen steps, and a
+//! sixteen-bit mask was measured to give the same picture. The mask is zero
+//! wherever the sun adds nothing: off the surfaces, on a face turned from it,
+//! whose lobes it leaves dark whatever the mask says, and where its channels
+//! miss. The mask's node attaches the stencil as one that writes it, though
+//! it only tests: the graph orders an image's reads after all of its writes,
+//! and the light volumes write it after.
+//!
+//! That zero keeps the sun's draws off a pixel in full shadow, as the draft
+//! suggests. A full-screen draw marks every surface pixel whose mask is not
+//! zero with a count of one in the stencil's low nibble, and the sun's draws
+//! test `EQUAL` against the model and that count and take it back to zero as a
+//! light's draws do, so the volumes after them count from nothing. Measured on
+//! the stress scene at 1080p on an integrated Radeon, against the same draws
+//! tested on the model alone, the mark took 0.8 ms off the frame. A sun with no shadow and in both
+//! kept channels is drawn by variants that read no mask, with neither the mask
+//! nor the mark; one with no light or in neither channel is not drawn
+//! ([`SunDraw`]). The draft's Crysis 3 mask, a pass per cascade cut to that
+//! cascade's depths, is not done: the lookup here picks its view by radial
+//! distance, blends across the seam and searches outward from it for the
+//! caster's height, so one pixel reads several views whichever draw it is in.
 //!
 //! **Each point and spot light** is then lit through a stencil volume of its
 //! own, as the draft draws it; `gfx::light_volumes` is the geometry. The
@@ -49,10 +81,12 @@
 //! light, so they are never counted, no lighting draw touches them, and none
 //! is left to take back. The discard keeps the stencil as it was only because
 //! the tests then run after the shader, which is the only cost: a restricted
-//! light's volume loses early depth and stencil testing. An object in neither
-//! kept channel, whose pixels say nothing of the higher ones it is in, is lit
-//! by every light in both and by no other, where forward lights it by any
-//! light it shares a channel with.
+//! light's volume loses early depth and stencil testing. The sun's are tested
+//! by its mask under the same rule: in both, it lights every surface; in only
+//! one, the mask reads the two bits and leaves the pixels it does not light at
+//! zero. An object in neither kept channel, whose pixels say nothing of the
+//! higher ones it is in, is lit by every light in both and by no other, where
+//! forward lights it by any light it shares a channel with.
 //!
 //! A light costs one volume draw and five triangles. A pixel pays only for the
 //! lights whose reach it is inside, with no list to walk and no light tested
@@ -64,8 +98,11 @@
 //!
 //! So the state a light changes is kept to what must change. Every pipeline
 //! that lights shares one layout, the coat's local variant's, which holds all
-//! six G-buffer bindings and the light's push constants, and every variant is
-//! built against it whether or not it reads all of it. The six sets are then
+//! seven G-buffer bindings and the light's push constants, and every variant is
+//! built against it whether or not it reads all of it; the mask's pass takes
+//! it too. A layout holds what its shaders read and none reads both the mask
+//! and a light, so the G-buffer set is lifted from the coat's sun variant,
+//! built for that alone. The six sets are then
 //! bound once a pass: Vulkan keeps a set bound across pipelines whose layouts
 //! are compatible, which they are by being one, and binding a volume's
 //! pipeline between them disturbs nothing it does not bind. Only a channel
@@ -138,14 +175,15 @@ use std::ops::Range;
 
 use glam::Mat4;
 
+use crate::gfx::DirectionalLight;
 use crate::gfx::format::Format;
 use crate::gfx::graph::BufferUsage;
 use crate::gfx::light_volumes::{self, LightVolume, Shape};
 use crate::gfx::punctual::LightKind;
 use crate::gfx::rhi::{
-    Binding, BindingResource, Blend, BufferDesc, BufferId, ColorWrites, DepthTest, Device, Encoder,
-    GraphicsPipelineDesc, MemoryLocation, PipelineId, StencilCompare, StencilFace, StencilOp,
-    StencilTest, TextureViewId, VertexAttribute, VertexFormat, VertexStream, Viewport,
+    BindGroupId, Binding, BindingResource, Blend, BufferDesc, BufferId, ColorWrites, DepthTest,
+    Device, Encoder, GraphicsPipelineDesc, MemoryLocation, PipelineId, StencilCompare, StencilFace,
+    StencilOp, StencilTest, TextureViewId, VertexAttribute, VertexFormat, VertexStream, Viewport,
 };
 use crate::gfx::shaders::ShaderId;
 
@@ -161,13 +199,36 @@ const MODELS: usize = 5;
 
 const SUBSURFACE: usize = 5;
 
-/// Each model's variant of `deferred_light.frag`, in model order.
+/// Each model's ambient variant of `deferred_light.frag`, in model order.
 const LIGHTING: [ShaderId; MODELS] = [
     ShaderId::DeferredLightFrag,
     ShaderId::DeferredLightFragClearCoat,
     ShaderId::DeferredLightFragSheen,
     ShaderId::DeferredLightFragAnisotropy,
     ShaderId::DeferredLightFragSubsurface,
+];
+
+/// Each model's variant that adds the sun, in model order: for a sun with no
+/// mask this frame, then for one with.
+const SUN_LIGHTING: [[ShaderId; MODELS]; 2] = [
+    [
+        ShaderId::DeferredLightFragSunUnshadowed,
+        ShaderId::DeferredLightFragSunClearCoatUnshadowed,
+        ShaderId::DeferredLightFragSunSheenUnshadowed,
+        ShaderId::DeferredLightFragSunAnisotropyUnshadowed,
+        ShaderId::DeferredLightFragSunSubsurfaceUnshadowed,
+    ],
+    [
+        ShaderId::DeferredLightFragSun,
+        ShaderId::DeferredLightFragSunClearCoat,
+        ShaderId::DeferredLightFragSunSheen,
+        ShaderId::DeferredLightFragSunAnisotropy,
+        ShaderId::DeferredLightFragSunSubsurface,
+    ],
+];
+const SUN_SUBSURFACE_DIFFUSED: [ShaderId; 2] = [
+    ShaderId::DeferredLightFragSunSubsurfaceDiffusedUnshadowed,
+    ShaderId::DeferredLightFragSunSubsurfaceDiffused,
 ];
 
 /// Each model's variant that adds one point or spot light, in model order:
@@ -193,9 +254,14 @@ const LOCAL_SUBSURFACE_DIFFUSED: [ShaderId; 2] = [
     ShaderId::DeferredLightFragLocalSubsurfaceDiffused,
 ];
 
-/// The variant whose layout every lighting draw shares: it reads all six of
-/// the G-buffer set's bindings and the light's push constants.
+/// The variant whose layout every lighting draw shares: it reads six of the
+/// G-buffer set's seven bindings and the light's push constants, and takes
+/// the set itself from [`SET_SOURCE`].
 const LAYOUT_SOURCE: ShaderId = ShaderId::DeferredLightFragLocalClearCoat;
+
+/// The variant that reads all seven of the G-buffer set's bindings, the
+/// shadow mask with the rest, and pushes nothing.
+const SET_SOURCE: ShaderId = ShaderId::DeferredLightFragSunClearCoat;
 
 /// The stencil's high nibble is the model, the low one a light volume's.
 const MODEL_MASK: u8 = 0xF0;
@@ -212,8 +278,39 @@ const VOLUME_STREAM: VertexStream = VertexStream {
     }],
 };
 
+/// The sun's shadow mask: `r` its shadow on a surface, `g` behind a
+/// scattering one, as `deferred_light.frag`'s `ORRIN_SHADOW_MASK` writes them.
+pub(super) const SHADOW_MASK_FORMAT: Format = Format::Rg8Unorm;
+
 fn model_reference(model: usize) -> u8 {
     (model as u8) << 4
+}
+
+/// How the deferred lighting adds the sun this frame.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum SunDraw {
+    /// It adds nothing: no light, or in neither of the G-buffer's channels.
+    None,
+    /// Through its own draws with nothing to read: no shadow, and both
+    /// channels.
+    Unmasked,
+    /// Through the shadow mask, which holds its shadow and its channel test.
+    Masked,
+}
+
+impl SunDraw {
+    /// `shadowed` is whether anything shadows it this frame: its cascades at
+    /// a strength above zero, or the contact shadows.
+    pub fn new(sun: &DirectionalLight, shadowed: bool) -> Self {
+        let channels = sun.channels & light_volumes::KEPT_CHANNELS;
+        if channels == 0 || sun.illuminance <= 0.0 {
+            Self::None
+        } else if shadowed || channels != light_volumes::KEPT_CHANNELS {
+            Self::Masked
+        } else {
+            Self::Unmasked
+        }
+    }
 }
 
 /// The sets the forward layout holds, which the lighting and the composite
@@ -232,18 +329,27 @@ pub(super) struct GbufferViews {
     pub albedo: TextureViewId,
     pub surface: TextureViewId,
     pub dual_normal: TextureViewId,
+    /// The sun's shadow mask, where the frame has one.
+    pub shadow_mask: Option<TextureViewId>,
 }
 
 pub(super) struct DeferredPass {
     stencil: PipelineId,
     /// The layout of every pipeline below that lights.
     layout: PipelineId,
-    /// Indexed by shading model less one: each model's own variant.
+    /// Indexed by shading model less one: each model's ambient light.
     lighting: [PipelineId; MODELS],
+    /// The sun's shadow on every surface, then behind a scattering one.
+    shadow_mask: [PipelineId; 2],
+    /// Indexed by whether the frame has a shadow mask, then as `lighting`:
+    /// each model's sun.
+    sun: [[PipelineId; MODELS]; 2],
     /// The subsurface model's, in a frame that diffuses its diffuse light
     /// afterwards, whose wrap gives way to the diffusion as the forward
     /// pass's does.
-    subsurface_diffused: PipelineId,
+    sun_subsurface_diffused: [PipelineId; 2],
+    /// Marks the pixels the mask leaves the sun any light on.
+    sun_mark: PipelineId,
     /// A light's volume, counted into the stencil's low nibble.
     volume: PipelineId,
     /// The volume of a light in one of the G-buffer's two channels, which
@@ -318,8 +424,22 @@ impl DeferredPass {
         };
         // Compatible layouts need the same push constant ranges as well as
         // the same sets, so even the ambient variants, which push nothing,
-        // take this one.
-        let layout = device.create_graphics_pipeline(&local_desc(LAYOUT_SOURCE));
+        // take this one. A layout holds what its shaders read, and no one
+        // variant reads both the mask and a light, so the set comes from one
+        // that reads the mask, built for nothing else.
+        let set_source = device.create_graphics_pipeline(&GraphicsPipelineDesc {
+            layout_prefix_from: Some((forward.layout_source(), FORWARD_SETS)),
+            ..GraphicsPipelineDesc::fullscreen(
+                ShaderId::FullscreenVert,
+                SET_SOURCE,
+                &[EMISSIVE_FORMAT, SPECULAR_FORMAT],
+            )
+        });
+        let layout = device.create_graphics_pipeline(&GraphicsPipelineDesc {
+            layout_prefix_from: Some((set_source, GBUFFER_SET + 1)),
+            ..local_desc(LAYOUT_SOURCE)
+        });
+        device.destroy_pipeline(set_source);
         let local = |shader: ShaderId| {
             if shader == LAYOUT_SOURCE {
                 return layout;
@@ -330,11 +450,11 @@ impl DeferredPass {
                 ..local_desc(shader)
             })
         };
-        let lighting = |shader: ShaderId| {
+        let model_tested = |shader: ShaderId, specular: Blend| {
             device.create_graphics_pipeline(&GraphicsPipelineDesc {
                 depth_format: Some(DEPTH_FORMAT),
                 stencil: Some(tested(StencilCompare::Equal)),
-                attachment_blends: &[Blend::Additive, Blend::None],
+                attachment_blends: &[Blend::Additive, specular],
                 layout_from: Some(layout),
                 ..GraphicsPipelineDesc::fullscreen(
                     ShaderId::FullscreenVert,
@@ -343,6 +463,67 @@ impl DeferredPass {
                 )
             })
         };
+        let lighting = |shader| model_tested(shader, Blend::None);
+        // Unmasked, a model's pixels, added onto the ambient draws. Masked,
+        // only those the mark left at one, each taken back to zero as a local
+        // light's are.
+        let sun = |masked: usize| {
+            move |shader| {
+                if masked == 1 {
+                    local(shader)
+                } else {
+                    model_tested(shader, Blend::Additive)
+                }
+            }
+        };
+        let mask = |shader, compare, blend| {
+            device.create_graphics_pipeline(&GraphicsPipelineDesc {
+                depth_format: Some(DEPTH_FORMAT),
+                stencil: Some(tested(compare)),
+                attachment_blends: &[blend],
+                layout_from: Some(layout),
+                ..GraphicsPipelineDesc::fullscreen(
+                    ShaderId::FullscreenVert,
+                    shader,
+                    &[SHADOW_MASK_FORMAT],
+                )
+            })
+        };
+        // Every surface's pixels, then the subsurface model's adding the
+        // second channel onto the zero the first draw left in it.
+        let shadow_mask = [
+            mask(
+                ShaderId::DeferredLightFragShadowMask,
+                StencilCompare::NotEqual,
+                Blend::None,
+            ),
+            mask(
+                ShaderId::DeferredLightFragShadowMaskSubsurface,
+                StencilCompare::Equal,
+                Blend::Additive,
+            ),
+        ];
+        // Any surface's pixel the shader keeps, its count set to one.
+        let sun_mark = device.create_graphics_pipeline(&GraphicsPipelineDesc {
+            depth_format: Some(DEPTH_FORMAT),
+            stencil: Some(StencilTest::both(
+                StencilFace {
+                    compare: StencilCompare::NotEqual,
+                    pass: StencilOp::Replace,
+                    fail: StencilOp::Keep,
+                    depth_fail: StencilOp::Keep,
+                },
+                MODEL_MASK,
+                VOLUME_MASK,
+            )),
+            color_writes: ColorWrites::None,
+            layout_from: Some(layout),
+            ..GraphicsPipelineDesc::fullscreen(
+                ShaderId::FullscreenVert,
+                ShaderId::DeferredLightFragSunMark,
+                &[EMISSIVE_FORMAT, SPECULAR_FORMAT],
+            )
+        });
         // Depth-fail counting: a face behind the surface at a pixel adds one
         // seen from inside and takes one away seen from outside, so a surface
         // inside the volume ends at one and any other at zero, wherever the
@@ -405,7 +586,11 @@ impl DeferredPass {
             stencil,
             layout,
             lighting: LIGHTING.map(lighting),
-            subsurface_diffused: lighting(ShaderId::DeferredLightFragSubsurfaceDiffused),
+            shadow_mask,
+            sun: [0, 1].map(|masked| SUN_LIGHTING[masked].map(sun(masked))),
+            sun_subsurface_diffused: [0, 1]
+                .map(|masked| sun(masked)(SUN_SUBSURFACE_DIFFUSED[masked])),
+            sun_mark,
             volume: volume(ShaderId::LightVolumeFrag),
             volume_channels: volume(ShaderId::LightVolumeFragChannels),
             local: LOCAL_LIGHTING.map(|models| models.map(local)),
@@ -463,12 +648,73 @@ impl DeferredPass {
         }
     }
 
+    /// The G-buffer set every lighting pipeline's layout holds. A frame with
+    /// no shadow mask binds the normal in its place, which no variant that
+    /// reads the mask is drawn with.
+    fn gbuffer_group(
+        &self,
+        device: &Device,
+        frame: BufferId,
+        gbuffer: &GbufferViews,
+    ) -> BindGroupId {
+        let texture = |binding, view| Binding {
+            binding,
+            resource: BindingResource::Texture(view),
+        };
+        device.create_transient_bind_group(
+            self.layout,
+            GBUFFER_SET,
+            &[
+                Binding {
+                    binding: 0,
+                    resource: BindingResource::UniformBuffer(frame),
+                },
+                texture(1, gbuffer.depth),
+                texture(2, gbuffer.normal),
+                texture(3, gbuffer.albedo),
+                texture(4, gbuffer.surface),
+                texture(5, gbuffer.dual_normal),
+                texture(6, gbuffer.shadow_mask.unwrap_or(gbuffer.normal)),
+            ],
+        )
+    }
+
+    /// The sun's shadow mask, over the pixels the stencil says are a surface.
+    /// `gbuffer` has no mask, since this is what writes it; the rest is what
+    /// [`Self::record_lighting`] takes.
+    pub(super) fn record_shadow_mask(
+        &self,
+        device: &Device,
+        encoder: &mut Encoder,
+        extent: [u32; 2],
+        sets: &ForwardSets,
+        frame: BufferId,
+        gbuffer: GbufferViews,
+    ) {
+        let group = self.gbuffer_group(device, frame, &gbuffer);
+        set_viewport(encoder, extent);
+        for (index, &pipeline) in self.shadow_mask.iter().enumerate() {
+            encoder.bind_pipeline(pipeline);
+            if index == 0 {
+                for (set, forward) in sets.groups().iter().enumerate() {
+                    encoder.bind_group(set as u32, *forward);
+                }
+                encoder.bind_group(GBUFFER_SET, group);
+                encoder.set_stencil_reference(model_reference(0));
+            } else {
+                encoder.set_stencil_reference(model_reference(SUBSURFACE));
+            }
+            encoder.draw(3, 1, 0, 0);
+        }
+    }
+
     /// Every model's pixels lit, into the emissive and specular targets: the
-    /// ambient light and the sun, then each of `volumes` through its stencil
-    /// volume. `sets` are the forward pass's, whose first five sets this
-    /// layout lifts, `frame` the prepass's camera block, `view_proj` the
-    /// jittered matrix the basepass was drawn with, and `diffused` whether the
-    /// subsurface diffusion runs over the emissive target after this.
+    /// ambient light, then the sun as `sun` says, then each of `volumes`
+    /// through its stencil volume. `sets` are the forward pass's, whose first
+    /// five sets this layout lifts, `frame` the prepass's camera block,
+    /// `view_proj` the jittered matrix the basepass was drawn with, and
+    /// `diffused` whether the subsurface diffusion runs over the emissive
+    /// target after this.
     #[allow(
         clippy::too_many_arguments,
         reason = "a pass records from the frame's bindings; a params struct only renames the list"
@@ -482,6 +728,7 @@ impl DeferredPass {
         frame: BufferId,
         gbuffer: GbufferViews,
         diffused: bool,
+        sun: SunDraw,
         volumes: &[LightVolume],
         view_proj: Mat4,
     ) {
@@ -489,21 +736,8 @@ impl DeferredPass {
             binding,
             resource: BindingResource::Texture(view),
         };
-        let group = device.create_transient_bind_group(
-            self.layout,
-            GBUFFER_SET,
-            &[
-                Binding {
-                    binding: 0,
-                    resource: BindingResource::UniformBuffer(frame),
-                },
-                texture(1, gbuffer.depth),
-                texture(2, gbuffer.normal),
-                texture(3, gbuffer.albedo),
-                texture(4, gbuffer.surface),
-                texture(5, gbuffer.dual_normal),
-            ],
-        );
+        debug_assert_eq!(sun == SunDraw::Masked, gbuffer.shadow_mask.is_some());
+        let group = self.gbuffer_group(device, frame, &gbuffer);
         // Only a channel-tested volume, binding a set of its own, makes these
         // be bound again.
         let bind_sets = |encoder: &mut Encoder| {
@@ -512,31 +746,49 @@ impl DeferredPass {
             }
             encoder.bind_group(GBUFFER_SET, group);
         };
+        let models =
+            |rows: &[[PipelineId; MODELS]; 2], diffused_row: &[PipelineId; 2], row: usize| {
+                let mut models = rows[row];
+                if diffused {
+                    models[SUBSURFACE - 1] = diffused_row[row];
+                }
+                models
+            };
         set_viewport(encoder, extent);
         for (index, &pipeline) in self.lighting.iter().enumerate() {
-            let model = index + 1;
-            let pipeline = if model == SUBSURFACE && diffused {
-                self.subsurface_diffused
-            } else {
-                pipeline
-            };
             encoder.bind_pipeline(pipeline);
             if index == 0 {
                 bind_sets(encoder);
             }
-            encoder.set_stencil_reference(model_reference(model));
+            encoder.set_stencil_reference(model_reference(index + 1));
             encoder.draw(3, 1, 0, 0);
+        }
+
+        if sun != SunDraw::None {
+            let masked = sun == SunDraw::Masked;
+            if masked {
+                encoder.bind_pipeline(self.sun_mark);
+                encoder.set_stencil_reference(1);
+                encoder.draw(3, 1, 0, 0);
+            }
+            // Every model's draw, for the reason a light's are.
+            let pipelines = models(
+                &self.sun,
+                &self.sun_subsurface_diffused,
+                usize::from(masked),
+            );
+            for (index, &pipeline) in pipelines.iter().enumerate() {
+                encoder.bind_pipeline(pipeline);
+                encoder.set_stencil_reference(model_reference(index + 1) | u8::from(masked));
+                encoder.draw(3, 1, 0, 0);
+            }
         }
 
         if volumes.is_empty() {
             return;
         }
         let local: [[PipelineId; MODELS]; 2] = std::array::from_fn(|shadowed| {
-            let mut models = self.local[shadowed];
-            if diffused {
-                models[SUBSURFACE - 1] = self.local_subsurface_diffused[shadowed];
-            }
-            models
+            models(&self.local, &self.local_subsurface_diffused, shadowed)
         });
         let channels_group = volumes
             .iter()

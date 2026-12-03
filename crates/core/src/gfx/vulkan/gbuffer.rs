@@ -9,7 +9,7 @@
 //!
 //! | target | format | holds |
 //! |---|---|---|
-//! | `gbuffer_depth` | D32 float + S8 | the resolve's copy of the basepass's reversed depth (`gfx::depth`), for the passes that test the stencil beside it; the stencil is cleared to zero there, carries the shading model in its high nibble once `deferred_stencil` has run, and a light volume's count in its low one while `deferred_lighting` draws |
+//! | `gbuffer_depth` | D32 float + S8 | the resolve's copy of the basepass's reversed depth (`gfx::depth`), for the passes that test the stencil beside it; the stencil is cleared to zero there, carries the shading model in its high nibble once `deferred_stencil` has run, and in its low one the sun's mark and then a light volume's count while `deferred_lighting` draws |
 //! | `gbuffer_velocity` | RGBA16 float | `rg` the prepass's UV-space motion, `ba` reserved |
 //! | `gbuffer_normal` | RGB10A2 | `rgb` the view-space normal in the prepass's own encoding, `a` the object's first two light channels |
 //! | `gbuffer_albedo` | RGBA8 sRGB | `rgb` albedo after decals, `a` perceptual roughness |

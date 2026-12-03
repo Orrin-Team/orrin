@@ -88,6 +88,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 upscaling: Upscaling::Native,
                 vendor_resolve: false,
                 deferred: false,
+                sun_shadow_mask: false,
             },
         ),
         // MSAA with the diffusion on, which is the five-attachment forward pass:
@@ -134,6 +135,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 upscaling: Upscaling::Native,
                 vendor_resolve: false,
                 deferred: false,
+                sun_shadow_mask: false,
             },
         ),
         (
@@ -175,6 +177,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 upscaling: Upscaling::Native,
                 vendor_resolve: false,
                 deferred: false,
+                sun_shadow_mask: false,
             },
         ),
         // Four cascades write four layers of one image, which the graph tracks
@@ -222,6 +225,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 upscaling: Upscaling::Native,
                 vendor_resolve: false,
                 deferred: false,
+                sun_shadow_mask: false,
             },
         ),
         // SSAO off is a different graph, not a flag read at record time: the
@@ -268,6 +272,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 upscaling: Upscaling::Native,
                 vendor_resolve: false,
                 deferred: false,
+                sun_shadow_mask: false,
             },
         ),
         // The shape that proves the prepass belongs to the frame rather than to
@@ -312,6 +317,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 upscaling: Upscaling::Native,
                 vendor_resolve: false,
                 deferred: false,
+                sun_shadow_mask: false,
             },
         ),
         // Metering off is the other shape that ships. Worth baselining for one
@@ -358,6 +364,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 upscaling: Upscaling::Native,
                 vendor_resolve: false,
                 deferred: false,
+                sun_shadow_mask: false,
             },
         ),
         // A window too small for a real chain still gets one level, and that
@@ -403,6 +410,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 upscaling: Upscaling::Native,
                 vendor_resolve: false,
                 deferred: false,
+                sun_shadow_mask: false,
             },
         ),
         // The froxel fog, with the cascades it exists to read. Worth baselining
@@ -452,6 +460,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 upscaling: Upscaling::Native,
                 vendor_resolve: false,
                 deferred: false,
+                sun_shadow_mask: false,
             },
         ),
         // The whole optical chain at once: lens, then shutter, then sensor.
@@ -498,6 +507,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 upscaling: Upscaling::Native,
                 vendor_resolve: false,
                 deferred: false,
+                sun_shadow_mask: false,
             },
         ),
         // The other shape that proves the prepass belongs to the frame rather
@@ -544,6 +554,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 upscaling: Upscaling::Native,
                 vendor_resolve: false,
                 deferred: false,
+                sun_shadow_mask: false,
             },
         ),
         // Reflections are the first thing to sit *between* shading and the
@@ -590,6 +601,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 upscaling: Upscaling::Native,
                 vendor_resolve: false,
                 deferred: false,
+                sun_shadow_mask: false,
             },
         ),
         // And the same without a resolve behind it, which is the shape where
@@ -634,6 +646,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 upscaling: Upscaling::Native,
                 vendor_resolve: false,
                 deferred: false,
+                sun_shadow_mask: false,
             },
         ),
         // What actually ships in the editor: the march sits between the prepass
@@ -680,6 +693,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 upscaling: Upscaling::Native,
                 vendor_resolve: false,
                 deferred: false,
+                sun_shadow_mask: false,
             },
         ),
         // And the march on its own, which is the shape that proves it keeps the
@@ -724,6 +738,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 upscaling: Upscaling::Native,
                 vendor_resolve: false,
                 deferred: false,
+                sun_shadow_mask: false,
             },
         ),
         // The punctual atlas: one pass however many lights cast, because a tile
@@ -769,6 +784,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 upscaling: Upscaling::Native,
                 vendor_resolve: false,
                 deferred: false,
+                sun_shadow_mask: false,
             },
         ),
         // And the atlas with no cascades, which is an ordinary scene: an indoor
@@ -814,6 +830,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 upscaling: Upscaling::Native,
                 vendor_resolve: false,
                 deferred: false,
+                sun_shadow_mask: false,
             },
         ),
         // What ships: transparency accumulates after the reflections and before
@@ -861,6 +878,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 upscaling: Upscaling::Native,
                 vendor_resolve: false,
                 deferred: false,
+                sun_shadow_mask: false,
             },
         ),
         // And transparency on its own, which is the shape that proves it keeps
@@ -906,6 +924,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 upscaling: Upscaling::Native,
                 vendor_resolve: false,
                 deferred: false,
+                sun_shadow_mask: false,
             },
         ),
         // Both non-opaque queues at once, which is the shape that pins the
@@ -952,6 +971,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 upscaling: Upscaling::Native,
                 vendor_resolve: false,
                 deferred: false,
+                sun_shadow_mask: false,
             },
         ),
         // And refraction on its own, which proves it keeps the geometry prepass
@@ -996,6 +1016,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 upscaling: Upscaling::Native,
                 vendor_resolve: false,
                 deferred: false,
+                sun_shadow_mask: false,
             },
         ),
         // Subsurface scattering is the first thing to change the *forward pass's
@@ -1045,6 +1066,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 upscaling: Upscaling::Native,
                 vendor_resolve: false,
                 deferred: false,
+                sun_shadow_mask: false,
             },
         ),
         // And on its own, which is the shape that proves the diffusion keeps the
@@ -1090,6 +1112,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 upscaling: Upscaling::Native,
                 vendor_resolve: false,
                 deferred: false,
+                sun_shadow_mask: false,
             },
         ),
         (
@@ -1131,6 +1154,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 upscaling: Upscaling::Native,
                 vendor_resolve: false,
                 deferred: false,
+                sun_shadow_mask: false,
             },
         ),
         // The split, on the frame the editor actually runs. Every configuration
@@ -1184,6 +1208,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 upscaling: Upscaling::Native,
                 vendor_resolve: false,
                 deferred: false,
+                sun_shadow_mask: false,
             },
         ),
         // The same frame with the depth test on, because what it adds is a
@@ -1232,6 +1257,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 upscaling: Upscaling::Native,
                 vendor_resolve: false,
                 deferred: false,
+                sun_shadow_mask: false,
             },
         ),
         (
@@ -1273,6 +1299,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 upscaling: Upscaling::Native,
                 vendor_resolve: false,
                 deferred: false,
+                sun_shadow_mask: false,
             },
         ),
         // And the frame the split is *for*: every optical stage on, which is
@@ -1319,6 +1346,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 upscaling: Upscaling::Native,
                 vendor_resolve: false,
                 deferred: false,
+                sun_shadow_mask: false,
             },
         ),
         // A frame that traces: the two builds at its head and the traced scene
@@ -1444,10 +1472,12 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
         // queues, the normals sampled by the AO, the contact shadows and the
         // reflections, the material by the reflections, the motion by the
         // resolve and the shutter, and the arena's last pose by the basepass.
+        // The sun is lit through its shadow mask.
         (
             "editor frame, deferred, skinned, with glass, reflections and every screen-space reader",
             FrameConfig {
                 deferred: true,
+                sun_shadow_mask: true,
                 skinning: true,
                 shadow_atlas: 4096,
                 contact_shadows: true,
@@ -1549,7 +1579,9 @@ fn the_basepass_replaces_the_prepass_and_the_resolve_runs_before_its_readers() {
             }
             if gbuffer_images.contains(&resource) && name != "basepass" {
                 let later_writer = match name {
-                    "deferred_resolve" | "deferred_stencil" => resource == gbuffer.depth,
+                    "deferred_resolve" | "deferred_stencil" | "deferred_shadow_mask" => {
+                        resource == gbuffer.depth
+                    }
                     "deferred_lighting" => {
                         resource == gbuffer.emissive || resource == gbuffer.depth
                     }
@@ -1613,18 +1645,24 @@ fn the_basepass_replaces_the_prepass_and_the_resolve_runs_before_its_readers() {
 
 /// The deferred frame lights its opaque surfaces in three nodes and has no
 /// forward pass: the stencil is written after the basepass and before the
-/// lighting that tests it; the lighting follows everything it reads — the
-/// shadows, the occlusion, the contact shadows, the volumes and the gather;
-/// and the composite follows the lighting and comes before the first pass that
-/// reads the lit frame. The G-buffer's depth goes from written by the resolve's
-/// copy to stencil-written by the stencil and again by the light volumes under
-/// a read-only depth test, to a read-only attachment, which is the order the
-/// stencil has to be complete in before anything tests it; nothing samples it.
+/// lighting that tests it; the sun's shadow mask between the two, after the
+/// shadows and the contact shadows it projects, tested against the finished
+/// stencil; the lighting follows everything it reads — the mask, the shadows,
+/// the occlusion, the volumes and the gather; and the composite follows the
+/// lighting and comes before the first pass that reads the lit frame. The
+/// G-buffer's depth goes from written by the resolve's copy to
+/// stencil-written by the stencil, kept so by the mask that tests it and the
+/// light volumes that count in it under a read-only depth test, to a read-only
+/// attachment, which is the order the stencil has to be complete in before
+/// anything tests it; nothing samples it. With no mask, the lighting
+/// reads no contact shadows, and nothing else in a frame with no blended queue
+/// does, so they are not declared.
 #[test]
 fn the_deferred_lighting_runs_between_its_inputs_and_the_lit_frames_readers() {
-    use orrin_core::gfx::graph::ImageLayout;
+    use orrin_core::gfx::graph::{Access, ImageLayout};
     let config = FrameConfig {
         deferred: true,
+        sun_shadow_mask: true,
         shadow_atlas: 4096,
         contact_shadows: true,
         ray_tracing: true,
@@ -1656,16 +1694,28 @@ fn the_deferred_lighting_runs_between_its_inputs_and_the_lit_frames_readers() {
         "deferred_resolve",
         "shadows",
         "ssao_blur",
-        "contact_shadows",
+        "deferred_shadow_mask",
         "gi_update",
         "gi_gather_upscale",
     ] {
         assert!(at(before) < at("deferred_lighting"), "{before}: {order:?}");
     }
+    for before in ["shadows", "contact_shadows", "deferred_stencil"] {
+        assert!(
+            at(before) < at("deferred_shadow_mask"),
+            "{before}: {order:?}"
+        );
+    }
     assert!(at("basepass") < at("deferred_stencil"), "{order:?}");
+    let mask = frame.ids.shadow_mask.unwrap();
+    let contact = frame.ids.contact_shadows.unwrap();
+    let accesses = |name: &str| graph.accesses(graph.order()[at(name)]).to_vec();
+    assert!(accesses("deferred_shadow_mask").contains(&(mask, Access::ColorAttachment)));
+    assert!(accesses("deferred_lighting").contains(&(mask, Access::Sampled)));
     assert!(
-        at("deferred_stencil") < at("deferred_lighting"),
-        "{order:?}"
+        !accesses("deferred_lighting")
+            .iter()
+            .any(|&(id, _)| id == contact)
     );
     assert!(
         at("deferred_lighting") < at("deferred_composite"),
@@ -1706,6 +1756,10 @@ fn the_deferred_lighting_runs_between_its_inputs_and_the_lit_frames_readers() {
                 ImageLayout::DepthReadOnlyStencilAttachmentOptimal
             ),
             (
+                "deferred_shadow_mask",
+                ImageLayout::DepthReadOnlyStencilAttachmentOptimal
+            ),
+            (
                 "deferred_lighting",
                 ImageLayout::DepthReadOnlyStencilAttachmentOptimal
             ),
@@ -1715,6 +1769,17 @@ fn the_deferred_lighting_runs_between_its_inputs_and_the_lit_frames_readers() {
             ),
         ]
     );
+
+    let unmasked = declare(FrameConfig {
+        sun_shadow_mask: false,
+        transparency: false,
+        refraction: false,
+        ..config
+    })
+    .unwrap();
+    assert!(unmasked.ids.shadow_mask.is_none());
+    assert!(unmasked.ids.contact_shadows.is_none());
+    assert!(unmasked.graph.culled().is_empty(), "{}", unmasked.graph);
 
     for forward in [
         reference_config(false, true),
@@ -2219,6 +2284,7 @@ fn the_shadow_atlas_is_sixteen_bit_and_the_camera_depth_is_not() {
         upscaling: Upscaling::Native,
         vendor_resolve: false,
         deferred: false,
+        sun_shadow_mask: false,
     })
     .unwrap();
 
@@ -2270,6 +2336,7 @@ fn reference_config(msaa: bool, presents: bool) -> FrameConfig {
         upscaling: Upscaling::Native,
         vendor_resolve: false,
         deferred: false,
+        sun_shadow_mask: false,
     }
 }
 
@@ -2456,6 +2523,7 @@ fn an_empty_selection_runs_no_outline_and_no_gizmo() {
         upscaling: Upscaling::Native,
         vendor_resolve: false,
         deferred: false,
+        sun_shadow_mask: false,
     };
     let passes = |outline, gizmo| {
         let frame = declare(config(outline, gizmo)).unwrap();
@@ -2530,6 +2598,7 @@ fn the_taa_history_leaves_the_frame_where_the_next_one_expects_it() {
         upscaling: Upscaling::Native,
         vendor_resolve: false,
         deferred: false,
+        sun_shadow_mask: false,
     })
     .unwrap();
 
@@ -2601,6 +2670,7 @@ fn the_fog_history_leaves_the_frame_where_the_next_one_expects_it() {
         upscaling: Upscaling::Native,
         vendor_resolve: false,
         deferred: false,
+        sun_shadow_mask: false,
     })
     .unwrap();
 
@@ -2668,6 +2738,7 @@ fn the_fog_volume_is_built_after_the_cascades_and_before_anything_shades() {
         upscaling: Upscaling::Native,
         vendor_resolve: false,
         deferred: false,
+        sun_shadow_mask: false,
     })
     .unwrap();
 
@@ -2744,6 +2815,7 @@ fn transparency_composites_after_the_reflections_and_before_the_resolve() {
         upscaling: Upscaling::Native,
         vendor_resolve: false,
         deferred: false,
+        sun_shadow_mask: false,
     })
     .unwrap();
 
@@ -2807,6 +2879,7 @@ fn the_gizmo_draws_over_the_tonemap() {
         upscaling: Upscaling::Native,
         vendor_resolve: false,
         deferred: false,
+        sun_shadow_mask: false,
     };
     for async_compute in [false, true] {
         let frame = declare(config(true, async_compute)).unwrap();
@@ -2920,6 +2993,7 @@ fn the_selection_outline_is_masked_then_drawn_under_the_gizmo() {
         upscaling: Upscaling::Native,
         vendor_resolve: false,
         deferred: false,
+        sun_shadow_mask: false,
     };
     let frame = declare(config(true)).unwrap();
     let order: Vec<&str> = frame
@@ -3003,6 +3077,7 @@ fn transparency_attaches_the_prepass_depth_read_only() {
         upscaling: Upscaling::Native,
         vendor_resolve: false,
         deferred: false,
+        sun_shadow_mask: false,
     })
     .unwrap();
 
@@ -3078,6 +3153,7 @@ fn the_diffusion_replaces_the_frame_the_forward_pass_withheld_light_from() {
         upscaling: Upscaling::Native,
         vendor_resolve: false,
         deferred: false,
+        sun_shadow_mask: false,
     };
 
     let plan = format!("{}", declare(base).unwrap().graph);
@@ -3191,6 +3267,7 @@ fn refraction_composites_after_the_transparency_and_before_the_resolve() {
         upscaling: Upscaling::Native,
         vendor_resolve: false,
         deferred: false,
+        sun_shadow_mask: false,
     })
     .unwrap();
 
@@ -3267,6 +3344,7 @@ fn refraction_attaches_the_prepass_depth_read_only() {
         upscaling: Upscaling::Native,
         vendor_resolve: false,
         deferred: false,
+        sun_shadow_mask: false,
     })
     .unwrap();
 
@@ -3334,6 +3412,7 @@ fn the_optical_chain_runs_lens_then_shutter_then_sensor() {
         upscaling: Upscaling::Native,
         vendor_resolve: false,
         deferred: false,
+        sun_shadow_mask: false,
     })
     .unwrap();
 
@@ -3426,6 +3505,7 @@ fn any_single_consumer_keeps_the_geometry_prepass() {
         upscaling: Upscaling::Native,
         vendor_resolve: false,
         deferred: false,
+        sun_shadow_mask: false,
     };
 
     let consumers: [Consumer; 10] = [
@@ -3536,6 +3616,7 @@ fn nothing_draws_before_the_cull_pass_has_filled_the_commands() {
         upscaling: Upscaling::Native,
         vendor_resolve: false,
         deferred: false,
+        sun_shadow_mask: false,
     })
     .unwrap();
 
@@ -4121,6 +4202,7 @@ fn occlusion_base() -> FrameConfig {
         upscaling: Upscaling::Native,
         vendor_resolve: false,
         deferred: false,
+        sun_shadow_mask: false,
     }
 }
 

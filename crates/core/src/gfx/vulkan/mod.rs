@@ -936,6 +936,7 @@ impl VulkanRenderer {
             upscaling: crate::scene::Upscaling::Native,
             vendor_resolve: false,
             deferred: false,
+            sun_shadow_mask: false,
         };
         let frame = frame::declare(config).expect("the engine's frame must compile");
         let slots = image_slots(&frame.graph);
@@ -2355,6 +2356,11 @@ impl VulkanRenderer {
         // Everything else about this call — how many objects, which camera, what
         // exposure — flows through the same compiled schedule.
         let deferred = self.deferred();
+        let sun = deferred::SunDraw::new(
+            &lighting.sun,
+            (self.shadow_plan.views.sun > 0 && shadows.is_some_and(|s| s.strength > 0.0))
+                || contact_shadows.enabled,
+        );
         self.ensure_graph(FrameConfig {
             color_format: self.backend.format(),
             // The G-buffer is single-sample until it has a multisampled shape
@@ -2438,6 +2444,7 @@ impl VulkanRenderer {
             },
             skinning: self.skin.live(),
             deferred,
+            sun_shadow_mask: deferred && sun == deferred::SunDraw::Masked,
         });
 
         self.follow_texture_bias();
@@ -3361,6 +3368,7 @@ impl VulkanRenderer {
             gbuffer: self.gbuffer.as_ref(),
             deferred: self.deferred.as_ref(),
             light_volumes: &self.light_volumes.volumes,
+            deferred_sun: sun,
             refraction: &self.refraction,
             shadow: &self.shadow,
             ssao: &self.ssao,
@@ -3834,6 +3842,8 @@ struct FrameRecord<'a> {
     deferred: Option<&'a deferred::DeferredPass>,
     /// This frame's planned volumes, in a deferred frame.
     light_volumes: &'a [crate::gfx::light_volumes::LightVolume],
+    /// How a deferred frame lights the sun.
+    deferred_sun: deferred::SunDraw,
     refraction: &'a RefractionPass,
     shadow: &'a ShadowPass,
     ssao: &'a SsaoPass,
@@ -5016,6 +5026,36 @@ impl FrameRecord<'_> {
                         self.table.texture(ids.surface),
                     );
             }
+            PassBody::DeferredShadowMask => {
+                let ids = self
+                    .frame
+                    .ids
+                    .gbuffer
+                    .expect("the graph scheduled the shadow mask with no G-buffer");
+                let prepass = self
+                    .frame
+                    .ids
+                    .prepass
+                    .expect("a deferred frame has the basepass's depth");
+                self.deferred
+                    .expect("a deferred frame builds its lighting")
+                    .record_shadow_mask(
+                        self.device,
+                        encoder,
+                        self.render_extent,
+                        &self.forward_sets,
+                        self.frame_uniforms
+                            .expect("a deferred frame uploads the prepass's camera"),
+                        deferred::GbufferViews {
+                            depth: self.table.texture(prepass.depth),
+                            normal: self.table.texture(ids.normal),
+                            albedo: self.table.texture(ids.albedo),
+                            surface: self.table.texture(ids.surface),
+                            dual_normal: self.table.texture(ids.dual_normal),
+                            shadow_mask: None,
+                        },
+                    );
+            }
             PassBody::DeferredLighting => {
                 let ids = self
                     .frame
@@ -5042,8 +5082,14 @@ impl FrameRecord<'_> {
                             albedo: self.table.texture(ids.albedo),
                             surface: self.table.texture(ids.surface),
                             dual_normal: self.table.texture(ids.dual_normal),
+                            shadow_mask: self
+                                .frame
+                                .ids
+                                .shadow_mask
+                                .map(|id| self.table.texture(id)),
                         },
                         self.frame.ids.subsurface.is_some(),
+                        self.deferred_sun,
                         self.light_volumes,
                         self.view.view_proj,
                     );
