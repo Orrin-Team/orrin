@@ -62,6 +62,7 @@ use vulkano::buffer::{Buffer, BufferCreateInfo, BufferUsage};
 use vulkano::command_buffer::CopyImageToBufferInfo;
 use vulkano::device::Queue;
 use vulkano::format::Format;
+use vulkano::image::Image;
 use vulkano::image::view::ImageView;
 use vulkano::instance::Instance;
 use vulkano::memory::allocator::{AllocationCreateInfo, MemoryTypeFilter};
@@ -1521,109 +1522,68 @@ impl VulkanRenderer {
     ///
     /// The graph is device-free, so it tracks `ResourceId`s and leaves this to
     /// the renderer: graph-owned images, images imported from the pass that owns
-    /// them across a frame boundary, the swapchain image, and buffers.
-    fn barrier_target(&self, id: ResourceId, swapchain: &Arc<ImageView>) -> Option<record::Target> {
+    /// them across a frame boundary, and the swapchain image. Buffers never get
+    /// here: `record::emit_plan` tells them apart by the graph's declaration.
+    fn barrier_image(&self, id: ResourceId, swapchain: &Arc<ImageView>) -> Option<Arc<Image>> {
         let ids = &self.frame.ids;
 
         if id == ids.swapchain_color {
-            return Some(record::Target::Image(swapchain.image().clone()));
-        }
-        // The imported buffers. See `record::Target::Memory` for why these do
-        // not need resolving to their `Subbuffer`s.
-        if id == ids.object_transforms
-            || id == ids.instance_index
-            || id == ids.exposure
-            || Some(id) == ids.histogram
-            || ids
-                .ray
-                .is_some_and(|ray| id == ray.meshes || id == ray.scene)
-            || ids.gi.is_some_and(|gi| gi.holds_buffer(id))
-            || ids.skin.is_some_and(|skin| {
-                id == skin.positions || id == skin.surfaces || id == skin.previous
-            })
-        {
-            return Some(record::Target::Memory);
+            return Some(swapchain.image().clone());
         }
         // Imported images: a history has to survive a frame boundary, and a
         // transient by contract does not, so the pass that ping-pongs it owns
         // the allocation.
-        //
-        // The shadow atlases are imports the table answers for, because they
-        // are also attachments and `rendering_info` resolves attachments there;
-        // `reallocate` registered them.
-        if Some(id) == ids.shadow_atlas
-            || Some(id) == ids.shadow_static
-            || ids.material_preview.is_some_and(|p| p.output == id)
-            || Some(id) == ids.screenshot
-            || ids.path.is_some_and(|path| path.sum == id)
-            || ids
-                .gi
-                .is_some_and(|gi| id == gi.irradiance || id == gi.distance)
-            || ids
-                .gather
-                .is_some_and(|gather| id == gather.history || id == gather.accumulated)
-        {
-            return Some(record::Target::Image(
-                self.vk_view(self.table.texture(id)).image().clone(),
-            ));
-        }
         if let Some(fog) = ids.fog
             && id == fog.scatter
         {
-            return Some(record::Target::Image(
-                self.vk_view(self.fog.scatter_view()).image().clone(),
-            ));
+            return Some(self.vk_view(self.fog.scatter_view()).image().clone());
         }
         if let Some(fog) = ids.fog
             && fog.light == Some(id)
         {
-            return Some(record::Target::Image(
-                self.vk_view(self.fog.light_view()).image().clone(),
-            ));
+            return Some(self.vk_view(self.fog.light_view()).image().clone());
         }
         if let Some(fog) = ids.fog
             && fog.light_state == Some(id)
         {
-            return Some(record::Target::Image(
-                self.vk_view(self.fog.light_state_view()).image().clone(),
-            ));
+            return Some(self.vk_view(self.fog.light_state_view()).image().clone());
         }
         if let Some(occlusion) = ids.occlusion {
             if id == occlusion.hiz {
-                return Some(record::Target::Image(
-                    self.vk_view(self.occlusion.hiz_view()).image().clone(),
-                ));
+                return Some(self.vk_view(self.occlusion.hiz_view()).image().clone());
             }
             if id == occlusion.history {
-                return Some(record::Target::Image(
-                    self.vk_view(self.occlusion.history_view()).image().clone(),
-                ));
+                return Some(self.vk_view(self.occlusion.history_view()).image().clone());
             }
         }
         if let Some(vendor) = ids.vendor_resolve
             && (id == vendor.exposure || id == vendor.exposure_history)
         {
-            return Some(record::Target::Image(
-                self.vk_view(self.texture_of(id)).image().clone(),
-            ));
+            return Some(self.vk_view(self.texture_of(id)).image().clone());
         }
         if let Some(taa) = ids.taa {
             if id == taa.output {
-                return Some(record::Target::Image(
-                    self.vk_view(self.taa.output_view()).image().clone(),
-                ));
+                return Some(self.vk_view(self.taa.output_view()).image().clone());
             }
             if id == taa.history {
-                return Some(record::Target::Image(
-                    self.vk_view(self.taa.history_view()).image().clone(),
-                ));
+                return Some(self.vk_view(self.taa.history_view()).image().clone());
             }
         }
+        // The graph's own images, then the imports the table answers for: the
+        // shadow atlases, because they are also attachments and
+        // `rendering_info` resolves attachments there, and the volumes, the
+        // gather, the reference, the preview and the screenshot, which
+        // `reallocate` and `render` registered beside them.
         self.backend
             .vk()
             .images
             .try_view(id)
-            .map(|view| record::Target::Image(view.image().clone()))
+            .map(|view| view.image().clone())
+            .or_else(|| {
+                self.table
+                    .try_texture(id)
+                    .map(|view| self.vk_view(view).image().clone())
+            })
     }
 
     /// The view whose preview this frame redraws, if any is due, with the
@@ -2999,13 +2959,14 @@ impl VulkanRenderer {
 
         // The matrices themselves, brought up to date in place: only the rows
         // whose object actually moved are written, and the copy that carries
-        // them is recorded here — at the top of the frame's command buffer,
-        // ahead of every pass that reads them.
+        // them is the `object_rows` node's to record.
         {
-            let mut encoder = commands.encoder(&self.device);
             let skin = &self.skin;
             self.instances
-                .sync(&self.device, &mut encoder, items, |mesh| skin.offset(mesh));
+                .sync(&self.device, items, |mesh| skin.offset(mesh));
+        }
+        {
+            let mut encoder = commands.encoder(&self.device);
             if let Some(ui) = ui {
                 self.ui
                     .prepare(&self.device, &mut encoder, ui, &self.textures);
@@ -3462,6 +3423,7 @@ impl VulkanRenderer {
             frame: &self.frame,
             table: &self.table,
             skin: &self.skin,
+            instances: &self.instances,
             swapchain_id,
             render_extent: render,
             output_extent: extents.output,
@@ -3638,8 +3600,8 @@ impl VulkanRenderer {
         // Leave every import in the layout its owner expects — for the
         // swapchain image, the `PresentSrc` the presentation engine requires.
         // In the last segment, because that is where the frame ends.
-        builder.barriers(self.frame.graph.final_barriers(), |id| {
-            self.barrier_target(id, &swapchain_view)
+        builder.barriers(&self.frame.graph, self.frame.graph.final_barriers(), |id| {
+            self.barrier_image(id, &swapchain_view)
         });
 
         if let Some(timestamps) = timestamps.as_mut() {
@@ -4011,6 +3973,8 @@ struct FrameRecord<'a> {
     objects: instances::InstanceLists,
     cull: &'a CullPass,
     skin: &'a skin::SkinPass,
+    /// Whose copy the `object_rows` node records.
+    instances: &'a instances::InstanceStore,
     /// The persistent object rows, which the cull dispatch reads for the model
     /// matrix that turns a batch's object-space box into a world one.
     object_rows: BufferId,
@@ -4336,110 +4300,67 @@ impl FrameRecord<'_> {
     ///
     /// The graph is device-free, so it tracks `ResourceId`s and leaves this to
     /// the renderer: graph-owned images, images imported from the pass that owns
-    /// them across a frame boundary, the swapchain image, and buffers.
-    fn barrier_target(&self, id: ResourceId) -> Option<record::Target> {
+    /// them across a frame boundary, and the swapchain image. Buffers never get
+    /// here: `record::emit_plan` tells them apart by the graph's declaration.
+    fn barrier_image(&self, id: ResourceId) -> Option<Arc<Image>> {
         let ids = &self.frame.ids;
 
         if id == ids.swapchain_color {
-            return Some(record::Target::Image(
-                self.vk().swapchain_view.image().clone(),
-            ));
-        }
-        // The imported buffers. See `record::Target::Memory` for why these do
-        // not need resolving to their `Subbuffer`s.
-        if id == ids.object_transforms
-            || id == ids.instance_index
-            || id == ids.exposure
-            || Some(id) == ids.histogram
-            || ids
-                .ray
-                .is_some_and(|ray| id == ray.meshes || id == ray.scene)
-            || ids.gi.is_some_and(|gi| gi.holds_buffer(id))
-            || ids.skin.is_some_and(|skin| {
-                id == skin.positions || id == skin.surfaces || id == skin.previous
-            })
-        {
-            return Some(record::Target::Memory);
+            return Some(self.vk().swapchain_view.image().clone());
         }
         // Imported images: a history has to survive a frame boundary, and a
         // transient by contract does not, so the pass that ping-pongs it owns
         // the allocation.
-        //
-        // The shadow atlases are imports the table answers for, because they
-        // are also attachments and `rendering_info` resolves attachments there;
-        // `reallocate` registered them.
-        if Some(id) == ids.shadow_atlas
-            || Some(id) == ids.shadow_static
-            || ids.material_preview.is_some_and(|p| p.output == id)
-            || Some(id) == ids.screenshot
-            || ids.path.is_some_and(|path| path.sum == id)
-            || ids
-                .gi
-                .is_some_and(|gi| id == gi.irradiance || id == gi.distance)
-            || ids
-                .gather
-                .is_some_and(|gather| id == gather.history || id == gather.accumulated)
-        {
-            return Some(record::Target::Image(
-                self.vk_view(self.table.texture(id)).image().clone(),
-            ));
-        }
         if let Some(fog) = ids.fog
             && id == fog.scatter
         {
-            return Some(record::Target::Image(
-                self.vk_view(self.fog.scatter_view()).image().clone(),
-            ));
+            return Some(self.vk_view(self.fog.scatter_view()).image().clone());
         }
         if let Some(fog) = ids.fog
             && fog.light == Some(id)
         {
-            return Some(record::Target::Image(
-                self.vk_view(self.fog.light_view()).image().clone(),
-            ));
+            return Some(self.vk_view(self.fog.light_view()).image().clone());
         }
         if let Some(fog) = ids.fog
             && fog.light_state == Some(id)
         {
-            return Some(record::Target::Image(
-                self.vk_view(self.fog.light_state_view()).image().clone(),
-            ));
+            return Some(self.vk_view(self.fog.light_state_view()).image().clone());
         }
         if let Some(occlusion) = ids.occlusion {
             if id == occlusion.hiz {
-                return Some(record::Target::Image(
-                    self.vk_view(self.occlusion.hiz_view()).image().clone(),
-                ));
+                return Some(self.vk_view(self.occlusion.hiz_view()).image().clone());
             }
             if id == occlusion.history {
-                return Some(record::Target::Image(
-                    self.vk_view(self.occlusion.history_view()).image().clone(),
-                ));
+                return Some(self.vk_view(self.occlusion.history_view()).image().clone());
             }
         }
         if let Some(vendor) = ids.vendor_resolve
             && (id == vendor.exposure || id == vendor.exposure_history)
         {
-            return Some(record::Target::Image(
-                self.vk_view(self.texture_of(id)).image().clone(),
-            ));
+            return Some(self.vk_view(self.texture_of(id)).image().clone());
         }
         if let Some(taa) = ids.taa {
             if id == taa.output {
-                return Some(record::Target::Image(
-                    self.vk_view(self.taa.output_view()).image().clone(),
-                ));
+                return Some(self.vk_view(self.taa.output_view()).image().clone());
             }
             if id == taa.history {
-                return Some(record::Target::Image(
-                    self.vk_view(self.taa.history_view()).image().clone(),
-                ));
+                return Some(self.vk_view(self.taa.history_view()).image().clone());
             }
         }
+        // The graph's own images, then the imports the table answers for: the
+        // shadow atlases, because they are also attachments and
+        // `rendering_info` resolves attachments there, and the volumes, the
+        // gather, the reference, the preview and the screenshot, which
+        // `reallocate` and `render` registered beside them.
         self.vk()
             .images
             .try_view(id)
-            .map(|view| record::Target::Image(view.image().clone()))
+            .map(|view| view.image().clone())
+            .or_else(|| {
+                self.table
+                    .try_texture(id)
+                    .map(|view| self.vk_view(view).image().clone())
+            })
     }
 
     /// Record the pass the compiled order puts in `slot`, and the barriers the
@@ -4451,9 +4372,11 @@ impl FrameRecord<'_> {
         // What this pass needs finished, and the layouts it needs — derived
         // by `gfx/graph/` from what the passes declared, rather than
         // inferred from what the commands below happen to touch.
-        builder.barriers(self.frame.graph.barriers_before(slot), |id| {
-            self.barrier_target(id)
-        });
+        builder.barriers(
+            &self.frame.graph,
+            self.frame.graph.barriers_before(slot),
+            |id| self.barrier_image(id),
+        );
 
         let kind = self.frame.graph.pass_kind(pass_id);
         let timed = self.vk().tokens[slot];
@@ -4578,6 +4501,7 @@ impl FrameRecord<'_> {
     /// A compute pass's body: dispatches, with no render pass around them.
     fn record_compute(&self, encoder: &mut Encoder, body: PassBody) {
         match body {
+            PassBody::ObjectRows => self.instances.record_copy(encoder),
             PassBody::Skin => self.skin.record(self.device, encoder),
             PassBody::RayMeshes => encoder.build_mesh_accel(),
             PassBody::RayScene => encoder.build_scene_accel(),
@@ -5717,6 +5641,7 @@ impl FrameRecord<'_> {
             | PassBody::BloomPrefilter
             | PassBody::BloomDownsample(_)
             | PassBody::BloomUpsample(_)
+            | PassBody::ObjectRows
             | PassBody::Skin
             | PassBody::CullReset
             | PassBody::Cull

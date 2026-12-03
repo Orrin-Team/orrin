@@ -4537,6 +4537,67 @@ fn nothing_draws_before_the_cull_pass_has_filled_the_commands() {
     );
 }
 
+/// The rows that moved are copied into `object_transforms` by a node of the
+/// graph's, so the copy is ordered before every pass that reads the rows. It
+/// used to be recorded at the top of the command buffer with no barrier after
+/// it, and the cull read rows the copy had not finished writing.
+#[test]
+fn every_reader_of_the_object_rows_waits_for_their_copy() {
+    use orrin_core::gfx::graph::{Access, AccessFlags};
+
+    for (label, config) in configs() {
+        let frame = declare(config).unwrap();
+        let graph = &frame.graph;
+        let rows = |&(resource, _): &(orrin_core::gfx::graph::ResourceId, Access)| {
+            graph.resource_name(resource) == "object_transforms"
+        };
+        let copy = graph
+            .order()
+            .iter()
+            .position(|&pass| graph.pass_name(pass) == "object_rows")
+            .unwrap_or_else(|| panic!("{label}: the rows are never copied"));
+        let writers: Vec<&str> = graph
+            .order()
+            .iter()
+            .filter(|&&pass| {
+                graph
+                    .accesses(pass)
+                    .iter()
+                    .any(|access| rows(access) && access.1.is_write())
+            })
+            .map(|&pass| graph.pass_name(pass))
+            .collect();
+        assert_eq!(writers, ["object_rows"], "{label}");
+
+        for (slot, &pass) in graph.order().iter().enumerate() {
+            let Some(&(_, read)) = graph.accesses(pass).iter().find(|access| rows(access)) else {
+                continue;
+            };
+            if slot == copy {
+                continue;
+            }
+            assert!(
+                copy < slot,
+                "{label}: {} reads the rows before their copy",
+                graph.pass_name(pass)
+            );
+            let made_visible = (copy + 1..=slot).any(|between| {
+                graph.barriers_before(between).iter().any(|barrier| {
+                    graph.resource_name(barrier.resource) == "object_transforms"
+                        && barrier.src_access.contains(AccessFlags::TRANSFER_WRITE)
+                        && barrier.dst_stages.contains(read.stages())
+                        && barrier.dst_access.contains(read.flags())
+                })
+            });
+            assert!(
+                made_visible,
+                "{label}: nothing makes the copy visible to {}",
+                graph.pass_name(pass),
+            );
+        }
+    }
+}
+
 /// The scene's acceleration structure is built over the meshes', and a frame
 /// builds some of those too. Each step reads what the one before wrote on the
 /// device, so each needs the previous build finished and visible: the scene's
@@ -4608,8 +4669,13 @@ fn traced_reflections_wait_for_the_scene_in_both_passes_that_trace() {
         2,
         "the trace and the composite must each declare the scene they trace:\n{plan}",
     );
+    // Counted by what waits, because the build itself also waits, for the
+    // previous frame's traces of the structure it rebuilds.
     assert_eq!(
-        plan.matches("  ! ray_scene src ").count(),
+        plan.lines()
+            .filter(|line| line.starts_with("  ! ray_scene src ")
+                && line.ends_with("/AccelerationStructureRead"))
+            .count(),
         1,
         "the first pass to trace must wait for the scene's build, once:\n{plan}",
     );

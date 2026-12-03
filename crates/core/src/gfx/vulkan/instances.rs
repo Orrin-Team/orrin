@@ -28,10 +28,12 @@
 //! calls `cleanup_finished` and never waits, so the CPU is free to record frame
 //! N+1 while the GPU executes frame N. Instead the dirty rows go into a
 //! per-frame staging subbuffer, which the allocator recycles only once the GPU
-//! is done with it, and a `copy_buffer` recorded at the top of the frame's
-//! command buffer moves them across. The copy is a command like any other, so
-//! the ordering against the passes that read the rows is the same
-//! synchronisation everything else in this renderer relies on.
+//! is done with it, and a `copy_buffer` moves them across. The copy is the
+//! body of the graph's `object_rows` node, which declares it a transfer write
+//! of `object_transforms`, so the compiler orders it after the previous
+//! frame's readers of the rows and before this frame's. Recorded at the top of
+//! the command buffer with no node, it was ordered against neither: position in
+//! a command buffer is not synchronisation.
 
 use bytemuck::Zeroable;
 use glam::Mat4;
@@ -156,6 +158,11 @@ pub(super) struct InstanceStore {
     /// draws, so a frame that moves nothing allocates nothing.
     staged: Vec<GpuObject>,
     entries: Vec<InstanceEntry>,
+    /// This frame's copy into `rows`: the staging block, and one region per run
+    /// of dirty rows, empty when nothing moved. Decided by [`Self::sync`] and
+    /// recorded by [`Self::record_copy`] where the graph schedules it.
+    staging: Option<BufferId>,
+    regions: Vec<BufferCopy>,
 }
 
 impl InstanceStore {
@@ -166,6 +173,8 @@ impl InstanceStore {
             resident: vec![None; INITIAL_ROWS as usize],
             staged: Vec::new(),
             entries: Vec::new(),
+            staging: None,
+            regions: Vec::new(),
         }
     }
 
@@ -175,18 +184,20 @@ impl InstanceStore {
         self.rows
     }
 
-    /// Bring the GPU's rows up to date with `items`, recording the copy into
-    /// `builder`.
+    /// Decide what brings the GPU's rows up to date with `items`, for
+    /// [`Self::record_copy`] to record.
     ///
     /// Returns how many rows had to be written, which is what the perf harness
     /// reads to tell a static scene from a moving one.
     pub(super) fn sync(
         &mut self,
         device: &Device,
-        encoder: &mut Encoder,
         items: &[RenderItem],
         skinned: impl Fn(u32) -> u32,
     ) -> usize {
+        self.staging = None;
+        self.regions.clear();
+
         // Growth first, because the dirty test below is against the mirror this
         // may have just cleared. `+ 1` since `instance` is an index.
         let needed = items
@@ -244,20 +255,20 @@ impl InstanceStore {
 
         self.staged.clear();
         self.staged.extend(dirty.iter().map(|&(_, row)| row));
-        let staging = device.upload_block(BlockKind::Staging, bytemuck::cast_slice(&self.staged));
+        self.staging =
+            Some(device.upload_block(BlockKind::Staging, bytemuck::cast_slice(&self.staged)));
 
         // One region per maximal run of consecutive rows. A frame in which
         // nothing moved records no copy at all; one in which everything moved
         // records a single region.
         let row_bytes = std::mem::size_of::<GpuObject>() as u64;
-        let mut regions: Vec<BufferCopy> = Vec::new();
         let mut start = 0usize;
         while start < dirty.len() {
             let mut end = start + 1;
             while end < dirty.len() && dirty[end].0 == dirty[end - 1].0 + 1 {
                 end += 1;
             }
-            regions.push(BufferCopy {
+            self.regions.push(BufferCopy {
                 src_offset: start as u64 * row_bytes,
                 dst_offset: u64::from(dirty[start].0) * row_bytes,
                 size: (end - start) as u64 * row_bytes,
@@ -265,9 +276,14 @@ impl InstanceStore {
             start = end;
         }
 
-        encoder.copy_buffer(staging, self.rows, &regions);
-
         dirty.len()
+    }
+
+    /// The copy [`Self::sync`] decided on, if anything moved.
+    pub(super) fn record_copy(&self, encoder: &mut Encoder) {
+        if let Some(staging) = self.staging {
+            encoder.copy_buffer(staging, self.rows, &self.regions);
+        }
     }
 
     /// Write this frame's blended draw orders as row numbers: the transparent
