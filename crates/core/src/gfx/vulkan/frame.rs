@@ -562,6 +562,9 @@ pub struct FrameIds {
     /// The sun's shadow mask, in a deferred frame that lights the sun through
     /// one.
     pub shadow_mask: Option<ResourceId>,
+    /// The single-sample stencil the mask of a frame drawn at two samples
+    /// marks its edges in.
+    pub shadow_mask_stencil: Option<ResourceId>,
     pub ssao: Option<SsaoIds>,
     /// The two pyramids occlusion culling carries across the frame boundary.
     /// `None` when the frame does not test against depth, along with the build.
@@ -904,10 +907,11 @@ pub struct MsaaGbufferIds {
     pub depth: ResourceId,
     pub velocity: ResourceId,
     pub normal: ResourceId,
-    /// Single-sample: set where a pixel's two samples are different surfaces.
+    /// Single-sample: set where a pixel's two samples are different surfaces,
+    /// the only pixels whose second sample is lit.
     pub edges: ResourceId,
     /// The composite's and the sky's target, which `deferred_lit_resolve`
-    /// averages into the frame's colour.
+    /// resolves into the frame's colour.
     pub lit: ResourceId,
 }
 
@@ -2267,6 +2271,7 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
         )
     });
 
+    let mut shadow_mask_stencil = None;
     let (deferred_specular, shadow_mask, deferred_subsurface) = match (gbuffer, prepass) {
         (None, _) => {
             let mut forward = indirect(
@@ -2335,9 +2340,14 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
             let samples = gbuffer
                 .msaa
                 .map_or(SampleCount::Sample1, |_| super::gbuffer::MSAA_SAMPLES);
-            let id = builder
+            let mut stencil = builder
                 .pass("deferred_stencil", PassKind::Inline)
-                .access(gbuffer.surface, Access::Sampled)
+                .access(gbuffer.surface, Access::Sampled);
+            // Where a pixel's second sample is lit at all.
+            if let Some(msaa) = gbuffer.msaa {
+                stencil = stencil.access(msaa.edges, Access::Sampled);
+            }
+            let id = stencil
                 .access(gbuffer.depth, Access::StencilAttachment)
                 .build();
             record(id, PassBody::DeferredStencil, &mut bodies);
@@ -2348,13 +2358,27 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
             let shadow_mask = config.sun_shadow_mask.then(|| {
                 let mask = builder.create_image(
                     "deferred_shadow_mask",
-                    ImageDesc::new(super::deferred::SHADOW_MASK_FORMAT),
+                    ImageDesc::new(if gbuffer.msaa.is_some() {
+                        super::deferred::MSAA_SHADOW_MASK_FORMAT
+                    } else {
+                        super::deferred::SHADOW_MASK_FORMAT
+                    }),
                 );
+                let stencil = gbuffer.msaa.map(|_| {
+                    builder.create_image(
+                        "deferred_shadow_mask_stencil",
+                        ImageDesc::new(super::gbuffer::DEPTH_FORMAT),
+                    )
+                });
                 let mut pass = builder
                     .pass("deferred_shadow_mask", PassKind::Inline)
                     .access(lit.depth, Access::Sampled)
                     .access(lit.normal, Access::Sampled)
                     .access(lit.surface, Access::Sampled);
+                // Where a pixel's second sample has a shadow of its own.
+                if let Some(msaa) = gbuffer.msaa {
+                    pass = pass.access(msaa.edges, Access::Sampled);
+                }
                 if let Some(contact) = contact_shadows {
                     pass = pass.access(contact, Access::Sampled);
                 }
@@ -2365,10 +2389,16 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
                 // Stencil-written, though its draws only test it: the graph
                 // orders an image's reads after all its writes, and the
                 // lighting's volumes write it after this. At two samples the
-                // mask stays at one and tests nothing, since a pass's
-                // attachments share a sample count.
-                if gbuffer.msaa.is_none() {
-                    pass = pass.access(gbuffer.depth, Access::StencilAttachment);
+                // mask stays at one, since a pass's attachments share a sample
+                // count, and marks its edges in a single-sample stencil of its
+                // own, so the second samples' terms are drawn over those
+                // pixels alone.
+                match stencil {
+                    None => pass = pass.access(gbuffer.depth, Access::StencilAttachment),
+                    Some(stencil) => {
+                        pass = pass.access(stencil, Access::DepthAttachment);
+                        shadow_mask_stencil = Some(stencil);
+                    }
                 }
                 let id = pass.build();
                 record(id, PassBody::DeferredShadowMask, &mut bodies);
@@ -2473,6 +2503,7 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
                 let id = builder
                     .pass("deferred_lit_resolve", PassKind::Inline)
                     .access(msaa.lit, Access::Sampled)
+                    .access(msaa.edges, Access::Sampled)
                     .access(hdr_color, Access::ColorAttachment)
                     .build();
                 record(id, PassBody::DeferredLitResolve, &mut bodies);
@@ -3458,6 +3489,7 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
             deferred_prepass,
             deferred_specular,
             shadow_mask,
+            shadow_mask_stencil,
             ssao,
             occlusion: occlusion_ids,
             contact_shadows,

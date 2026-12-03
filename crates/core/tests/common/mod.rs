@@ -581,11 +581,11 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
         ("deferred-zoom-shadow-edges", zoom_shadow_edges()),
         // The same at two samples, against `deferred-zoom-shadow-edges.png`:
         // the same penumbrae, every lamp's shadow looked up per sample, and
-        // each cube's silhouette over the floor smooth. The sun's mask stays at
-        // one sample, so an edge whose two samples lie on either side of a sun
-        // shadow's boundary takes one sample's shadow for both; few edges here
-        // do, and `deferred-msaa-taa-off.png` shows that fringe better, as a
-        // lit line of floor along the top of the cube right of centre.
+        // each cube's silhouette over the floor smooth, each sample in its own
+        // sun shadow. A decal still tests a pixel's first sample alone, so in
+        // `deferred-msaa-taa-off.png` the floor's second sample behind a
+        // silhouette inside a dark decal keeps the bare floor: a lit line along
+        // the top of the cube right of centre.
         (
             "deferred-msaa-zoom-shadow-edges",
             two_samples(zoom_shadow_edges()),

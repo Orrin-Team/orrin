@@ -202,6 +202,23 @@ fn depth_borrowed(target: TextureViewId) -> DepthAttachment {
     }
 }
 
+/// A stencil a pass clears, marks and tests for itself, its depth unused.
+fn stencil_scratch(target: TextureViewId) -> DepthAttachment {
+    DepthAttachment {
+        target,
+        load: LoadOp::DontCare,
+        store: StoreOp::DontCare,
+        clear: crate::gfx::depth::CLEAR,
+        read_only: false,
+        stencil: Some(StencilAttachment {
+            load: LoadOp::Clear,
+            store: StoreOp::DontCare,
+            clear: 0,
+            read_only: false,
+        }),
+    }
+}
+
 /// The G-buffer's depth borrowed read-only with its stencil written: kept
 /// for every later reader of either.
 fn depth_stencil_marked(target: TextureViewId) -> DepthAttachment {
@@ -415,16 +432,20 @@ pub(super) fn rendering_info(
         // Not cleared: the first draw writes both channels of every surface
         // pixel, unblended, and the mark and the sun's draws that read it are
         // stencil-tested to those. The stencil is attached as the lighting's
-        // is, which is how the graph declares it. At two samples there is no
-        // stencil at the mask's one, and its one draw writes every pixel.
+        // is, which is how the graph declares it. At two samples the mask's
+        // draws write every pixel between them, and test a stencil of their
+        // own that the first clears and marks the edges in.
         PassBody::DeferredShadowMask => {
             let gbuffer = ids.gbuffer.expect("the shadow mask without its G-buffer");
             let mask = images.texture(
                 ids.shadow_mask
                     .expect("a shadow mask pass without its mask"),
             );
-            match gbuffer.msaa {
-                Some(_) => color_only(overwritten(mask)),
+            match ids.shadow_mask_stencil {
+                Some(stencil) => RenderTargets {
+                    colors: vec![overwritten(mask)],
+                    depth: Some(stencil_scratch(images.texture(stencil))),
+                },
                 None => RenderTargets {
                     colors: vec![written_where_read(mask)],
                     depth: Some(depth_stencil_marked(images.texture(gbuffer.depth))),
@@ -454,7 +475,8 @@ pub(super) fn rendering_info(
         // off those pixels. Not cleared when the skybox draws, since its
         // triangle then writes every pixel the stencil keeps the sum off,
         // and the two leave none between them. Sample by sample, in a frame
-        // drawn at two.
+        // drawn at two, but for the repeated samples neither writes, which
+        // the lit frame's resolve never reads.
         PassBody::DeferredComposite => {
             let gbuffer = ids.gbuffer.expect("the composite without its G-buffer");
             let color = images.texture(gbuffer.msaa.map_or(ids.hdr_color, |msaa| msaa.lit));

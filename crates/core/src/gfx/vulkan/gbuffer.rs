@@ -231,7 +231,8 @@
 //! prepass's material, as the resolve derives it, and the detail depth. It
 //! marks in `deferred_edges` the pixels whose two samples are different
 //! surfaces (another BRDF id or shading model, normals more than about 26
-//! degrees apart, or view distances more than 2% apart), and writes the
+//! degrees apart, or view distances more than 2% apart), the only pixels
+//! whose second sample is lit (`vulkan::deferred`), and writes the
 //! prepass's depth: the mean of the two where they are one surface, which is
 //! the pixel centre's depth on a plane and so what one sample rasterises, and
 //! sample 0's at an edge. The albedo, the surface, the emissive and the second

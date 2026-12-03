@@ -5336,7 +5336,7 @@ impl FrameRecord<'_> {
                         encoder,
                         self.render_extent,
                         self.table.texture(ids.surface),
-                        ids.msaa.is_some(),
+                        ids.msaa.map(|msaa| self.table.texture(msaa.edges)),
                     );
             }
             PassBody::DeferredShadowMask => {
@@ -5361,6 +5361,12 @@ impl FrameRecord<'_> {
                             surface: self.table.texture(ids.surface),
                             dual_normal: self.table.texture(ids.dual_normal),
                             shadow_mask: None,
+                            edges: self
+                                .frame
+                                .ids
+                                .gbuffer
+                                .and_then(|gbuffer| gbuffer.msaa)
+                                .map(|msaa| self.table.texture(msaa.edges)),
                         },
                         self.frame
                             .ids
@@ -5394,6 +5400,7 @@ impl FrameRecord<'_> {
                                 .ids
                                 .shadow_mask
                                 .map(|id| self.table.texture(id)),
+                            edges: None,
                         },
                         self.frame.ids.subsurface.is_some(),
                         self.frame
@@ -5478,20 +5485,20 @@ impl FrameRecord<'_> {
                 );
             }
             PassBody::DeferredLitResolve => {
-                let lit = self
+                let msaa = self
                     .frame
                     .ids
                     .gbuffer
                     .and_then(|gbuffer| gbuffer.msaa)
-                    .expect("the graph scheduled the lit frame's resolve with no samples")
-                    .lit;
+                    .expect("the graph scheduled the lit frame's resolve with no samples");
                 self.deferred
                     .expect("a deferred frame builds its lighting")
                     .record_lit_resolve(
                         self.device,
                         encoder,
                         self.render_extent,
-                        self.table.texture(lit),
+                        self.table.texture(msaa.lit),
+                        self.table.texture(msaa.edges),
                     );
             }
             PassBody::Forward => {

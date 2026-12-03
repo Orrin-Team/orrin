@@ -35,9 +35,12 @@
 // An `ORRIN_MSAA` variant reads the two-sample G-buffer. One that lights reads
 // it at `gl_SampleID`, which is what runs it once a sample, and positions
 // each sample where it lies in its pixel; its sun mask is still one texel a
-// pixel. The mask variant runs once a pixel, with no stencil to say what is
-// there: it reads the first sample's surface, or the second's where the first
-// is sky, and both of the pixel's samples take what it writes.
+// pixel, holding a pair of terms for each sample. The mask variants run once
+// a pixel, with no stencil to say what is there: an `ORRIN_EDGE_MARK` one
+// marks the edges in the mask's own stencil, the plain one writes the first
+// sample's pair for both off them, and an `ORRIN_EDGE` one each sample's own
+// on them. The sun's mark variant marks both samples where either pair is not
+// zero.
 
 #ifndef ORRIN_SHADING_MODEL
 #define ORRIN_SHADING_MODEL 1
@@ -148,8 +151,14 @@ layout(set = 5, binding = 5) uniform texture2D u_dual_normal;
 #define GBUFFER_FETCH(image, pixel) texelFetch(image, pixel, 0)
 #define GBUFFER_SAMPLE_LOCATION 0.5
 #endif
-// The sun's shadow mask: `r` its shadow on the surface, `g` behind it.
+#if defined(ORRIN_SHADOW_MASK) && defined(ORRIN_MSAA)
+// Where the mask is read from by the draws after it.
+layout(set = 5, binding = 6) uniform texture2D u_edges;
+#else
+// The sun's shadow mask: `r` its shadow on the surface, `g` behind it; at two
+// samples `rg` the first sample's and `ba` the second's.
 layout(set = 5, binding = 6) uniform texture2D u_sun_mask;
+#endif
 
 #define ORRIN_GBUFFER_CAMERA
 #include "gbuffer.glsl"
@@ -358,37 +367,82 @@ bool sun_lights(uint channels) {
 }
 
 #if defined(ORRIN_SHADOW_MASK) && defined(ORRIN_MSAA)
-// The two draws below in one, branching on the model where the stencil picked
-// their pixels, and zero on the sky's.
-void main() {
-    ivec2 pixel = ivec2(gl_FragCoord.xy);
-    f_mask = vec4(0.0);
-    GbufferSurface packed = gbuffer_decode_surface(GBUFFER_FETCH(u_surface, pixel));
-    if (packed.shading_model == SHADING_MODEL_SKY) {
-        gbuffer_sample = 1;
-        packed = gbuffer_decode_surface(GBUFFER_FETCH(u_surface, pixel));
-        if (packed.shading_model == SHADING_MODEL_SKY) {
-            return;
+// The contact shadows are one texel a pixel, traced from the resolve's depth,
+// which at an edge is the first sample's surface. The second sample, which
+// lies up and to the left in its pixel, takes the texel of the nearest
+// neighbour on that side whose first sample is its own surface, as the edges
+// tell surfaces apart; its own texel where none is.
+float second_contact_shadow(ivec2 pixel, GbufferSurface packed, vec3 normal, float depth) {
+    const ivec2 STEPS[3] = ivec2[](ivec2(-1, 0), ivec2(0, -1), ivec2(-1, -1));
+    ivec2 nearest = pixel;
+    float gap = 1e30;
+    for (int i = 0; i < 3; i++) {
+        ivec2 neighbour = max(pixel + STEPS[i], ivec2(0));
+        GbufferSurface other = gbuffer_decode_surface(texelFetch(u_surface, neighbour, 0));
+        vec3 other_normal = gbuffer_decode_normal(texelFetch(u_normal, neighbour, 0));
+        float other_gap = abs(texelFetch(u_depth, neighbour, 0).r - depth);
+        if (other.brdf == packed.brdf && other.shading_model == packed.shading_model
+            && dot(other_normal, normal) >= 0.9 && other_gap < gap) {
+            gap = other_gap;
+            nearest = neighbour;
         }
     }
+    return texelFetch(u_contact_shadow, nearest, 0).r;
+}
+
+// The two draws below in one for `gbuffer_sample`, branching on the model
+// where the stencil picked their pixels, and zero on the sky's.
+vec2 sample_mask(ivec2 pixel) {
+    vec2 mask = vec2(0.0);
+    GbufferSurface packed = gbuffer_decode_surface(GBUFFER_FETCH(u_surface, pixel));
+    if (packed.shading_model == SHADING_MODEL_SKY) {
+        return mask;
+    }
     vec2 uv = (vec2(pixel) + GBUFFER_SAMPLE_LOCATION) * lighting.viewport.zw;
-    vec3 P = gbuffer_world_position(uv, GBUFFER_FETCH(u_depth, pixel).r);
+    float depth = GBUFFER_FETCH(u_depth, pixel).r;
+    vec3 P = gbuffer_world_position(uv, depth);
     vec4 normal = GBUFFER_FETCH(u_normal, pixel);
     if (!sun_lights(gbuffer_channels(normal))) {
-        return;
+        return mask;
     }
-    vec3 N = transpose(mat3(frame.view)) * gbuffer_decode_normal(normal);
+    vec3 view_normal = gbuffer_decode_normal(normal);
+    vec3 N = transpose(mat3(frame.view)) * view_normal;
     vec3 L = normalize(lighting.sun_direction.xyz);
     float view_dist = length(P - lighting.camera_pos.xyz);
     if (dot(N, L) > 0.0) {
-        f_mask.r = sun_shadow(P, N, geometric_normal(pixel, P, N), L, view_dist)
-            * texture(u_contact_shadow, uv).r;
+        float contact = gbuffer_sample == 0
+            ? texture(u_contact_shadow, uv).r
+            : second_contact_shadow(pixel, packed, view_normal, depth);
+        mask.r = sun_shadow(P, N, geometric_normal(pixel, P, N), L, view_dist) * contact;
     }
     if (packed.shading_model == SHADING_MODEL_SUBSURFACE) {
         float thickness = max(materials[packed.brdf].transmission.y, 0.0);
-        f_mask.g = back_sun_shadow(P, N, L, view_dist, thickness);
+        mask.g = back_sun_shadow(P, N, L, view_dist, thickness);
+    }
+    return mask;
+}
+
+#if defined(ORRIN_EDGE_MARK)
+// The edges into the mask's own stencil, so the draw of their second samples
+// runs on them alone rather than branching in every pixel's wave.
+void main() {
+    if (texelFetch(u_edges, ivec2(gl_FragCoord.xy), 0).r < 0.5) {
+        discard;
     }
 }
+#else
+// The first sample's pair for both, or at an edge each sample's own.
+void main() {
+    ivec2 pixel = ivec2(gl_FragCoord.xy);
+    vec2 first = sample_mask(pixel);
+#ifdef ORRIN_EDGE
+    gbuffer_sample = 1;
+    f_mask = vec4(first, sample_mask(pixel));
+#else
+    f_mask = first.xyxy;
+#endif
+}
+#endif
 
 #elif defined(ORRIN_SHADOW_MASK)
 // The sun's shadow as the forward pass takes it, cascades and contact, and the
@@ -421,9 +475,15 @@ void main() {
 
 #elif defined(ORRIN_SUN_MARK)
 // Nothing but the stencil: a pixel the mask leaves the sun no light on is not
-// marked, so the sun's draws pass it by.
+// marked, so the sun's draws pass it by. At two samples once a pixel, not
+// once a sample, which would double its invocations: a sample whose own pair
+// is zero beside one that is not is marked, and lit by nothing.
 void main() {
+#ifdef ORRIN_MSAA
+    if (texelFetch(u_sun_mask, ivec2(gl_FragCoord.xy), 0) == vec4(0.0)) {
+#else
     if (texelFetch(u_sun_mask, ivec2(gl_FragCoord.xy), 0).rg == vec2(0.0)) {
+#endif
         discard;
     }
 }
@@ -471,7 +531,12 @@ void main() {
 #ifdef ORRIN_UNSHADOWED
         add_light(s, L, radiance, 1.0, 1.0, diffuse, specular);
 #else
+#ifdef ORRIN_MSAA
+        vec4 masks = texelFetch(u_sun_mask, pixel, 0);
+        vec2 mask = gbuffer_sample == 0 ? masks.rg : masks.ba;
+#else
         vec2 mask = texelFetch(u_sun_mask, pixel, 0).rg;
+#endif
         add_light(s, L, radiance, mask.r, mask.g, diffuse, specular);
 #endif
     }

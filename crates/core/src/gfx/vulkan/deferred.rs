@@ -168,11 +168,12 @@
 //! the forward pass's skybox, fogged by its own shader, drawn where the
 //! stencil's model is zero and nowhere else, so sky shading is never paid for
 //! under a surface. The depth is attached read-only and untested — the stencil
-//! already says where the sky is. The debug lines draw in the same node after
-//! it, tested against the G-buffer's depth as the forward pass tests them
-//! against the prepass's, which holds the same values. The draft also writes a
-//! new stencil value for the sky; nothing after this node reads the stencil,
-//! and the sky's is the zero the resolve cleared to, so none is written.
+//! already says where the sky is — but at two samples, for a reason given
+//! below. The debug lines draw in the same node after it, tested against the
+//! G-buffer's depth as the forward pass tests them against the prepass's,
+//! which holds the same values. The draft also writes a new stencil value for
+//! the sky; nothing after this node reads the stencil, and the sky's is the
+//! zero the resolve cleared to, so none is written.
 //!
 //! **Clears** are the draft's: only what a later pass reads where no draw
 //! wrote it. The specular target and the sun's mask are written over every
@@ -184,10 +185,9 @@
 //!
 //! **Two samples** are the draft's sample-frequency lighting, behind
 //! [`DeferredSettings::msaa`]: from the stencil to the sky, every node above
-//! runs at the G-buffer's two samples (`vulkan::gbuffer`) and lights every
-//! sample of every surface, the brute-force reference that sample shading
-//! only where the samples differ is measured against. The stencil-tested
-//! passes attach a two-sample depth-stencil of their own, which
+//! runs at the G-buffer's two samples (`vulkan::gbuffer`), and lights a
+//! pixel's second sample only where its two are different surfaces. The
+//! stencil-tested passes attach a two-sample depth-stencil of their own, which
 //! `deferred_sample_depth` fills with the basepass's two-sample depth through
 //! `gl_FragDepth`, a sample at a time, with the stencil cleared beside it: the
 //! two depths are the two above, for the same reason.
@@ -213,22 +213,54 @@
 //! the very layout the single-sample ones are, and its sets stay bound across
 //! them as they do across those.
 //!
+//! **The repeat mark** is the draft's "sky / sample 0 only" value. Where
+//! `deferred_edges` leaves a pixel clear its two samples are one surface and
+//! the second repeats the first, so the stencil's draws discard it before
+//! they read anything and it keeps the sky's zero: every stencil test after
+//! passes it by as it passes the sky. No volume counts it, neither the mark
+//! nor a model's draw lights it, the composite does not write it, and an
+//! interior pixel is shaded once, at its first sample's location rather than
+//! at its centre. The sky tells such a sample from its own by depth, as the
+//! forward pass's skybox is tested, since a repeat keeps its surface's depth
+//! and the sky lies at the far plane; and `deferred_lit_resolve` takes the
+//! first sample alone where the edges are clear and the mean of the two where
+//! they are set. The debug lines, drawn after the sky at two samples, show on
+//! an interior pixel only where they cover its first sample.
+//!
+//! Measured on the stress scene at 1080p on an integrated Radeon, the mark
+//! took the two-sample frame from 51 to 47 ms of GPU wait, and from 70 to 63
+//! with 256 lights: the lighting fell from 13.0 to 9.4 ms against 6.4 at one
+//! sample, the composite from 1.9 to 1.2, while the stencil's draws, which
+//! still run once a sample, cost the 4.8 ms they did. Drawing each model's
+//! first samples once a pixel, which writes both, and then only the second
+//! samples, behind a mark of their own, measured 5.9.
+//!
 //! The sun's mask stays at one sample, as the draft draws it, so it can no
 //! longer share a pass with the two-sample stencil: one draw over every pixel
 //! does what the two draws above do, branching on the model the stencil would
-//! have tested, reading the first sample's surface, or the second's where the
-//! first is sky, and both samples read the texel it writes. So at an edge
-//! between two surfaces the second sample takes the first's shadow: a fringe a
-//! pixel wide where a silhouette crosses a shadow's edge behind it, the price
-//! of the draft's single-sample mask.
+//! have tested, and writes both samples' terms into the one texel, the first
+//! sample's in `rg` and the second's in `ba`. A first draw marks the edges in
+//! a single-sample stencil of the pass's own, a second writes the first pair
+//! twice over every other pixel, and a third both pairs over the edges, so
+//! the second sample's lookups run on the edges alone rather than holding
+//! every wave an edge is in to them. Its contact shadow is the texel of a
+//! neighbour whose first sample is its surface, since the contact shadows are
+//! traced from the first sample's depth at an edge. Each sample's draws read
+//! their own pair, so a silhouette crossing a shadow's edge behind it shades
+//! each side by its own shadow. On the stress scene that costs the mask 2.3
+//! ms of its 9.5, where a branch in one draw cost 2.9 and both pairs at
+//! every pixel 9.1. The mark still runs once a pixel and marks
+//! both samples where either pair is not zero: at the few edge pixels where
+//! one sample is dark and the other not, the dark one is drawn and adds
+//! nothing, where a mark that told them apart would run once a sample.
 //!
-//! The composite writes each sample into `deferred_lit`, the draft's
+//! The composite writes each sample it lights into `deferred_lit`, the draft's
 //! two-sample RGBA16, which the sky and the debug lines draw over at two
-//! samples, and `deferred_lit_resolve` averages the two into the frame's
-//! colour, which every pass after reads as before. A draw rather than an
-//! attachment's resolve, since the two formats differ. The subsurface
-//! diffusion does not run at two samples: the subsurface model is lit with
-//! its own wrap, as a frame without the diffusion is.
+//! samples, and `deferred_lit_resolve` resolves it into the frame's colour,
+//! which every pass after reads as before. A draw rather than an attachment's
+//! resolve, since the two formats differ and a repeated sample holds nothing.
+//! The subsurface diffusion does not run at two samples: the subsurface model
+//! is lit with its own wrap, as a frame without the diffusion is.
 //!
 //! Built with the basepass, on the first frame that asks for the deferred
 //! path; the two-sample pipelines on the first frame drawn at two, so a
@@ -343,7 +375,10 @@ struct Shape {
     sun: [[ShaderId; MODELS]; 2],
     local: [[ShaderId; MODELS]; 2],
     volume_channels: ShaderId,
+    sun_mark: ShaderId,
     composite: ShaderId,
+    /// The sky's depth test, beside its stencil test.
+    sky_depth: Option<DepthTest>,
 }
 
 const ONE_SAMPLE: Shape = Shape {
@@ -354,7 +389,9 @@ const ONE_SAMPLE: Shape = Shape {
     sun: SUN_LIGHTING,
     local: LOCAL_LIGHTING,
     volume_channels: ShaderId::LightVolumeFragChannels,
+    sun_mark: ShaderId::DeferredLightFragSunMark,
     composite: ShaderId::DeferredCompositeFrag,
+    sky_depth: None,
 };
 
 const TWO_SAMPLES: Shape = Shape {
@@ -401,12 +438,22 @@ const TWO_SAMPLES: Shape = Shape {
         ],
     ],
     volume_channels: ShaderId::LightVolumeFragChannelsMsaa,
+    sun_mark: ShaderId::DeferredLightFragSunMarkMsaa,
     composite: ShaderId::DeferredCompositeFragMsaa,
+    // A repeated sample has the sky's model and a surface's depth, and the
+    // sky lies at the far plane, as the forward pass's is tested.
+    sky_depth: Some(DepthTest {
+        write: false,
+        compare: crate::gfx::depth::NEARER_OR_EQUAL,
+    }),
 };
 
 /// The stencil's high nibble is the model, the low one a light volume's.
 const MODEL_MASK: u8 = 0xF0;
 const VOLUME_MASK: u8 = 0x0F;
+
+/// An edge, in the stencil of a two-sample frame's mask.
+const EDGE_MARK: u8 = 1;
 
 /// A light volume's vertex: `light_volumes::meshes`' positions.
 const VOLUME_STREAM: VertexStream = VertexStream {
@@ -422,6 +469,10 @@ const VOLUME_STREAM: VertexStream = VertexStream {
 /// The sun's shadow mask: `r` its shadow on a surface, `g` behind a
 /// scattering one, as `deferred_light.frag`'s `ORRIN_SHADOW_MASK` writes them.
 pub(super) const SHADOW_MASK_FORMAT: Format = Format::Rg8Unorm;
+
+/// The mask in a frame drawn at two samples: the first sample's pair in `rg`,
+/// the second's in `ba`.
+pub(super) const MSAA_SHADOW_MASK_FORMAT: Format = Format::Rgba8Unorm;
 
 fn model_reference(model: usize) -> u8 {
     (model as u8) << 4
@@ -473,6 +524,9 @@ pub(super) struct GbufferViews {
     pub dual_normal: TextureViewId,
     /// The sun's shadow mask, where the frame has one.
     pub shadow_mask: Option<TextureViewId>,
+    /// A two-sample frame's edges, which its mask's pass reads where the
+    /// draws after it read the mask.
+    pub edges: Option<TextureViewId>,
 }
 
 /// The pipelines that draw at the frame's samples, from the stencil to the
@@ -502,8 +556,9 @@ struct Pipelines {
 /// What only a frame drawn at two samples draws.
 struct TwoSamples {
     pipelines: Pipelines,
-    /// The sun's shadow mask in one draw, at one sample.
-    shadow_mask: PipelineId,
+    /// The sun's shadow mask at one sample: the edges marked in its stencil,
+    /// then every other pixel's one pair, then the edges' two.
+    shadow_mask: [PipelineId; 3],
     /// The composite that paints the edges.
     composite_edges: PipelineId,
     sample_depth: PipelineId,
@@ -654,7 +709,7 @@ fn pipelines(
         samples,
         ..GraphicsPipelineDesc::fullscreen(
             ShaderId::FullscreenVert,
-            ShaderId::DeferredLightFragSunMark,
+            shape.sun_mark,
             &[EMISSIVE_FORMAT, SPECULAR_FORMAT],
         )
     });
@@ -709,6 +764,7 @@ fn pipelines(
         sky: device.create_graphics_pipeline(&GraphicsPipelineDesc {
             depth_format: Some(DEPTH_FORMAT),
             stencil: Some(tested(StencilCompare::Equal)),
+            depth_test: shape.sky_depth,
             samples,
             ..environment::skybox_desc(&shape.lit)
         }),
@@ -820,15 +876,50 @@ impl DeferredPass {
         let layout = self.layout;
         self.two = Some(TwoSamples {
             pipelines: pipelines(device, forward, layout, &TWO_SAMPLES),
-            // Every pixel, written whatever is there: no stencil test at one
-            // sample says which are surfaces.
-            shadow_mask: device.create_graphics_pipeline(&GraphicsPipelineDesc {
-                layout_from: Some(layout),
-                ..GraphicsPipelineDesc::fullscreen(
-                    ShaderId::FullscreenVert,
+            // Every pixel between the two that write, whatever is there: no
+            // stencil at one sample says which are surfaces, and the mask's
+            // own says only which are edges.
+            shadow_mask: [
+                (
+                    ShaderId::DeferredLightFragShadowMaskMsaaEdgeMark,
+                    StencilCompare::Always,
+                    StencilOp::Replace,
+                    ColorWrites::None,
+                ),
+                (
                     ShaderId::DeferredLightFragShadowMaskMsaa,
-                    &[SHADOW_MASK_FORMAT],
-                )
+                    StencilCompare::NotEqual,
+                    StencilOp::Keep,
+                    ColorWrites::All,
+                ),
+                (
+                    ShaderId::DeferredLightFragShadowMaskMsaaEdge,
+                    StencilCompare::Equal,
+                    StencilOp::Keep,
+                    ColorWrites::All,
+                ),
+            ]
+            .map(|(shader, compare, pass, color_writes)| {
+                device.create_graphics_pipeline(&GraphicsPipelineDesc {
+                    depth_format: Some(DEPTH_FORMAT),
+                    stencil: Some(StencilTest::both(
+                        StencilFace {
+                            compare,
+                            pass,
+                            fail: StencilOp::Keep,
+                            depth_fail: StencilOp::Keep,
+                        },
+                        EDGE_MARK,
+                        EDGE_MARK,
+                    )),
+                    color_writes,
+                    layout_from: Some(layout),
+                    ..GraphicsPipelineDesc::fullscreen(
+                        ShaderId::FullscreenVert,
+                        shader,
+                        &[MSAA_SHADOW_MASK_FORMAT],
+                    )
+                })
             }),
             composite_edges: device.create_graphics_pipeline(&composite_desc(
                 forward,
@@ -913,24 +1004,24 @@ impl DeferredPass {
     }
 
     /// Each model's reference into the stencil over that model's pixels, or
-    /// at two samples over its samples.
+    /// at two samples over its samples but the second of a pixel `edges`
+    /// does not mark.
     pub(super) fn record_stencil(
         &self,
         device: &Device,
         encoder: &mut Encoder,
         extent: [u32; 2],
         surface: TextureViewId,
-        msaa: bool,
+        edges: Option<TextureViewId>,
     ) {
-        let pipeline = self.pipelines(msaa).stencil;
-        let group = device.create_bind_group(
-            pipeline,
-            0,
-            &[Binding {
-                binding: 0,
-                resource: BindingResource::Texture(surface),
-            }],
-        );
+        let texture = |binding, view| Binding {
+            binding,
+            resource: BindingResource::Texture(view),
+        };
+        let pipeline = self.pipelines(edges.is_some()).stencil;
+        let bindings = [texture(0, surface), texture(1, edges.unwrap_or(surface))];
+        let count = if edges.is_some() { 2 } else { 1 };
+        let group = device.create_bind_group(pipeline, 0, &bindings[..count]);
         set_viewport(encoder, extent);
         encoder.bind_pipeline(pipeline);
         encoder.bind_group(0, group);
@@ -967,7 +1058,13 @@ impl DeferredPass {
                 texture(3, gbuffer.albedo),
                 texture(4, gbuffer.surface),
                 texture(5, gbuffer.dual_normal),
-                texture(6, gbuffer.shadow_mask.unwrap_or(gbuffer.normal)),
+                texture(
+                    6,
+                    gbuffer
+                        .shadow_mask
+                        .or(gbuffer.edges)
+                        .unwrap_or(gbuffer.normal),
+                ),
             ],
         )
     }
@@ -999,9 +1096,14 @@ impl DeferredPass {
             encoder.bind_group(GBUFFER_SET, group);
         };
         if msaa {
-            encoder.bind_pipeline(self.two().shadow_mask);
-            bind_sets(encoder);
-            encoder.draw(3, 1, 0, 0);
+            for (index, &pipeline) in self.two().shadow_mask.iter().enumerate() {
+                encoder.bind_pipeline(pipeline);
+                if index == 0 {
+                    bind_sets(encoder);
+                    encoder.set_stencil_reference(EDGE_MARK);
+                }
+                encoder.draw(3, 1, 0, 0);
+            }
             return;
         }
         for (index, &pipeline) in self.shadow_mask.iter().enumerate() {
@@ -1209,23 +1311,22 @@ impl DeferredPass {
         encoder.draw(3, 1, 0, 0);
     }
 
-    /// The two-sample `lit` frame averaged into the frame's colour.
+    /// The two-sample `lit` frame into the frame's colour: averaged where
+    /// `edges` marks the pixel, its first sample elsewhere.
     pub(super) fn record_lit_resolve(
         &self,
         device: &Device,
         encoder: &mut Encoder,
         extent: [u32; 2],
         lit: TextureViewId,
+        edges: TextureViewId,
     ) {
         let pipeline = self.two().lit_resolve;
-        let group = device.create_bind_group(
-            pipeline,
-            0,
-            &[Binding {
-                binding: 0,
-                resource: BindingResource::Texture(lit),
-            }],
-        );
+        let texture = |binding, view| Binding {
+            binding,
+            resource: BindingResource::Texture(view),
+        };
+        let group = device.create_bind_group(pipeline, 0, &[texture(0, lit), texture(1, edges)]);
         set_viewport(encoder, extent);
         encoder.bind_pipeline(pipeline);
         encoder.bind_group(0, group);

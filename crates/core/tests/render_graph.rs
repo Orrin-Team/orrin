@@ -2278,8 +2278,11 @@ fn the_multisampled_resolve_runs_after_the_decals_and_before_every_single_sample
 /// tested by the lighting after, and the composite and the sky test it
 /// read-only, the order the stencil has to be complete in before anything
 /// tests it. The sun's mask stays at one sample and attaches no stencil, and
-/// runs before the lighting that reads it. The composite and the sky draw
-/// into the two-sample lit frame and nothing else touches it but
+/// runs before the lighting that reads it, with a pair of terms for each
+/// sample, marking the edges in a single-sample stencil of its own. The
+/// stencil, the mask and the lit frame's resolve read the edges, which say
+/// where a pixel's second sample is lit. The composite and the sky
+/// draw into the two-sample lit frame and nothing else touches it but
 /// `deferred_lit_resolve`, which is the first pass to touch the frame's colour,
 /// so every reader of that runs after the sky. The subsurface diffusion does
 /// not run, though the frame asks for it.
@@ -2340,6 +2343,34 @@ fn the_two_sample_lighting_runs_from_the_sample_depth_to_the_lit_frames_resolve(
             .iter()
             .any(|&(id, _)| id == gbuffer.depth)
     );
+    assert_eq!(
+        image_desc(graph, "deferred_shadow_mask").unwrap().format,
+        Format::Rgba8Unorm
+    );
+    let mask_stencil = frame.ids.shadow_mask_stencil.unwrap();
+    assert!(accesses("deferred_shadow_mask").contains(&(mask_stencil, Access::DepthAttachment)));
+    for (slot, &pass) in graph.order().iter().enumerate() {
+        if slot != at("deferred_shadow_mask") {
+            assert!(
+                !graph
+                    .accesses(pass)
+                    .iter()
+                    .any(|&(id, _)| id == mask_stencil),
+                "{}",
+                graph.pass_name(pass)
+            );
+        }
+    }
+    for name in [
+        "deferred_stencil",
+        "deferred_shadow_mask",
+        "deferred_lit_resolve",
+    ] {
+        assert!(
+            accesses(name).contains(&(msaa.edges, Access::Sampled)),
+            "{name}"
+        );
+    }
 
     for (slot, &pass) in graph.order().iter().enumerate() {
         let name = graph.pass_name(pass);
