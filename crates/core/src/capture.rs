@@ -184,6 +184,10 @@ pub struct CaptureSettings {
     /// The sun lit in the second light channel alone, so the cubes
     /// `restricted_lamp` puts in the first take none of it.
     pub restricted_sun: bool,
+    /// Every decal names a clear-coated material, whose sharp second
+    /// reflection no tint of the ground could give, for the deferred path to
+    /// cut in where the decal lands.
+    pub decal_material: bool,
 }
 
 /// A reflective finish for the rig's ground, all metal so the reflection is
@@ -237,6 +241,7 @@ impl Default for CaptureSettings {
             bind_pose: false,
             restricted_lamp: false,
             restricted_sun: false,
+            decal_material: false,
         }
     }
 }
@@ -340,6 +345,9 @@ pub fn prepare(world: &mut World, renderer: &mut VulkanRenderer, settings: &Capt
     }
     if settings.restricted_sun {
         restrict_sun(world);
+    }
+    if settings.decal_material {
+        coat_decals(world, renderer);
     }
     if let Some(camera) = settings.camera {
         world.insert_resource(camera);
@@ -464,6 +472,26 @@ fn restrict_sun(world: &mut World) {
         if let Light::Directional { channels, .. } = &mut *world.get_mut::<Light>(entity).unwrap() {
             *channels = 0b10;
         }
+    }
+}
+
+fn coat_decals(world: &mut World, renderer: &mut VulkanRenderer) {
+    use crate::gfx::{Material, RenderBackend};
+    let coat = renderer.load_material(&Material {
+        clearcoat: 1.0,
+        clearcoat_roughness: 0.03,
+        ..Material::default()
+    });
+    let decals: Vec<_> = world
+        .entities()
+        .filter(|&entity| world.has::<crate::scene::Decal>(entity))
+        .collect();
+    assert!(!decals.is_empty(), "the scene has decals");
+    for entity in decals {
+        world
+            .get_mut::<crate::scene::Decal>(entity)
+            .unwrap()
+            .material = Some(coat);
     }
 }
 

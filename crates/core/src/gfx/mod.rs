@@ -401,6 +401,9 @@ pub struct DecalInstance {
     /// reason a spot light's `outer_cos` is one: the shader has a dot product
     /// and would otherwise need an `acos` per fragment per decal to compare it.
     pub angle_cos: f32,
+    /// The material the deferred path makes the surface where the decal
+    /// covers at least half, its row in the material table.
+    pub material: Option<MaterialHandle>,
 }
 
 /// The `u32` is the texture's index in the shader's array.

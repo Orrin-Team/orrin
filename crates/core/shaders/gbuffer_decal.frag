@@ -13,15 +13,35 @@
 // decal that authors one, and adds the tilt's positive half to the encoded
 // normal; the second adds the decal's roughness times its coverage and takes
 // the tilt's negative half away.
+//
+// The `ORRIN_DECAL_ID` variant is the third draw of a decal that names a
+// material: that material cut into the integer target and the two it must
+// agree with, where the coverage reaches a half.
 
 layout(push_constant) uniform Push {
     // After the vertex stage's matrix.
     layout(offset = 64) uint decal;
+#ifdef ORRIN_DECAL_ID
+    // The decal's material, its row in the material table.
+    uint material;
+#else
     uint second;
+#endif
 } push;
 
+#ifdef ORRIN_DECAL_ID
+layout(location = 0) out uvec4 f_surface;
+layout(location = 1) out vec4 f_dual_normal;
+layout(location = 2) out vec4 f_emissive;
+
+#include "material.glsl"
+layout(set = 2, binding = 0, std430) readonly buffer Materials {
+    GpuMaterial materials[];
+};
+#else
 layout(location = 0) out vec4 f_albedo;
 layout(location = 1) out vec4 f_normal;
+#endif
 
 // The prepass's camera block and its textures, at the prepass's bindings, since
 // this pipeline lifts the prepass layout's sets; the depth is set 4.
@@ -111,6 +131,51 @@ void main() {
 
     vec4 albedo_tex = decal_sample(d.tex.x, uv, duv_dx, duv_dy);
     float coverage = clamp(d.base_color.a * albedo_tex.a * fade, 0.0, 1.0);
+#ifdef ORRIN_DECAL_ID
+    if (coverage < 0.5) {
+        discard;
+    }
+    GpuMaterial m = materials[push.material];
+    GbufferSurface s;
+    s.brdf = push.material;
+    s.depth_bias = 0u;
+    s.shading_model = shading_model(m.tex_flags.y);
+    // The decal's own metallic where it authors a surface, as forward takes
+    // it, and the material's otherwise: the two share a channel with the
+    // reflectance, which is the material's.
+    s.metallic = m.params.x;
+    if ((d.tex.w & DECAL_SURFACE) != 0u) {
+        s.metallic = clamp(d.params.x * decal_sample(d.tex.z, uv, duv_dx, duv_dy).b, 0.0, 1.0);
+    }
+    s.reflectance = m.params.z;
+    // Masked off: the basepass's kernel stays.
+    s.specular_kernel = 0.0;
+    f_surface = gbuffer_encode_surface(s);
+
+    // The coat's normal is the receiver's plane, which a puddle's surface is,
+    // and an anisotropic stretch runs along the decal's own axes, rotated as
+    // the material's tangent frame rotates it; no lobe map is read.
+    vec3 second = vec3(0.0);
+    if (s.shading_model == SHADING_MODEL_CLEAR_COAT) {
+        second = n;
+    } else if (s.shading_model == SHADING_MODEL_ANISOTROPY) {
+        vec3 stretch = d.axis_u.xyz * m.anisotropy.y - d.axis_v.xyz * m.anisotropy.z;
+        second = stretch - n * dot(n, stretch);
+        float second2 = dot(second, second);
+        second = second2 > 1e-12 ? second * inversesqrt(second2) : normalize(cross(n, d.axis_v.xyz));
+    }
+    bool subsurface = s.shading_model == SHADING_MODEL_SUBSURFACE;
+    f_dual_normal = gbuffer_encode_dual_normal(mat3(frame.view) * second, subsurface);
+
+    // The radius the diffusion masks by, as the basepass writes it; the
+    // emission under it is masked off and stays the receiver's.
+    float scatter = 0.0;
+    if (subsurface) {
+        vec3 radius = max(m.subsurface_radius.rgb, vec3(1e-6));
+        scatter = max(max(radius.r, radius.g), radius.b);
+    }
+    f_emissive = vec4(0.0, 0.0, 0.0, scatter);
+#else
     if (coverage <= 0.0) {
         discard;
     }
@@ -137,4 +202,5 @@ void main() {
         f_albedo = vec4(0.0, 0.0, 0.0, roughness * coverage);
         f_normal = vec4(max(-tilt, vec3(0.0)), 0.0);
     }
+#endif
 }

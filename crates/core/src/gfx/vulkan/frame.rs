@@ -282,6 +282,9 @@ pub struct FrameConfig {
     /// Ignored by a forward frame, whose geometry passes project them as they
     /// read each surface.
     pub decals: bool,
+    /// Whether one of those decals names a material, which a node after them
+    /// stamps into the G-buffer's integer target (see `vulkan::gbuffer`).
+    pub decal_materials: bool,
 }
 
 /// What a screenshot shows.
@@ -319,6 +322,8 @@ pub enum PassBody {
     Basepass,
     /// Each decal blended into the G-buffer the basepass wrote.
     DeferredDecals,
+    /// The material of each decal that names one, cut out into the G-buffer.
+    DeferredDecalIds,
     /// The prepass's depth and material targets, from the G-buffer.
     DeferredResolve,
     /// Each pixel's shading model into the G-buffer's stencil.
@@ -1654,6 +1659,18 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
                     .access(gbuffer.normal, Access::ColorAttachment)
                     .build();
                 record(id, PassBody::DeferredDecals, &mut bodies);
+            }
+            // Before the stencil and the resolve as well, which read the
+            // shading model and `f0` from what this leaves.
+            if config.decal_materials {
+                let id = builder
+                    .pass("deferred_decal_ids", PassKind::Inline)
+                    .access(prepass.depth, Access::Sampled)
+                    .access(gbuffer.surface, Access::ColorAttachment)
+                    .access(gbuffer.dual_normal, Access::ColorAttachment)
+                    .access(gbuffer.emissive, Access::ColorAttachment)
+                    .build();
+                record(id, PassBody::DeferredDecalIds, &mut bodies);
             }
 
             let id = builder

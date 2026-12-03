@@ -76,15 +76,43 @@
 //! and a component clamps, and where decals overlap, as one sum normalised
 //! once rather than once a decal.
 //!
+//! **A decal's material** is the draft's flag for a decal that writes a new
+//! BRDF id: one that names a material makes the surface that material where
+//! it lands rather than tinting the one it had — a puddle's coat, blood's
+//! scattering, bare metal. A node of its own after the blends,
+//! `deferred_decal_ids`, draws each such box again and writes what the
+//! stencil, the resolve and the lighting take with the id and so must agree
+//! with it: the integer target's id, shading model, metallic and reflectance
+//! (the depth bias as zero, as the basepass writes it), the second normal and
+//! its subsurface mask, and the subsurface radius. It is a **cutout** where
+//! the coverage reaches a half, by design: an id blended is some other row's
+//! id, so blending is off, as Vulkan requires of an integer target anyway, and
+//! the edge is hard. Its own node rather than three more attachments of the
+//! blends, because the cutout discards pixels the blends must still draw, so
+//! it is a draw of its own either way, and a frame with no such decal then
+//! attaches nothing more. The metallic is the decal's where it authors a
+//! surface, as forward takes it, and the material's factor otherwise, since it
+//! shares a channel with the reflectance; colour, roughness and normal stay
+//! the blends', and the specular kernel and the emission the receiver's. The
+//! coat's normal is the receiver's plane from the depth, and an anisotropic
+//! stretch runs along the decal's axes: no map of the material is read, since
+//! lighting reads its constants by the id. The forward path ignores it.
+//!
 //! What a decal cannot do here is read the surface under it. Its **metallic**
-//! is not applied: that is in the integer target, which no blend reaches, so
-//! the resolve's `f0` and the lighting see the basepass's. Its angle fade
+//! is applied only by a decal that names a material: it is in the integer
+//! target, which no blend reaches, so for any other decal the resolve's `f0`
+//! and the lighting see the basepass's. Its angle fade
 //! tests the **plane the depth gives** rather than the shading normal, which
 //! is the target it writes: a normal map under the decal no longer moves the
 //! fade. The steps to the nearer neighbour that give the plane stand in for
 //! the derivatives, the texture's gradients included. And the specular
 //! antialiasing kernel is the basepass's, so a decal's own normal map does
-//! not widen the highlight across it as forward's does.
+//! not widen the highlight across it as forward's does. That is the lesser
+//! gap, and not carried: a kernel of the tilt added into the velocity target's
+//! reserved alpha moves a few dozen pixels a capture and costs a read in every
+//! lighting draw. The narrower, dimmer highlight on a strongly tilted decal is
+//! the clamp above, which on ground seen from above saturates the encoded
+//! normal's `y` over most of a crater.
 //!
 //! **The resolve** exists because the rest of the frame was written against the
 //! prepass, and it is cheaper to hand that over than to teach every reader a
@@ -153,6 +181,13 @@ const DECAL_DEPTH_SET: u32 = PREPASS_SETS;
 /// declares its outputs.
 const DECAL_FORMATS: [Format; 2] = [ALBEDO_FORMAT, NORMAL_FORMAT];
 
+/// The targets a decal's material is cut into, in the order the
+/// `ORRIN_DECAL_ID` variant declares its outputs.
+const DECAL_ID_FORMATS: [Format; 3] = [SURFACE_FORMAT, DUAL_NORMAL_FORMAT, EMISSIVE_FORMAT];
+
+/// The material table's set, in the prepass's layout.
+const MATERIAL_SET: u32 = 2;
+
 /// The basepass pipeline, built-in or a surface shader's twin of it.
 fn pipeline_desc(
     fragment: crate::gfx::rhi::ShaderRef,
@@ -193,6 +228,8 @@ pub(super) struct GbufferPass {
     decal_first: [PipelineId; 2],
     /// A decal's second draw, for one with a roughness or a normal map.
     decal_second: PipelineId,
+    /// The draw that cuts a decal's material in, in a node of its own.
+    decal_id: PipelineId,
     resolve: PipelineId,
 }
 
@@ -230,6 +267,16 @@ impl GbufferPass {
                 &DECAL_FORMATS,
             )
         };
+        let decal_id_desc = GraphicsPipelineDesc {
+            fragment: ShaderId::GbufferDecalFragId.into(),
+            color_formats: &DECAL_ID_FORMATS,
+            // Unblended, as an integer target must be, and masked to what
+            // follows from the material.
+            ..decal_desc(
+                &[],
+                ColorWrites::Masked(&[ColorMask::Rgb, ColorMask::All, ColorMask::Alpha]),
+            )
+        };
         const FIRST: &[Blend] = &[Blend::Coverage, Blend::Additive];
         let decal_first = device.create_graphics_pipeline(&GraphicsPipelineDesc {
             layout_prefix_from: Some((prepass.layout_source(), PREPASS_SETS)),
@@ -258,6 +305,10 @@ impl GbufferPass {
                 &[Blend::Additive, Blend::Subtract],
                 ColorWrites::Masked(&[ColorMask::Alpha, ColorMask::Rgb]),
             ),
+            decal_id: device.create_graphics_pipeline(&GraphicsPipelineDesc {
+                layout_from: Some(decal_first),
+                ..decal_id_desc
+            }),
             resolve,
         }
     }
@@ -378,6 +429,94 @@ impl GbufferPass {
         decals: &[DecalInstance],
         view_proj: Mat4,
     ) {
+        // One layout, so the sets bound here stay bound across the three
+        // pipelines.
+        self.begin_decals(
+            device,
+            encoder,
+            self.decal_first[0],
+            extent,
+            frame,
+            block,
+            texture_set,
+            depth,
+        );
+        // The upload's cap, so the index is the decal's row in the block.
+        for (index, decal) in decals.iter().take(MAX_DECALS).enumerate() {
+            let mut words = decal_words(decal, index, view_proj);
+            let surface = decal.affects_surface;
+            encoder.bind_pipeline(self.decal_first[usize::from(surface)]);
+            encoder.push_constants(&words);
+            encoder.draw(36, 1, 0, 0);
+            if surface || decal.normal.is_some() {
+                words[17] = 1;
+                encoder.bind_pipeline(self.decal_second);
+                encoder.push_constants(&words);
+                encoder.draw(36, 1, 0, 0);
+            }
+        }
+    }
+
+    /// The material of each of `decals` that names one, in their order, cut
+    /// into the G-buffer's integer target, its second normal and its
+    /// subsurface radius over its box; the rest as `record_decals` takes them,
+    /// with `material_set` the basepass's material table.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "a pass records from the frame's bindings; a params struct only renames the list"
+    )]
+    pub(super) fn record_decal_ids(
+        &self,
+        device: &Device,
+        encoder: &mut Encoder,
+        extent: [u32; 2],
+        frame: BufferId,
+        block: BufferId,
+        material_set: BindGroupId,
+        texture_set: BindGroupId,
+        depth: TextureViewId,
+        decals: &[DecalInstance],
+        view_proj: Mat4,
+    ) {
+        self.begin_decals(
+            device,
+            encoder,
+            self.decal_id,
+            extent,
+            frame,
+            block,
+            texture_set,
+            depth,
+        );
+        encoder.bind_group(MATERIAL_SET, material_set);
+        for (index, decal) in decals.iter().take(MAX_DECALS).enumerate() {
+            let Some(material) = decal.material else {
+                continue;
+            };
+            let mut words = decal_words(decal, index, view_proj);
+            words[17] = material.0;
+            encoder.push_constants(&words);
+            encoder.draw(36, 1, 0, 0);
+        }
+    }
+
+    /// The viewport and the sets every decal draw shares, bound with
+    /// `pipeline`, whose layout all of them share.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "a pass records from the frame's bindings; a params struct only renames the list"
+    )]
+    fn begin_decals(
+        &self,
+        device: &Device,
+        encoder: &mut Encoder,
+        pipeline: PipelineId,
+        extent: [u32; 2],
+        frame: BufferId,
+        block: BufferId,
+        texture_set: BindGroupId,
+        depth: TextureViewId,
+    ) {
         let frame_set = device.create_transient_bind_group(
             self.decal_first[0],
             0,
@@ -405,35 +544,10 @@ impl GbufferPass {
             extent: [extent[0] as f32, extent[1] as f32],
             depth_range: [0.0, 1.0],
         });
-        // One layout, so the sets bound here stay bound across the three
-        // pipelines.
-        encoder.bind_pipeline(self.decal_first[0]);
+        encoder.bind_pipeline(pipeline);
         encoder.bind_group(0, frame_set);
         encoder.bind_group(TEXTURE_SET, texture_set);
         encoder.bind_group(DECAL_DEPTH_SET, depth_set);
-        // The upload's cap, so the index is the decal's row in the block.
-        for (index, decal) in decals.iter().take(MAX_DECALS).enumerate() {
-            let mut model = decal.world_to_decal.inverse();
-            // The unit box is its own mirror image, so a mirrored decal draws
-            // the same box unmirrored, its faces still wound as the culling
-            // expects.
-            if model.determinant() < 0.0 {
-                model *= Mat4::from_scale(Vec3::new(-1.0, 1.0, 1.0));
-            }
-            let mut words = [0u32; 18];
-            words[..16].copy_from_slice(&(view_proj * model).to_cols_array().map(f32::to_bits));
-            words[16] = index as u32;
-            let surface = decal.affects_surface;
-            encoder.bind_pipeline(self.decal_first[usize::from(surface)]);
-            encoder.push_constants(&words);
-            encoder.draw(36, 1, 0, 0);
-            if surface || decal.normal.is_some() {
-                words[17] = 1;
-                encoder.bind_pipeline(self.decal_second);
-                encoder.push_constants(&words);
-                encoder.draw(36, 1, 0, 0);
-            }
-        }
     }
 
     /// The full-screen draw that writes the prepass's material target from the
@@ -474,4 +588,19 @@ impl GbufferPass {
         encoder.bind_group(0, group);
         encoder.draw(3, 1, 0, 0);
     }
+}
+
+/// A decal draw's push constants: its box's clip matrix, its row in the
+/// block, and a last word each draw sets for itself.
+fn decal_words(decal: &DecalInstance, index: usize, view_proj: Mat4) -> [u32; 18] {
+    let mut model = decal.world_to_decal.inverse();
+    // The unit box is its own mirror image, so a mirrored decal draws the same
+    // box unmirrored, its faces still wound as the culling expects.
+    if model.determinant() < 0.0 {
+        model *= Mat4::from_scale(Vec3::new(-1.0, 1.0, 1.0));
+    }
+    let mut words = [0u32; 18];
+    words[..16].copy_from_slice(&(view_proj * model).to_cols_array().map(f32::to_bits));
+    words[16] = index as u32;
+    words
 }

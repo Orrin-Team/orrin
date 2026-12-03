@@ -292,6 +292,19 @@ pub(super) fn rendering_info(
                 depth: None,
             }
         }
+        // Cut into what the basepass wrote where a decal covers enough of it,
+        // and kept elsewhere.
+        PassBody::DeferredDecalIds => {
+            let gbuffer = ids.gbuffer.expect("the decals without their G-buffer");
+            RenderTargets {
+                colors: vec![
+                    drawn_over(images.texture(gbuffer.surface)),
+                    drawn_over(images.texture(gbuffer.dual_normal)),
+                    drawn_over(images.texture(gbuffer.emissive)),
+                ],
+                depth: None,
+            }
+        }
         // One triangle over both targets, which `deferred_resolve.frag` writes
         // on every path.
         PassBody::DeferredResolve => {

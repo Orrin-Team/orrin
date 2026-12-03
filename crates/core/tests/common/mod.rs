@@ -385,6 +385,26 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
                 ..CaptureSettings::default()
             },
         ),
+        // The same with every decal naming a clear-coated material, against
+        // `deferred-zoom-decals-foliage.png`, from which it differs in that
+        // alone: where a crater covers half or more, the ground becomes the
+        // coat, so the sky's sharp reflection lies over the stamp and stops at
+        // a hard edge. A reflection that fades with the stamp's alpha is the
+        // id blended; a coat that is black or speckled is its second normal
+        // left unwritten.
+        (
+            "deferred-zoom-decal-material",
+            CaptureSettings {
+                camera: Some(Camera {
+                    position: Vec3::new(-16.5, 3.2, 15.5),
+                    target: Vec3::new(-10.5, 0.4, 5.5),
+                    ..Camera::default()
+                }),
+                render_path: RenderPath::Deferred,
+                decal_material: true,
+                ..CaptureSettings::default()
+            },
+        ),
         // The only place the cutout's *caster* pipeline is visible. A leaf card
         // is a quad, so with the plain depth-only pipeline it casts the shadow of
         // a rectangle — the single most obvious way foliage goes wrong, and one

@@ -1069,6 +1069,7 @@ pub fn extract_decals(world: &World, aspect: f32, out: &mut Vec<DecalInstance>) 
                     // facing the projector survives and the decal is invisible
                     // for a reason nobody would guess from the number.
                     angle_cos: decal.angle.clamp(1.0, 179.0).to_radians().cos(),
+                    material: decal.material,
                 },
                 decal.sort_order,
             ));

@@ -938,6 +938,7 @@ impl VulkanRenderer {
             deferred: false,
             sun_shadow_mask: false,
             decals: false,
+            decal_materials: false,
         };
         let frame = frame::declare(config).expect("the engine's frame must compile");
         let slots = image_slots(&frame.graph);
@@ -2447,6 +2448,11 @@ impl VulkanRenderer {
             deferred,
             sun_shadow_mask: deferred && sun == deferred::SunDraw::Masked,
             decals: deferred && !decals.is_empty(),
+            decal_materials: deferred
+                && decals
+                    .iter()
+                    .take(crate::gfx::MAX_DECALS)
+                    .any(|decal| decal.material.is_some()),
         });
 
         self.follow_texture_bias();
@@ -4941,6 +4947,27 @@ impl FrameRecord<'_> {
                         self.render_extent,
                         self.frame_uniforms.unwrap(),
                         self.decal_block,
+                        self.prepass_texture_set,
+                        self.table.texture(prepass.depth),
+                        self.decals,
+                        self.view.view_proj,
+                    );
+            }
+            PassBody::DeferredDecalIds => {
+                let prepass = self
+                    .frame
+                    .ids
+                    .prepass
+                    .expect("a deferred frame has the basepass's depth");
+                self.gbuffer
+                    .expect("a deferred frame builds its basepass")
+                    .record_decal_ids(
+                        self.device,
+                        encoder,
+                        self.render_extent,
+                        self.frame_uniforms.unwrap(),
+                        self.decal_block,
+                        self.prepass_material_set,
                         self.prepass_texture_set,
                         self.table.texture(prepass.depth),
                         self.decals,
