@@ -3241,6 +3241,9 @@ impl VulkanRenderer {
                 camera.projection(aspect),
                 camera.near,
                 camera.far,
+                |kind, index| {
+                    shadows.is_some_and(|shadows| shadows.views.caster(kind, index).is_some())
+                },
             );
         }
 

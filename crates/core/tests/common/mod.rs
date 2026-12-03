@@ -151,6 +151,20 @@ fn light_volumes(render_path: RenderPath) -> CaptureSettings {
     }
 }
 
+/// From the middle of the grid down into the red lamp's pool, with the lamp in
+/// the second light channel alone and every other cube in the first alone.
+fn restricted_lamp(render_path: RenderPath) -> CaptureSettings {
+    CaptureSettings {
+        restricted_lamp: true,
+        camera: Some(Camera {
+            position: Vec3::new(0.0, 2.5, 0.0),
+            target: Vec3::new(-5.0, 0.0, -5.0),
+            ..Camera::default()
+        }),
+        ..light_volumes(render_path)
+    }
+}
+
 /// Into the rooms scene's closed room, toward the thin wall, and into the
 /// room lit by its panel, from a corner; and down onto the red block on its
 /// white sheet in the courtyard, from the sunlit side.
@@ -448,6 +462,18 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
         (
             "deferred-light-volumes",
             light_volumes(RenderPath::Deferred),
+        ),
+        // The red lamp lighting only the objects in its one channel: the floor
+        // and every other cube in its pool take its light, and the cubes
+        // between them only the other lamps', the sun's and the sky's, with
+        // no red on them and none of their shadow in the red pool. The
+        // deferred one tests the channel in the lamp's stencil volume, so a
+        // red cube there is a pixel the volume counted that it should not
+        // have, and a pool missing is one it discarded.
+        ("restricted-lamp", restricted_lamp(RenderPath::ForwardPlus)),
+        (
+            "deferred-restricted-lamp",
+            restricted_lamp(RenderPath::Deferred),
         ),
         // The sun alone from twenty metres up and back, over the sphere rows:
         // the distance an editor camera sits at, where a shadow's edge is read

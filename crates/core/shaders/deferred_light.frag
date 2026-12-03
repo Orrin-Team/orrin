@@ -4,8 +4,10 @@
 // Deferred lighting: a full-screen triangle over the pixels of one shading
 // model, which the stencil test picks out before this runs, lit by the ambient
 // light and the sun or, in an `ORRIN_LOCAL_LIGHT` variant, by the one point or
-// spot light whose volume the stencil also says the pixel is inside.
-// `gfx/vulkan/deferred.rs` is the design.
+// spot light whose volume the stencil also says the pixel is inside. That
+// light's channels were tested by its volume, so none are tested here; and an
+// `ORRIN_UNSHADOWED` variant is for a light with no shadow this frame, with
+// its lookups compiled out. `gfx/vulkan/deferred.rs` is the design.
 //
 // The lighting is the forward pass's for an opaque surface, read from the
 // G-buffer instead of the varyings: the same headers at the same bindings,
@@ -271,10 +273,8 @@ void add_light(
 #ifdef ORRIN_LOCAL_LIGHT
 // The forward pass's cluster loop for one point light, as a function.
 void add_point_light(
-    PointLight light, Surface s, vec3 P, uint channels, bool scatters,
-    inout vec3 diffuse, inout vec3 specular
+    PointLight light, Surface s, vec3 P, bool scatters, inout vec3 diffuse, inout vec3 specular
 ) {
-    if ((floatBitsToUint(light.shadow.z) & channels) == 0u) return;
     vec3 to_light = light.position.xyz - P;
     float dist = length(to_light);
     float atten = attenuate(dist, light.position.w);
@@ -282,18 +282,20 @@ void add_point_light(
     vec3 L = to_light / max(dist, 1e-4);
     if (!scatters && dot(s.N, L) <= 0.0) return;
     vec3 radiance = light.color.rgb * light.color.w * atten;
+#ifdef ORRIN_UNSHADOWED
+    add_light(s, L, radiance, 1.0, 1.0, diffuse, specular);
+#else
     float back_shadow = scatters
         ? point_shadow(light, P - s.N * s.thickness, -s.N, L)
         : 1.0;
     add_light(s, L, radiance, point_shadow(light, P, s.N, L), back_shadow, diffuse, specular);
+#endif
 }
 
 // And for one spot.
 void add_spot_light(
-    SpotLight light, Surface s, vec3 P, uint channels, bool scatters,
-    inout vec3 diffuse, inout vec3 specular
+    SpotLight light, Surface s, vec3 P, bool scatters, inout vec3 diffuse, inout vec3 specular
 ) {
-    if ((floatBitsToUint(light.params.w) & channels) == 0u) return;
     vec3 to_light = light.position.xyz - P;
     float dist = length(to_light);
     float atten = attenuate(dist, light.position.w);
@@ -303,12 +305,16 @@ void add_spot_light(
     atten *= cone_falloff(light, L);
     if (atten <= 0.0) return;
     vec3 radiance = light.color.rgb * light.color.w * atten;
+#ifdef ORRIN_UNSHADOWED
+    add_light(s, L, radiance, 1.0, 1.0, diffuse, specular);
+#else
     int face = int(light.params.y);
     float shadow = face < 0 ? 1.0 : atlas_shadow(face, P, s.N, L);
     float back_shadow = (face < 0 || !scatters)
         ? 1.0
         : atlas_shadow(face, P - s.N * s.thickness, -s.N, L);
     add_light(s, L, radiance, shadow, back_shadow, diffuse, specular);
+#endif
 }
 #endif
 
@@ -319,9 +325,6 @@ void main() {
     vec3 P = gbuffer_world_position(uv, texelFetch(u_depth, pixel, 0).r);
     vec4 normal = texelFetch(u_normal, pixel, 0);
     vec3 N = transpose(mat3(frame.view)) * gbuffer_decode_normal(normal);
-    // Two of the object's light channels: a light in none but the higher
-    // ones misses a surface here that the forward pass would light.
-    uint channels = gbuffer_channels(normal);
     Surface s = surface_at(
         pixel,
         P,
@@ -339,9 +342,9 @@ void main() {
     // The debug view of the bounced light shows no direct light.
     if (gi.frame.z != 1u) {
         if (push.spot != 0u) {
-            add_spot_light(spot_lights[push.light], s, P, channels, scatters, diffuse, specular);
+            add_spot_light(spot_lights[push.light], s, P, scatters, diffuse, specular);
         } else {
-            add_point_light(point_lights[push.light], s, P, channels, scatters, diffuse, specular);
+            add_point_light(point_lights[push.light], s, P, scatters, diffuse, specular);
         }
     }
 #else
@@ -394,6 +397,9 @@ void main() {
         ) * s.coat * reflection * ao;
     }
 
+    // Two of the object's light channels: a sun in none but the higher ones
+    // misses a surface here that the forward pass would light.
+    uint channels = gbuffer_channels(normal);
     float view_dist = length(P - lighting.camera_pos.xyz);
     if ((floatBitsToUint(lighting.sun_direction.w) & channels) != 0u) {
         vec3 L = normalize(lighting.sun_direction.xyz);

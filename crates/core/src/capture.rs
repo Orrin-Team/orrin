@@ -175,6 +175,12 @@ pub struct CaptureSettings {
     /// skinned meshes draw their bind pose through the static path: the other
     /// half of a capture of a posed scene, from the same build.
     pub bind_pose: bool,
+    /// The rig's red lamp lit in the second light channel alone, and every
+    /// other cube of the grid put in the first alone, so the lamp lights the
+    /// floor and half the cubes in its reach and leaves the other half to
+    /// the rest of the lights. The lamp is ten times as bright, or the sun
+    /// would leave too little of it to see which is which.
+    pub restricted_lamp: bool,
 }
 
 /// A reflective finish for the rig's ground, all metal so the reflection is
@@ -226,6 +232,7 @@ impl Default for CaptureSettings {
             floor: None,
             rough_metal_sweep: false,
             bind_pose: false,
+            restricted_lamp: false,
         }
     }
 }
@@ -324,6 +331,9 @@ pub fn prepare(world: &mut World, renderer: &mut VulkanRenderer, settings: &Capt
             world.remove::<crate::scene::Animator>(entity);
         }
     }
+    if settings.restricted_lamp {
+        restrict_lamp(world);
+    }
     if let Some(camera) = settings.camera {
         world.insert_resource(camera);
     }
@@ -394,6 +404,41 @@ fn refinish_floor(world: &World, renderer: &mut VulkanRenderer, floor: Floor) {
         }
     }
     renderer.update_material(ground, &material);
+}
+
+fn restrict_lamp(world: &mut World) {
+    use crate::scene::{Light, MeshLighting, Name};
+    let named: Vec<_> = world
+        .entities()
+        .filter_map(|entity| Some((entity, world.get::<Name>(entity)?.as_str().to_string())))
+        .collect();
+    for (entity, name) in named {
+        if name == "Point Light 0" {
+            match &mut *world
+                .get_mut::<Light>(entity)
+                .expect("the rig's red lamp is a light")
+            {
+                Light::Point {
+                    channels, lumens, ..
+                } => {
+                    *channels = 0b10;
+                    *lumens *= 10.0;
+                }
+                _ => panic!("the rig's red lamp is a point light"),
+            }
+        } else if let Some(index) = name.strip_prefix("Cube ") {
+            let index: u32 = index.parse().expect("a cube is numbered");
+            if (index / 10 + index % 10) % 2 == 0 {
+                world.insert(
+                    entity,
+                    MeshLighting {
+                        channels: 0b01,
+                        ..MeshLighting::default()
+                    },
+                );
+            }
+        }
+    }
 }
 
 fn refinish_sweep(world: &World, renderer: &mut VulkanRenderer) {

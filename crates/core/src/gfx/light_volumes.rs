@@ -27,6 +27,13 @@
 //! box then has corners behind the eye. Both tests are conservative: a
 //! rectangle may hold pixels the light misses, never miss one it reaches.
 //!
+//! **Channels.** The G-buffer keeps two of an object's light channels
+//! (`gbuffer.glsl`), so a light is planned with its mask narrowed to those
+//! two: in neither, it lights nothing on this path and is not planned; in
+//! one, its volume tests each pixel's channels (`vulkan::deferred`). Each
+//! volume also says whether its light has a shadow this frame, which picks
+//! the lighting variant with the lookups compiled out when it has none.
+//!
 //! Nothing here takes a `Device`, so the property everything rests on, that a
 //! volume and a rectangle each contain the reach, is asserted in CI.
 
@@ -36,6 +43,10 @@ use glam::{Mat4, Quat, Vec3, Vec4Swizzles};
 
 use super::punctual::LightKind;
 use super::{MAX_POINT_LIGHTS, MAX_SPOT_LIGHTS, SceneLighting};
+
+/// The light channels the G-buffer keeps: a light whose mask covers both
+/// lights every pixel its volume counts.
+pub const KEPT_CHANNELS: u32 = 0b11;
 
 /// Sides of the cone's base.
 const CONE_SIDES: usize = 16;
@@ -86,6 +97,10 @@ pub struct LightVolume {
     /// What of the view its reach can cover, as fractions of it: `[left, top,
     /// right, bottom]`, top down as the framebuffer is.
     pub rect: [f32; 4],
+    /// Which of [`KEPT_CHANNELS`] it lights, never none.
+    pub channels: u32,
+    /// Whether it has a shadow view this frame.
+    pub shadowed: bool,
 }
 
 /// This frame's visible lights, kept between frames for the allocation.
@@ -96,8 +111,18 @@ pub struct LightVolumes {
 
 impl LightVolumes {
     /// The lights of `lighting` a camera with `view` and the unjittered `proj`
-    /// sees between `near` and `far`, each with its volume.
-    pub fn plan(&mut self, lighting: &SceneLighting, view: Mat4, proj: Mat4, near: f32, far: f32) {
+    /// sees between `near` and `far`, each with its volume, leaving out those
+    /// in none of [`KEPT_CHANNELS`]. `shadowed` says whether a light, by kind
+    /// and row, has a shadow view this frame.
+    pub fn plan(
+        &mut self,
+        lighting: &SceneLighting,
+        view: Mat4,
+        proj: Mat4,
+        near: f32,
+        far: f32,
+        shadowed: impl Fn(LightKind, usize) -> bool,
+    ) {
         self.volumes.clear();
         let camera = Camera {
             view,
@@ -111,6 +136,10 @@ impl LightVolumes {
             .take(MAX_POINT_LIGHTS)
             .enumerate()
         {
+            let channels = light.channels & KEPT_CHANNELS;
+            if channels == 0 {
+                continue;
+            }
             let range = light.range.max(1e-4);
             if let Some(rect) = camera.sphere_rect(light.position, range) {
                 self.volumes.push(LightVolume {
@@ -123,6 +152,8 @@ impl LightVolumes {
                         light.position,
                     ),
                     rect,
+                    channels,
+                    shadowed: shadowed(LightKind::Point, index),
                 });
             }
         }
@@ -132,6 +163,10 @@ impl LightVolumes {
             .take(MAX_SPOT_LIGHTS)
             .enumerate()
         {
+            let channels = light.channels & KEPT_CHANNELS;
+            if channels == 0 {
+                continue;
+            }
             let range = light.range.max(1e-4);
             let Some(mut rect) = camera.sphere_rect(light.position, range) else {
                 continue;
@@ -169,6 +204,8 @@ impl LightVolumes {
                 shape,
                 model,
                 rect,
+                channels,
+                shadowed: shadowed(LightKind::Spot, index),
             });
         }
     }
@@ -517,6 +554,7 @@ mod tests {
             camera.projection(EXTENT[0] as f32 / EXTENT[1] as f32),
             camera.near,
             camera.far,
+            |_, _| false,
         );
         assert_eq!(volumes.volumes.len(), 4, "every light here is in view");
         let shapes: Vec<_> = volumes.volumes.iter().map(|v| v.shape).collect();
@@ -542,6 +580,54 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A light that shares no channel with the two the G-buffer keeps is not
+    /// planned, whatever higher ones it is in; one that shares one carries
+    /// that one alone, for its volume to test.
+    #[test]
+    fn a_light_is_planned_with_the_kept_channels_it_lights() {
+        let camera = SceneCamera::default();
+        let at = Vec3::new(0.0, 0.0, -3.0);
+        let lighting = SceneLighting {
+            point_lights: vec![
+                PointLight {
+                    channels: 0b100,
+                    ..point(at, 2.0)
+                },
+                PointLight {
+                    channels: 0b110,
+                    ..point(at, 2.0)
+                },
+                point(at, 2.0),
+            ],
+            spot_lights: vec![SpotLight {
+                channels: !KEPT_CHANNELS,
+                ..spot(at, Vec3::NEG_Z, 4.0, 30.0)
+            }],
+            ..SceneLighting::default()
+        };
+        let mut volumes = LightVolumes::default();
+        volumes.plan(
+            &lighting,
+            camera.view(),
+            camera.projection(EXTENT[0] as f32 / EXTENT[1] as f32),
+            camera.near,
+            camera.far,
+            |kind, index| kind == LightKind::Point && index == 1,
+        );
+        let planned: Vec<_> = volumes
+            .volumes
+            .iter()
+            .map(|v| (v.kind, v.index, v.channels, v.shadowed))
+            .collect();
+        assert_eq!(
+            planned,
+            [
+                (LightKind::Point, 1, 0b10, true),
+                (LightKind::Point, 2, KEPT_CHANNELS, false),
+            ]
+        );
     }
 
     /// Every point a visible light reaches lands inside its rectangle, for
@@ -594,7 +680,7 @@ mod tests {
             .push(point(Vec3::new(400.0, 0.0, 0.0), 2.0));
 
         let mut volumes = LightVolumes::default();
-        volumes.plan(&lighting, view, proj, camera.near, camera.far);
+        volumes.plan(&lighting, view, proj, camera.near, camera.far, |_, _| false);
         let planned = |kind, index| {
             volumes
                 .volumes
@@ -616,6 +702,8 @@ mod tests {
                 shape: Shape::Sphere,
                 model: Mat4::IDENTITY,
                 rect: [0.0; 4],
+                channels: KEPT_CHANNELS,
+                shadowed: false,
             };
             let found = planned(kind, index);
             for _ in 0..200 {

@@ -37,10 +37,22 @@
 //! between lights. All five run for every light whether or not the frame has
 //! a pixel of the model, since each is what returns its own pixels' count; the
 //! sky's are never counted. The light is the forward loop's own, with the same
-//! falloff, cone, shadow lookup, channel test and lobe functions, picked by a
-//! push constant. Its channel mask is tested against the two channels the
-//! G-buffer keeps, so an object in none but the higher channels is lit here
-//! by no light.
+//! falloff, cone, shadow lookup and lobe functions, picked by a push constant.
+//! A light with no shadow this frame is lit by variants with the lookups
+//! compiled out, as the draft splits shadowed lights from the rest.
+//!
+//! **A light's channels are tested by its volume**, where the draft would have
+//! them. The G-buffer keeps two of an object's channels, beside its normal. A
+//! light in neither is not drawn at all, and one in both counts every pixel
+//! its volume covers; one in only one is drawn through a volume whose shader
+//! reads those two bits and discards the pixels of an object it does not
+//! light, so they are never counted, no lighting draw touches them, and none
+//! is left to take back. The discard keeps the stencil as it was only because
+//! the tests then run after the shader, which is the only cost: a restricted
+//! light's volume loses early depth and stencil testing. An object in neither
+//! kept channel, whose pixels say nothing of the higher ones it is in, is lit
+//! by every light in both and by no other, where forward lights it by any
+//! light it shares a channel with.
 //!
 //! A light costs one volume draw and five triangles. A pixel pays only for the
 //! lights whose reach it is inside, with no list to walk and no light tested
@@ -49,6 +61,19 @@
 //! the loop does. The clustered lists are still built every frame, for the
 //! transparency and the refraction, which light through `shading.glsl`; only
 //! the deferred opaque lighting stops reading them.
+//!
+//! So the state a light changes is kept to what must change. Every pipeline
+//! that lights shares one layout, the coat's local variant's, which holds all
+//! six G-buffer bindings and the light's push constants, and every variant is
+//! built against it whether or not it reads all of it. The six sets are then
+//! bound once a pass: Vulkan keeps a set bound across pipelines whose layouts
+//! are compatible, which they are by being one, and binding a volume's
+//! pipeline between them disturbs nothing it does not bind. Only a channel
+//! tested volume binds a set of its own, after which the next light's draws
+//! bind the six again. What is left per light is a pipeline and a stencil
+//! reference per model, one push of the light and the volume's draw. The five
+//! draws are not skipped for a model the frame has no pixel of, for the reason
+//! above.
 //!
 //! **Each model is a variant** of `deferred_light.frag`, its row of
 //! [`DeferredPass::lighting`], and runs only its own lobe, so a pixel pays for
@@ -118,9 +143,9 @@ use crate::gfx::graph::BufferUsage;
 use crate::gfx::light_volumes::{self, LightVolume, Shape};
 use crate::gfx::punctual::LightKind;
 use crate::gfx::rhi::{
-    BindGroupId, Binding, BindingResource, Blend, BufferDesc, BufferId, ColorWrites, DepthTest,
-    Device, Encoder, GraphicsPipelineDesc, MemoryLocation, PipelineId, StencilCompare, StencilFace,
-    StencilOp, StencilTest, TextureViewId, VertexAttribute, VertexFormat, VertexStream, Viewport,
+    Binding, BindingResource, Blend, BufferDesc, BufferId, ColorWrites, DepthTest, Device, Encoder,
+    GraphicsPipelineDesc, MemoryLocation, PipelineId, StencilCompare, StencilFace, StencilOp,
+    StencilTest, TextureViewId, VertexAttribute, VertexFormat, VertexStream, Viewport,
 };
 use crate::gfx::shaders::ShaderId;
 
@@ -134,10 +159,6 @@ pub(super) const SPECULAR_FORMAT: Format = Format::Rgba16Float;
 /// Shading models 1 to 5 of `gbuffer.glsl`; zero is the sky.
 const MODELS: usize = 5;
 
-/// The models whose lighting reads the G-buffer's second normal: the coat's
-/// and the anisotropic tangent's.
-const CLEAR_COAT: usize = 2;
-const ANISOTROPY: usize = 4;
 const SUBSURFACE: usize = 5;
 
 /// Each model's variant of `deferred_light.frag`, in model order.
@@ -149,14 +170,32 @@ const LIGHTING: [ShaderId; MODELS] = [
     ShaderId::DeferredLightFragSubsurface,
 ];
 
-/// Each model's variant that adds one point or spot light, in model order.
-const LOCAL_LIGHTING: [ShaderId; MODELS] = [
-    ShaderId::DeferredLightFragLocal,
-    ShaderId::DeferredLightFragLocalClearCoat,
-    ShaderId::DeferredLightFragLocalSheen,
-    ShaderId::DeferredLightFragLocalAnisotropy,
-    ShaderId::DeferredLightFragLocalSubsurface,
+/// Each model's variant that adds one point or spot light, in model order:
+/// for a light with no shadow this frame, then for one with.
+const LOCAL_LIGHTING: [[ShaderId; MODELS]; 2] = [
+    [
+        ShaderId::DeferredLightFragLocalUnshadowed,
+        ShaderId::DeferredLightFragLocalClearCoatUnshadowed,
+        ShaderId::DeferredLightFragLocalSheenUnshadowed,
+        ShaderId::DeferredLightFragLocalAnisotropyUnshadowed,
+        ShaderId::DeferredLightFragLocalSubsurfaceUnshadowed,
+    ],
+    [
+        ShaderId::DeferredLightFragLocal,
+        ShaderId::DeferredLightFragLocalClearCoat,
+        ShaderId::DeferredLightFragLocalSheen,
+        ShaderId::DeferredLightFragLocalAnisotropy,
+        ShaderId::DeferredLightFragLocalSubsurface,
+    ],
 ];
+const LOCAL_SUBSURFACE_DIFFUSED: [ShaderId; 2] = [
+    ShaderId::DeferredLightFragLocalSubsurfaceDiffusedUnshadowed,
+    ShaderId::DeferredLightFragLocalSubsurfaceDiffused,
+];
+
+/// The variant whose layout every lighting draw shares: it reads all six of
+/// the G-buffer set's bindings and the light's push constants.
+const LAYOUT_SOURCE: ShaderId = ShaderId::DeferredLightFragLocalClearCoat;
 
 /// The stencil's high nibble is the model, the low one a light volume's.
 const MODEL_MASK: u8 = 0xF0;
@@ -197,6 +236,8 @@ pub(super) struct GbufferViews {
 
 pub(super) struct DeferredPass {
     stencil: PipelineId,
+    /// The layout of every pipeline below that lights.
+    layout: PipelineId,
     /// Indexed by shading model less one: each model's own variant.
     lighting: [PipelineId; MODELS],
     /// The subsurface model's, in a frame that diffuses its diffuse light
@@ -205,10 +246,13 @@ pub(super) struct DeferredPass {
     subsurface_diffused: PipelineId,
     /// A light's volume, counted into the stencil's low nibble.
     volume: PipelineId,
-    /// Indexed as `lighting`: each model's lighting by one light, inside its
-    /// volume.
-    local: [PipelineId; MODELS],
-    local_subsurface_diffused: PipelineId,
+    /// The volume of a light in one of the G-buffer's two channels, which
+    /// leaves the pixels of the other uncounted.
+    volume_channels: PipelineId,
+    /// Indexed by whether the light has a shadow this frame, then as
+    /// `lighting`: each model's lighting by one light, inside its volume.
+    local: [[PipelineId; MODELS]; 2],
+    local_subsurface_diffused: [PipelineId; 2],
     volume_vertices: BufferId,
     sphere: Range<u32>,
     cone: Range<u32>,
@@ -249,12 +293,49 @@ impl DeferredPass {
                 0,
             )
         };
+        // A model's pixels inside the volume, each taken back to zero as it
+        // is lit, so the next light's volume counts from nothing. Added onto
+        // both targets, which the ambient draws wrote.
+        let local_desc = |shader: ShaderId| GraphicsPipelineDesc {
+            depth_format: Some(DEPTH_FORMAT),
+            stencil: Some(StencilTest::both(
+                StencilFace {
+                    compare: StencilCompare::Equal,
+                    pass: StencilOp::DecrementWrap,
+                    fail: StencilOp::Keep,
+                    depth_fail: StencilOp::Keep,
+                },
+                MODEL_MASK | VOLUME_MASK,
+                VOLUME_MASK,
+            )),
+            attachment_blends: &[Blend::Additive, Blend::Additive],
+            layout_prefix_from: Some((forward.layout_source(), FORWARD_SETS)),
+            ..GraphicsPipelineDesc::fullscreen(
+                ShaderId::FullscreenVert,
+                shader,
+                &[EMISSIVE_FORMAT, SPECULAR_FORMAT],
+            )
+        };
+        // Compatible layouts need the same push constant ranges as well as
+        // the same sets, so even the ambient variants, which push nothing,
+        // take this one.
+        let layout = device.create_graphics_pipeline(&local_desc(LAYOUT_SOURCE));
+        let local = |shader: ShaderId| {
+            if shader == LAYOUT_SOURCE {
+                return layout;
+            }
+            device.create_graphics_pipeline(&GraphicsPipelineDesc {
+                layout_from: Some(layout),
+                layout_prefix_from: None,
+                ..local_desc(shader)
+            })
+        };
         let lighting = |shader: ShaderId| {
             device.create_graphics_pipeline(&GraphicsPipelineDesc {
                 depth_format: Some(DEPTH_FORMAT),
                 stencil: Some(tested(StencilCompare::Equal)),
                 attachment_blends: &[Blend::Additive, Blend::None],
-                layout_prefix_from: Some((forward.layout_source(), FORWARD_SETS)),
+                layout_from: Some(layout),
                 ..GraphicsPipelineDesc::fullscreen(
                     ShaderId::FullscreenVert,
                     shader,
@@ -272,47 +353,24 @@ impl DeferredPass {
             fail: StencilOp::Keep,
             depth_fail,
         };
-        let volume = device.create_graphics_pipeline(&GraphicsPipelineDesc {
-            depth_format: Some(DEPTH_FORMAT),
-            depth_test: Some(DepthTest {
-                write: false,
-                compare: crate::gfx::depth::NEARER,
-            }),
-            stencil: Some(StencilTest {
-                front: counted(StencilOp::DecrementWrap),
-                back: counted(StencilOp::IncrementWrap),
-                compare_mask: MODEL_MASK,
-                write_mask: VOLUME_MASK,
-            }),
-            vertex_streams: &[VOLUME_STREAM],
-            color_writes: ColorWrites::None,
-            ..GraphicsPipelineDesc::fullscreen(
-                ShaderId::LightVolumeVert,
-                ShaderId::LightVolumeFrag,
-                &[EMISSIVE_FORMAT, SPECULAR_FORMAT],
-            )
-        });
-        // A model's pixels inside the volume, each taken back to zero as it
-        // is lit, so the next light's volume counts from nothing. Added onto
-        // both targets, which the draws above wrote.
-        let local = |shader: ShaderId| {
+        let volume = |fragment| {
             device.create_graphics_pipeline(&GraphicsPipelineDesc {
                 depth_format: Some(DEPTH_FORMAT),
-                stencil: Some(StencilTest::both(
-                    StencilFace {
-                        compare: StencilCompare::Equal,
-                        pass: StencilOp::DecrementWrap,
-                        fail: StencilOp::Keep,
-                        depth_fail: StencilOp::Keep,
-                    },
-                    MODEL_MASK | VOLUME_MASK,
-                    VOLUME_MASK,
-                )),
-                attachment_blends: &[Blend::Additive, Blend::Additive],
-                layout_prefix_from: Some((forward.layout_source(), FORWARD_SETS)),
+                depth_test: Some(DepthTest {
+                    write: false,
+                    compare: crate::gfx::depth::NEARER,
+                }),
+                stencil: Some(StencilTest {
+                    front: counted(StencilOp::DecrementWrap),
+                    back: counted(StencilOp::IncrementWrap),
+                    compare_mask: MODEL_MASK,
+                    write_mask: VOLUME_MASK,
+                }),
+                vertex_streams: &[VOLUME_STREAM],
+                color_writes: ColorWrites::None,
                 ..GraphicsPipelineDesc::fullscreen(
-                    ShaderId::FullscreenVert,
-                    shader,
+                    ShaderId::LightVolumeVert,
+                    fragment,
                     &[EMISSIVE_FORMAT, SPECULAR_FORMAT],
                 )
             })
@@ -345,11 +403,13 @@ impl DeferredPass {
         let lines = device.create_graphics_pipeline(&line::line_desc(&[HDR_FORMAT], DEPTH_FORMAT));
         Self {
             stencil,
+            layout,
             lighting: LIGHTING.map(lighting),
             subsurface_diffused: lighting(ShaderId::DeferredLightFragSubsurfaceDiffused),
-            volume,
-            local: LOCAL_LIGHTING.map(local),
-            local_subsurface_diffused: local(ShaderId::DeferredLightFragLocalSubsurfaceDiffused),
+            volume: volume(ShaderId::LightVolumeFrag),
+            volume_channels: volume(ShaderId::LightVolumeFragChannels),
+            local: LOCAL_LIGHTING.map(|models| models.map(local)),
+            local_subsurface_diffused: LOCAL_SUBSURFACE_DIFFUSED.map(local),
             volume_vertices,
             sphere: meshes.sphere,
             cone: meshes.cone,
@@ -429,29 +489,24 @@ impl DeferredPass {
             binding,
             resource: BindingResource::Texture(view),
         };
-        let bindings = [
-            Binding {
-                binding: 0,
-                resource: BindingResource::UniformBuffer(frame),
-            },
-            texture(1, gbuffer.depth),
-            texture(2, gbuffer.normal),
-            texture(3, gbuffer.albedo),
-            texture(4, gbuffer.surface),
-            texture(5, gbuffer.dual_normal),
-        ];
-        // A group of each variant's own, since a variant that does not read
-        // the second normal has no binding for it.
-        let gbuffer_group = |pipeline, model| {
-            let reads_dual_normal = model == CLEAR_COAT || model == ANISOTROPY;
-            device.create_transient_bind_group(
-                pipeline,
-                GBUFFER_SET,
-                &bindings[..if reads_dual_normal { 6 } else { 5 }],
-            )
-        };
-        let bind = |encoder: &mut Encoder, pipeline, group| {
-            encoder.bind_pipeline(pipeline);
+        let group = device.create_transient_bind_group(
+            self.layout,
+            GBUFFER_SET,
+            &[
+                Binding {
+                    binding: 0,
+                    resource: BindingResource::UniformBuffer(frame),
+                },
+                texture(1, gbuffer.depth),
+                texture(2, gbuffer.normal),
+                texture(3, gbuffer.albedo),
+                texture(4, gbuffer.surface),
+                texture(5, gbuffer.dual_normal),
+            ],
+        );
+        // Only a channel-tested volume, binding a set of its own, makes these
+        // be bound again.
+        let bind_sets = |encoder: &mut Encoder| {
             for (set, forward) in sets.groups().iter().enumerate() {
                 encoder.bind_group(set as u32, *forward);
             }
@@ -465,7 +520,10 @@ impl DeferredPass {
             } else {
                 pipeline
             };
-            bind(encoder, pipeline, gbuffer_group(pipeline, model));
+            encoder.bind_pipeline(pipeline);
+            if index == 0 {
+                bind_sets(encoder);
+            }
             encoder.set_stencil_reference(model_reference(model));
             encoder.draw(3, 1, 0, 0);
         }
@@ -473,36 +531,65 @@ impl DeferredPass {
         if volumes.is_empty() {
             return;
         }
-        let local: [(PipelineId, BindGroupId); MODELS] = std::array::from_fn(|index| {
-            let model = index + 1;
-            let pipeline = if model == SUBSURFACE && diffused {
-                self.local_subsurface_diffused
-            } else {
-                self.local[index]
-            };
-            (pipeline, gbuffer_group(pipeline, model))
+        let local: [[PipelineId; MODELS]; 2] = std::array::from_fn(|shadowed| {
+            let mut models = self.local[shadowed];
+            if diffused {
+                models[SUBSURFACE - 1] = self.local_subsurface_diffused[shadowed];
+            }
+            models
         });
+        let channels_group = volumes
+            .iter()
+            .any(|volume| volume.channels != light_volumes::KEPT_CHANNELS)
+            .then(|| {
+                device.create_transient_bind_group(
+                    self.volume_channels,
+                    0,
+                    &[texture(0, gbuffer.normal)],
+                )
+            });
+        encoder.bind_vertex_buffer(self.volume_vertices);
+        let mut sets_bound = true;
         for volume in volumes {
             let Some((offset, size)) = light_volumes::scissor(volume.rect, extent) else {
                 continue;
             };
-            // Every model's draw, whether or not the frame has a pixel of it:
-            // each is what returns its own pixels' count to zero.
             encoder.set_scissor(offset, size);
-            encoder.bind_pipeline(self.volume);
-            encoder.bind_vertex_buffer(self.volume_vertices);
-            encoder.push_constants(&matrix_words(view_proj * volume.model));
+            let matrix = matrix_words(view_proj * volume.model);
+            match channels_group {
+                Some(channels) if volume.channels != light_volumes::KEPT_CHANNELS => {
+                    encoder.bind_pipeline(self.volume_channels);
+                    encoder.bind_group(0, channels);
+                    let mut words = [0; 17];
+                    words[..16].copy_from_slice(&matrix);
+                    words[16] = volume.channels;
+                    encoder.push_constants(&words);
+                    sets_bound = false;
+                }
+                _ => {
+                    encoder.bind_pipeline(self.volume);
+                    encoder.push_constants(&matrix);
+                }
+            }
             encoder.set_stencil_reference(0);
             let vertices = match volume.shape {
                 Shape::Sphere => &self.sphere,
                 Shape::Cone => &self.cone,
             };
             encoder.draw(vertices.end - vertices.start, 1, vertices.start, 0);
+            // Every model's draw, whether or not the frame has a pixel of it:
+            // each is what returns its own pixels' count to zero.
             let light = [volume.index, u32::from(volume.kind == LightKind::Spot)];
-            for (index, &(pipeline, group)) in local.iter().enumerate() {
-                bind(encoder, pipeline, group);
+            for (index, &pipeline) in local[usize::from(volume.shadowed)].iter().enumerate() {
+                encoder.bind_pipeline(pipeline);
+                if index == 0 {
+                    if !sets_bound {
+                        bind_sets(encoder);
+                        sets_bound = true;
+                    }
+                    encoder.push_constants(&light);
+                }
                 encoder.set_stencil_reference(model_reference(index + 1) | 1);
-                encoder.push_constants(&light);
                 encoder.draw(3, 1, 0, 0);
             }
         }
