@@ -152,7 +152,11 @@ const COMPUTE_QUEUE_STAGES: PipelineStages = PipelineStages::TOP_OF_PIPE
 ///   before the signal both available and visible to everything after it. So
 ///   the source half is already covered, and is dropped to `TopOfPipe` with no
 ///   access — which is also the only thing that can be said, since the stage
-///   that produced the write cannot be named on this queue at all.
+///   that produced the write cannot be named on this queue at all. That holds
+///   for a layout transition too only because the renderer waits at
+///   `ALL_COMMANDS`, which takes in the transition a barrier performs; a wait
+///   at any narrower stage would leave a transition sourcing nothing unordered
+///   against it.
 /// - **It did not.** The dependency is between two dispatches in this segment
 ///   and nothing else expresses it, so it is kept. Masking is still needed —
 ///   [`Access::stages`](super::Access::stages) widens every shader access to

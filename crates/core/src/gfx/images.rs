@@ -60,6 +60,17 @@ impl ImageTable {
         self.entry(id).whole
     }
 
+    /// The whole image, or `None` for a resource the table does not answer
+    /// for — where [`texture`](Self::texture) would panic, for a caller asking
+    /// rather than binding.
+    pub fn try_texture(&self, id: ResourceId) -> Option<TextureViewId> {
+        self.sets
+            .get(self.slot)?
+            .get(id.index())?
+            .as_ref()
+            .map(|entry| entry.whole)
+    }
+
     /// One id per level, which is what a storage descriptor takes; the whole
     /// image for one of a single level.
     pub fn mip_textures(&self, id: ResourceId) -> &[TextureViewId] {

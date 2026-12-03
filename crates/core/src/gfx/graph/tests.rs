@@ -1323,3 +1323,94 @@ fn the_first_write_of_an_unaliased_image_waits_for_nothing() {
     };
     assert_eq!(barrier.src_stages, PipelineStages::TOP_OF_PIPE);
 }
+
+/// An import is the same memory every frame, and the frame before is not
+/// always behind a semaphore — a split frame's graphics head follows the
+/// previous frame's head with nothing between them — so its first transition
+/// or write has to wait for what the previous frame was still doing with it.
+/// Sourcing `TopOfPipe` here moved the shadow atlas into the attachment layout
+/// under the previous frame's lighting, which hung RADV; and the cull's reset,
+/// a write with no barrier at all, raced the previous frame's indirect draws.
+///
+/// A history and its output swap allocations, so the output's first
+/// transition waits for the history's readers as well as its own.
+#[test]
+fn an_imports_first_transition_or_write_waits_for_the_previous_frame() {
+    let mut builder = GraphBuilder::new();
+    let atlas = builder.import_image(
+        "atlas",
+        image().extent(Extent::Fixed([1024, 1024])),
+        ImageLayout::ShaderReadOnlyOptimal,
+        ImageLayout::ShaderReadOnlyOptimal,
+    );
+    let history = builder.import_image(
+        "history",
+        image(),
+        ImageLayout::ShaderReadOnlyOptimal,
+        ImageLayout::ShaderReadOnlyOptimal,
+    );
+    let output = builder.import_image(
+        "output",
+        image(),
+        ImageLayout::Undefined,
+        ImageLayout::ShaderReadOnlyOptimal,
+    );
+    let other = builder.import_image(
+        "other",
+        ImageDesc::new(Format::Rgba16Float),
+        ImageLayout::Undefined,
+        ImageLayout::ColorAttachmentOptimal,
+    );
+    let commands = builder.import_buffer("commands");
+    builder
+        .pass("shadows", PassKind::Inline)
+        .access(atlas, Access::DepthAttachment)
+        .build();
+    builder
+        .pass("light", PassKind::Inline)
+        .access(atlas, Access::Sampled)
+        .access(history, Access::Sampled)
+        .access(output, Access::ColorAttachment)
+        .build();
+    builder
+        .pass("reset", PassKind::Compute)
+        .access(commands, Access::StorageWrite)
+        .build();
+    builder
+        .pass("draw", PassKind::Inline)
+        .access(commands, Access::IndirectRead)
+        .access(other, Access::ColorAttachment)
+        .build();
+    let graph = compile(builder).unwrap();
+    let first = |slot: usize, name: &str| {
+        *graph
+            .barriers_before(slot)
+            .iter()
+            .find(|barrier| graph.resource_name(barrier.resource) == name)
+            .unwrap_or_else(|| panic!("no barrier for {name}"))
+    };
+
+    let atlas = first(0, "atlas");
+    assert_eq!(atlas.old_layout, ImageLayout::ShaderReadOnlyOptimal);
+    assert_eq!(
+        atlas.src_stages,
+        Access::DepthAttachment.stages() | Access::Sampled.stages()
+    );
+
+    let output = first(1, "output");
+    assert_eq!(
+        output.src_stages,
+        Access::ColorAttachment.stages() | Access::Sampled.stages(),
+        "the output's memory was last frame's history",
+    );
+
+    let commands = first(2, "commands");
+    assert_eq!(
+        commands.src_stages,
+        Access::IndirectRead.stages() | Access::StorageWrite.stages()
+    );
+
+    // Declared differently, so never the same memory as the others.
+    let other = first(3, "other");
+    assert_eq!(other.src_stages, Access::ColorAttachment.stages());
+}

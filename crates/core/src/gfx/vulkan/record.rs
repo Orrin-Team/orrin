@@ -24,6 +24,7 @@
 use std::any::Any;
 use std::collections::VecDeque;
 use std::ops::Range;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ash::vk;
@@ -62,7 +63,7 @@ use vulkano::DeviceSize;
 use vulkano::device::Queue;
 
 use super::convert::{vk_access, vk_layout, vk_stages};
-use crate::gfx::graph::{Barrier, ResourceId};
+use crate::gfx::graph::{Barrier, FrameGraph, ResourceId};
 use crate::profile_scope;
 
 use super::context::VkContext;
@@ -278,79 +279,30 @@ pub(super) fn acquire_from(
     }
 }
 
-/// What one [`Barrier`] from the compiled plan actually names.
-///
-/// The graph tracks resources, not Vulkan objects: a `ResourceId` may be a
-/// graph-owned image, an image imported from a pass that owns it across frames
-/// (the TAA history, the fog scatter volume), the acquired swapchain image, or
-/// an imported buffer. Resolving one to this is the renderer's job, because the
-/// graph is deliberately device-free — see `gfx/graph/mod.rs`.
-pub(super) enum Target {
-    Image(Arc<Image>),
-    /// A buffer, covered by a global memory barrier rather than a buffer one.
-    ///
-    /// Not a shortcut: every buffer barrier the compiler derives spans the whole
-    /// buffer, so the range a `BufferMemoryBarrier` would add says nothing the
-    /// stage and access pair does not, and the renderer would have to resolve
-    /// four imported buffers to their `Subbuffer`s to say it. A memory barrier
-    /// carries the same dependency over all buffer memory.
-    Memory,
-}
-
 /// Record one pass's worth of the compiled barrier plan.
 ///
 /// All of a pass's barriers go into one `DependencyInfo`: barriers submitted
 /// together are one dependency the driver satisfies with a single stall, where a
 /// sequence of them is a sequence of stalls.
 ///
-/// `resolve` returning `None` drops the barrier — correct only for a resource
-/// this configuration does not allocate.
+/// `image` finds the Vulkan image an image resource names. The graph tracks
+/// resources, not Vulkan objects: a `ResourceId` may be a graph-owned image, an
+/// image imported from a pass that owns it across frames (the TAA history, the
+/// fog scatter volume), or the acquired swapchain image, and finding it is the
+/// renderer's job, because the graph is deliberately device-free — see
+/// `gfx/graph/mod.rs`. Everything else is never asked about. See
+/// [`dependency_info`].
 pub(super) fn emit_plan(
     recording: &mut RecordingCommandBuffer,
+    graph: &FrameGraph,
     barriers: &[Barrier],
-    mut resolve: impl FnMut(ResourceId) -> Option<Target>,
+    image: impl FnMut(ResourceId) -> Option<Arc<Image>>,
 ) {
     if barriers.is_empty() {
         return;
     }
-
-    let mut image_memory_barriers = Vec::new();
-    let mut memory_barriers = Vec::new();
-
-    for barrier in barriers {
-        let Some(target) = resolve(barrier.resource) else {
-            continue;
-        };
-        match target {
-            Target::Image(image) => {
-                let subresource_range = whole_image(&image);
-                image_memory_barriers.push(ImageMemoryBarrier {
-                    src_stages: vk_stages(barrier.src_stages),
-                    src_access: vk_access(barrier.src_access),
-                    dst_stages: vk_stages(barrier.dst_stages),
-                    dst_access: vk_access(barrier.dst_access),
-                    old_layout: vk_layout(barrier.old_layout),
-                    new_layout: vk_layout(barrier.new_layout),
-                    subresource_range,
-                    ..ImageMemoryBarrier::image(image)
-                });
-            }
-            // A buffer has no layout, and the compiler knows it: `old_layout`
-            // and `new_layout` are both `Undefined` for one, so there is nothing
-            // here to drop on the floor.
-            Target::Memory => {
-                memory_barriers.push(MemoryBarrier {
-                    src_stages: vk_stages(barrier.src_stages),
-                    src_access: vk_access(barrier.src_access),
-                    dst_stages: vk_stages(barrier.dst_stages),
-                    dst_access: vk_access(barrier.dst_access),
-                    ..Default::default()
-                });
-            }
-        }
-    }
-
-    if image_memory_barriers.is_empty() && memory_barriers.is_empty() {
+    let dependency = dependency_info(graph, barriers, image);
+    if dependency.image_memory_barriers.is_empty() && dependency.memory_barriers.is_empty() {
         return;
     }
 
@@ -358,14 +310,79 @@ pub(super) fn emit_plan(
     // from what the passes declared, which is the one place in the engine that
     // knows the whole frame's data flow. Vulkano validates each barrier's own
     // consistency.
-    unsafe {
-        recording.pipeline_barrier(&DependencyInfo {
-            image_memory_barriers: image_memory_barriers.into_iter().collect(),
-            memory_barriers: memory_barriers.into_iter().collect(),
-            ..Default::default()
-        })
+    unsafe { recording.pipeline_barrier(&dependency) }
+        .expect("invalid barrier in the compiled plan");
+}
+
+/// The barriers of [`emit_plan`], as the one dependency it records.
+///
+/// A buffer or an acceleration structure becomes a global memory barrier, on
+/// the graph's word that it is not an image. Not a shortcut: every buffer
+/// barrier the compiler derives spans the whole buffer, so the range a
+/// `BufferMemoryBarrier` would add says nothing the stage and access pair does
+/// not, and the renderer would have to resolve every imported buffer to its
+/// `Subbuffer` to say it. A memory barrier carries the same dependency over all
+/// buffer memory. Decided here, not by a list in the renderer of the buffers it
+/// knows: a buffer left off such a list loses its barriers without a word, which
+/// is how the indirect draws came to read their arguments with nothing ordering
+/// them after the cull that wrote them.
+///
+/// An image `image` cannot find is a bug in the renderer and never a legitimate
+/// omission: the plan only names what a pass that runs this frame declared, and
+/// what a pass declares is allocated. See [`unresolved`].
+fn dependency_info(
+    graph: &FrameGraph,
+    barriers: &[Barrier],
+    mut image: impl FnMut(ResourceId) -> Option<Arc<Image>>,
+) -> DependencyInfo {
+    let mut dependency = DependencyInfo::default();
+    for barrier in barriers {
+        if !graph.is_image(barrier.resource) {
+            dependency.memory_barriers.push(MemoryBarrier {
+                src_stages: vk_stages(barrier.src_stages),
+                src_access: vk_access(barrier.src_access),
+                dst_stages: vk_stages(barrier.dst_stages),
+                dst_access: vk_access(barrier.dst_access),
+                ..Default::default()
+            });
+            continue;
+        }
+        let Some(image) = image(barrier.resource) else {
+            unresolved(graph.resource_name(barrier.resource));
+            continue;
+        };
+        let subresource_range = whole_image(&image);
+        dependency.image_memory_barriers.push(ImageMemoryBarrier {
+            src_stages: vk_stages(barrier.src_stages),
+            src_access: vk_access(barrier.src_access),
+            dst_stages: vk_stages(barrier.dst_stages),
+            dst_access: vk_access(barrier.dst_access),
+            old_layout: vk_layout(barrier.old_layout),
+            new_layout: vk_layout(barrier.new_layout),
+            subresource_range,
+            ..ImageMemoryBarrier::image(image)
+        });
     }
-    .expect("invalid barrier in the compiled plan");
+    dependency
+}
+
+/// A barrier the renderer could not find the image for.
+///
+/// A panic in a debug build, where every capture and test would hit it on the
+/// first frame of the configuration that has it. A release frame cannot return
+/// an error and should not take the game down for a race it may never lose, so
+/// there it is logged once, by name, and the frame goes on without the barrier.
+fn unresolved(name: &str) {
+    static LOGGED: AtomicBool = AtomicBool::new(false);
+    if cfg!(debug_assertions) {
+        panic!("render graph: no image for `{name}`, so its barrier would be lost");
+    }
+    if !LOGGED.swap(true, Ordering::Relaxed) {
+        tracing::error!(
+            "render graph: no image for `{name}`; its barriers are not recorded, \
+             and what they order is a race"
+        );
+    }
 }
 
 /// A pass's own scratch buffer for the frame's uniforms, shareable while the
@@ -669,10 +686,11 @@ impl Recorder {
     /// Submit one pass's slice of the compiled barrier plan. See [`emit_plan`].
     pub(super) fn barriers(
         &mut self,
+        graph: &FrameGraph,
         barriers: &[Barrier],
-        resolve: impl FnMut(ResourceId) -> Option<Target>,
+        image: impl FnMut(ResourceId) -> Option<Arc<Image>>,
     ) -> &mut Self {
-        emit_plan(&mut self.inner, barriers, resolve);
+        emit_plan(&mut self.inner, graph, barriers, image);
         self
     }
 
@@ -1428,5 +1446,43 @@ mod tests {
 
         assert_eq!(harness.waited(), vec![0, 1, 2]);
         assert_eq!(harness.ring.len(), 0);
+    }
+
+    /// A buffer's barrier reaches the driver without the renderer being asked
+    /// about it. When the renderer named the buffers it knew of, the cull's were
+    /// missing from the list, and the draws read their indirect arguments with
+    /// nothing ordering them after the dispatch that wrote them.
+    #[test]
+    fn a_buffer_barrier_is_recorded_without_asking_the_renderer() {
+        use crate::gfx::graph::{Access, GraphBuilder, PassKind, compile};
+
+        let mut builder = GraphBuilder::new();
+        let commands = builder.import_buffer("draw_commands");
+        let rows = builder.import_buffer("rows");
+        builder
+            .pass("cull", PassKind::Compute)
+            .access(commands, Access::StorageWrite)
+            .build();
+        builder
+            .pass("draw", PassKind::Inline)
+            .access(commands, Access::IndirectRead)
+            .access(rows, Access::StorageWrite)
+            .build();
+        let graph = compile(builder).unwrap();
+
+        let dependency = dependency_info(&graph, graph.barriers_before(1), |id| {
+            panic!("asked for `{}` as an image", graph.resource_name(id))
+        });
+
+        assert!(dependency.image_memory_barriers.is_empty());
+        let indirect = dependency.memory_barriers.iter().any(|barrier| {
+            barrier.src_stages.contains(PipelineStages::COMPUTE_SHADER)
+                && barrier
+                    .src_access
+                    .contains(AccessFlags::SHADER_STORAGE_WRITE)
+                && barrier.dst_stages == PipelineStages::DRAW_INDIRECT
+                && barrier.dst_access == AccessFlags::INDIRECT_COMMAND_READ
+        });
+        assert!(indirect, "{dependency:?}");
     }
 }

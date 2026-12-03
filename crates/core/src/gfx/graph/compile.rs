@@ -123,6 +123,13 @@ impl FrameGraph {
         self.resources[resource.index()].name
     }
 
+    /// Whether `resource` is an image, as opposed to a buffer or an
+    /// acceleration structure. What an executor asks to know which of the
+    /// plan's barriers name an object it has to find.
+    pub fn is_image(&self, resource: ResourceId) -> bool {
+        self.resources[resource.index()].is_image()
+    }
+
     /// What `pass` declared it touches, and how.
     pub fn accesses(&self, pass: PassId) -> &[(ResourceId, Access)] {
         &self.passes[pass.index()].accesses
@@ -529,10 +536,30 @@ struct State {
     /// it, which the semaphore between them already carries. See
     /// [`schedule::narrow`].
     src_queue: Option<Queue>,
+    /// The stages the previous frame left an import at, which the first
+    /// transition or write of it in this one waits for. Empty once the frame
+    /// has touched it, and for a transient.
+    ///
+    /// An import is one allocation for every frame, and the frame before this
+    /// one is not always behind a semaphore: a split frame's graphics head is
+    /// submitted behind the previous frame's head with nothing between them
+    /// (see `gfx/vulkan/mod.rs`). There a transition sourcing `TopOfPipe`
+    /// rewrote the shadow atlas while the previous frame's lighting still
+    /// sampled it, and the cull's reset, with no barrier at all, rewrote the
+    /// draw commands the previous frame's draws were still reading. A transient
+    /// needs none of this: there is a copy per frame in flight, and the frame
+    /// that last used it is behind a semaphore wait at `ALL_COMMANDS`, which
+    /// orders a transition as well as everything else — as is everything the
+    /// async queue touches, which is why a pass there drops this.
+    ///
+    /// A read is left as it was: where the previous frame read what it wrote,
+    /// its own barrier made the write visible at those stages, and this frame's
+    /// reads come after that barrier in submission order.
+    previous_frame: PipelineStages,
 }
 
 impl State {
-    fn new(resource: &ResourceDecl) -> Self {
+    fn new(resource: &ResourceDecl, previous_frame: PipelineStages) -> Self {
         Self {
             layout: resource.entry_layout(),
             has_write: false,
@@ -542,6 +569,7 @@ impl State {
             visible_stages: PipelineStages::empty(),
             visible_access: AccessFlags::empty(),
             src_queue: None,
+            previous_frame,
         }
     }
 
@@ -572,8 +600,56 @@ impl State {
             visible_stages: PipelineStages::empty(),
             visible_access: AccessFlags::empty(),
             src_queue: previous.src_queue,
+            previous_frame: PipelineStages::empty(),
         }
     }
+}
+
+/// What each import's first barrier waits for of the previous frame: the
+/// stages the frame leaves it at — its last write and every read after it,
+/// which is what the closing barriers source — joined over every import
+/// declared alike.
+///
+/// Alike, because the memory an import names at the start of a frame is not
+/// always the memory it named at the end of the last one: a history and the
+/// output it is read beside swap allocations every frame, and so do the
+/// irradiance cache's two halves. A swapped pair of images is necessarily one
+/// description. Buffers have none to tell them apart, and their barrier is a
+/// global memory barrier that names no buffer anyway, so every import that is
+/// not an image is alike. Joining waits for whichever of a pair last had the
+/// memory, at the price of a wider mask on one barrier per import per frame.
+fn previous_frame_stages(
+    order: &[PassId],
+    passes: &[PassDecl],
+    resources: &[ResourceDecl],
+) -> Vec<PipelineStages> {
+    let mut exit = vec![PipelineStages::empty(); resources.len()];
+    for &pass_id in order {
+        for &(resource, access) in &passes[pass_id.index()].accesses {
+            let stages = &mut exit[resource.index()];
+            if access.is_write() {
+                *stages = access.stages();
+            } else {
+                *stages |= access.stages();
+            }
+        }
+    }
+
+    let alike = |a: &ResourceDecl, b: &ResourceDecl| match (a.kind, b.kind) {
+        (ResourceKind::Imported(a, _), ResourceKind::Imported(b, _)) => a == b,
+        (ResourceKind::Transient(_), _) | (_, ResourceKind::Transient(_)) => false,
+        _ => !a.is_image() && !b.is_image(),
+    };
+    resources
+        .iter()
+        .map(|decl| {
+            resources
+                .iter()
+                .zip(&exit)
+                .filter(|(other, _)| alike(decl, other))
+                .fold(PipelineStages::empty(), |all, (_, &stages)| all | stages)
+        })
+        .collect()
 }
 
 fn derive_barriers(
@@ -583,7 +659,11 @@ fn derive_barriers(
     queues: &[Queue],
     previous_in_group: &[Option<ResourceId>],
 ) -> Result<(Vec<Vec<Barrier>>, Vec<Barrier>), GraphError> {
-    let mut states: Vec<State> = resources.iter().map(State::new).collect();
+    let mut states: Vec<State> = resources
+        .iter()
+        .zip(previous_frame_stages(order, passes, resources))
+        .map(|(decl, previous_frame)| State::new(decl, previous_frame))
+        .collect();
     let mut touched = vec![false; resources.len()];
     let mut barriers = Vec::with_capacity(order.len());
 
@@ -617,6 +697,9 @@ fn derive_barriers(
             touched[resource.index()] = true;
             let state = &mut states[resource.index()];
 
+            if queue == Queue::AsyncCompute {
+                state.previous_frame = PipelineStages::empty();
+            }
             // Whether anything the barrier's source half describes ran on the
             // other queue, which is what decides whether the semaphore between
             // the segments has already covered it. Read before `step` advances
@@ -645,7 +728,7 @@ fn derive_barriers(
         }
         final_barriers.push(Barrier {
             resource: ResourceId(index as u32),
-            src_stages: nonempty(state.write_stages | state.read_stages),
+            src_stages: nonempty(state.write_stages | state.read_stages | state.previous_frame),
             src_access: state.write_access,
             dst_stages: PipelineStages::BOTTOM_OF_PIPE,
             dst_access: AccessFlags::empty(),
@@ -682,9 +765,9 @@ fn step(
             state.read_stages.is_empty(),
             "write-after-read on a resource the schedule said could not have one",
         );
-        (transition || state.has_write).then(|| Barrier {
+        (transition || state.has_write || !state.previous_frame.is_empty()).then(|| Barrier {
             resource,
-            src_stages: nonempty(state.write_stages),
+            src_stages: nonempty(state.write_stages | state.previous_frame),
             src_access: state.write_access,
             dst_stages: access.stages(),
             dst_access: access.flags(),
@@ -708,7 +791,7 @@ fn step(
             // Unreachable until a resource was read in two different layouts.
             // The prepass depth is the first: five passes sample it and the
             // transparency accumulation attaches it read-only between them.
-            src_stages: nonempty(state.write_stages | state.read_stages),
+            src_stages: nonempty(state.write_stages | state.read_stages | state.previous_frame),
             src_access: state.write_access,
             dst_stages: access.stages(),
             dst_access: access.flags(),
@@ -718,6 +801,7 @@ fn step(
     };
 
     state.layout = layout;
+    state.previous_frame = PipelineStages::empty();
     if access.is_write() {
         state.has_write = true;
         state.write_stages = access.stages();

@@ -411,6 +411,7 @@ pub(super) fn rendering_info(
         | PassBody::BloomPrefilter
         | PassBody::BloomDownsample(_)
         | PassBody::BloomUpsample(_)
+        | PassBody::ObjectRows
         | PassBody::Skin
         | PassBody::CullReset
         | PassBody::Cull

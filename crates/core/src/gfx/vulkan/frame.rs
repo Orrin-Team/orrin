@@ -282,6 +282,8 @@ pub enum ShotView {
 /// is exhaustive by the compiler's own reckoning rather than by convention.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PassBody {
+    /// Copies the object rows that moved into the persistent row buffer.
+    ObjectRows,
     /// Poses every animated instance into its span of the arena, and writes
     /// last frame's pose beside it.
     Skin,
@@ -634,25 +636,6 @@ pub struct GiIds {
     /// The final gather's ray for each cell it asked to be shaded, where the
     /// gather runs.
     pub gather_hits: Option<ResourceId>,
-}
-
-impl GiIds {
-    /// Whether `id` is one of the buffers here, which a barrier covers with a
-    /// memory barrier rather than by name.
-    pub fn holds_buffer(&self, id: ResourceId) -> bool {
-        [
-            self.probes,
-            self.rays,
-            self.rays_previous,
-            self.cells,
-            self.list,
-            self.args,
-            self.radiance_history,
-            self.radiance,
-        ]
-        .contains(&id)
-            || self.gather_hits == Some(id)
-    }
 }
 
 /// The final gather's images. See `vulkan::gi_gather`.
@@ -1067,10 +1050,19 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
     });
 
     // Read by every geometry pass. The rows persist between frames and are
-    // brought up to date by a copy recorded ahead of the schedule — the
-    // per-object inverse-transpose is too expensive to compute twice, so the
-    // passes share one buffer and the graph records that they do.
+    // brought up to date by a copy of the ones that moved — the per-object
+    // inverse-transpose is too expensive to compute twice, so the passes share
+    // one buffer and the graph records that they do.
     let object_transforms = builder.import_buffer("object_transforms");
+    // That copy, as a node rather than a command recorded ahead of the walk,
+    // so that the compiler orders it after the previous frame's readers and
+    // before this frame's. Every frame, moved or not: whether anything moved
+    // is data, and the plan is structure.
+    let id = builder
+        .pass("object_rows", PassKind::Compute)
+        .access(object_transforms, Access::TransferWrite)
+        .build();
+    record(id, PassBody::ObjectRows, &mut bodies);
     // The opaque draw orders over those rows, which the cull writes afresh
     // every frame. A second resource rather than a share of the first because
     // they have different lifetimes, and the graph's whole claim is to know each
