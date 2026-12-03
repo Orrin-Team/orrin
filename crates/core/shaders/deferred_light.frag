@@ -206,7 +206,7 @@ Surface surface_at(ivec2 pixel, vec3 P, vec3 N, vec4 albedo, GbufferSurface pack
     s.perceptual_roughness = albedo.a;
     s.f0 = mix(vec3(0.16 * packed.reflectance * packed.reflectance), s.albedo, s.metallic);
     s.n_dot_v = max(dot(s.N, s.V), 1e-4);
-    s.a = packed.specular_roughness;
+    s.a = widen_roughness(s.perceptual_roughness * s.perceptual_roughness, packed.specular_kernel);
     s.energy = energy_compensation(s.f0, s.perceptual_roughness, s.n_dot_v);
     s.flags = MODEL_LOBE;
 

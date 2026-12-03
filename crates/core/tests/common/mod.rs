@@ -334,6 +334,17 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
                 ..CaptureSettings::default()
             },
         ),
+        // The same through the deferred path, against `deferred.png`: there
+        // the decals are a node of their own, which this frame does not
+        // declare, so the difference is every decal and that node.
+        (
+            "deferred-no-decals",
+            CaptureSettings {
+                decals: false,
+                render_path: RenderPath::Deferred,
+                ..CaptureSettings::default()
+            },
+        ),
         // Close on the ground decals and the foliage behind them, because both
         // features live in the pixels and neither survives the demo camera's
         // distance. Three things are legible only from here. The crater's rim is
@@ -351,6 +362,26 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
                     target: Vec3::new(-10.5, 0.4, 5.5),
                     ..Camera::default()
                 }),
+                ..CaptureSettings::default()
+            },
+        ),
+        // The same through the deferred path, against `zoom-decals-foliage.png`,
+        // where the decals are boxes blended into the G-buffer after the
+        // basepass (`vulkan::gbuffer`). The crater's colour, its rim lit on one
+        // side and dark on the other, and the highlight across it should match;
+        // a decal edge that is ragged or haloed is the box test or the texture's
+        // gradients from the depth, and a stamp running up a cube is the angle
+        // fade, which is taken from the depth's plane here. The leaf cards are
+        // one sample, so their edges are harder than forward's.
+        (
+            "deferred-zoom-decals-foliage",
+            CaptureSettings {
+                camera: Some(Camera {
+                    position: Vec3::new(-16.5, 3.2, 15.5),
+                    target: Vec3::new(-10.5, 0.4, 5.5),
+                    ..Camera::default()
+                }),
+                render_path: RenderPath::Deferred,
                 ..CaptureSettings::default()
             },
         ),

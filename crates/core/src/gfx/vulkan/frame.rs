@@ -277,6 +277,11 @@ pub struct FrameConfig {
     /// channels (see `vulkan::deferred`). Off, the sun's draws read no mask
     /// and the contact shadows have no reader. Ignored by a forward frame.
     pub sun_shadow_mask: bool,
+    /// Whether a deferred frame stamps any decal, which it does in a node of
+    /// its own between the basepass and the resolve (see `vulkan::gbuffer`).
+    /// Ignored by a forward frame, whose geometry passes project them as they
+    /// read each surface.
+    pub decals: bool,
 }
 
 /// What a screenshot shows.
@@ -312,6 +317,8 @@ pub enum PassBody {
     GeometryPrepass,
     /// Every opaque surface into the G-buffer, in the prepass's place.
     Basepass,
+    /// Each decal blended into the G-buffer the basepass wrote.
+    DeferredDecals,
     /// The prepass's depth and material targets, from the G-buffer.
     DeferredResolve,
     /// Each pixel's shading model into the G-buffer's stencil.
@@ -1635,6 +1642,19 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
             .access(prepass.depth, Access::DepthAttachment)
             .build();
             record(id, PassBody::Basepass, &mut bodies);
+
+            // Before the resolve, which derives the prepass's material from
+            // what the decals leave, as the forward path's prepass stamps them
+            // before it writes its own.
+            if config.decals {
+                let id = builder
+                    .pass("deferred_decals", PassKind::Inline)
+                    .access(prepass.depth, Access::Sampled)
+                    .access(gbuffer.albedo, Access::ColorAttachment)
+                    .access(gbuffer.normal, Access::ColorAttachment)
+                    .build();
+                record(id, PassBody::DeferredDecals, &mut bodies);
+            }
 
             let id = builder
                 .pass("deferred_resolve", PassKind::Inline)

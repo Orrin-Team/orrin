@@ -5,6 +5,8 @@
 // prepass exists to report. A prepass that skipped decals would tell
 // `ssr_resolve.comp` about the wall as it was before the stamp, and the reflection
 // would be subtracted under a weight belonging to a surface nobody can see.
+// The deferred path's basepass does not include it: `gbuffer_decal.frag` does,
+// for the block, and stamps one decal at a time into the G-buffer.
 //
 // The includer must define, before including this file:
 //
@@ -46,7 +48,7 @@ struct GpuDecal {
     vec4 axis_n;     // its +Z; the projection runs along the negative of this
 };
 
-// Set 0 binding 1 in *both* includers, which is not a coincidence and is worth
+// Set 0 binding 1 in *every* includer, which is not a coincidence and is worth
 // stating: the forward pass's set 0 is the lighting block and the prepass's is
 // the camera block, and binding 1 of each is this one buffer object. One
 // allocation, bound twice, so the two passes cannot be handed different decals.

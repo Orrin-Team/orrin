@@ -142,6 +142,15 @@ pub enum Blend {
     /// Premultiplied `over`: the fragment already composited its background, so
     /// what accumulates is radiance that replaced what was behind it.
     Premultiplied,
+    /// Source-alpha `over` on colour, and on alpha the destination scaled by
+    /// one minus the source's with nothing added: a value kept in alpha faded
+    /// by what the draw covers, for an additive draw after it to lay its own
+    /// share onto. One draw cannot do both, since its alpha would have to be
+    /// the weight and the value at once.
+    Coverage,
+    /// The destination less the source: the negative half of a signed sum
+    /// into an unsigned target, whose source cannot go below zero.
+    Subtract,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -235,7 +244,7 @@ impl StencilTest {
 
 /// Which colour attachments a pipeline writes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum ColorWrites {
+pub enum ColorWrites<'a> {
     All,
     /// Only the first. For a pass that shares a render pass whose later
     /// attachments belong to someone else and whose shader declares one
@@ -244,6 +253,30 @@ pub enum ColorWrites {
     /// None, for a draw whose whole purpose is the stencil it writes in a pass
     /// whose colour attachments its neighbours draw into.
     None,
+    /// The channels of each attachment in turn, for a draw that blends some
+    /// of a target's channels and must leave the others as they are.
+    Masked(&'a [ColorMask]),
+}
+
+/// The channels of one colour attachment a pipeline writes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ColorMask {
+    All,
+    Rgb,
+    Alpha,
+    None,
+}
+
+impl ColorWrites<'_> {
+    /// What attachment `index` of the pipeline writes.
+    pub fn mask(&self, index: usize) -> ColorMask {
+        match self {
+            ColorWrites::All => ColorMask::All,
+            ColorWrites::First if index == 0 => ColorMask::All,
+            ColorWrites::First | ColorWrites::None => ColorMask::None,
+            ColorWrites::Masked(masks) => masks.get(index).copied().unwrap_or(ColorMask::None),
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -281,7 +314,7 @@ pub struct GraphicsPipelineDesc<'a> {
     pub immutable_samplers: &'a [(u32, u32, SamplerId)],
     pub blend: Blend,
     pub topology: Topology,
-    pub color_writes: ColorWrites,
+    pub color_writes: ColorWrites<'a>,
     /// Blend per colour attachment, overriding `blend` where non-empty.
     pub attachment_blends: &'a [Blend],
     /// Use this pipeline's whole layout instead of deriving one, for a pipeline

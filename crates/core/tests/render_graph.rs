@@ -89,6 +89,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 vendor_resolve: false,
                 deferred: false,
                 sun_shadow_mask: false,
+                decals: false,
             },
         ),
         // MSAA with the diffusion on, which is the five-attachment forward pass:
@@ -136,6 +137,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 vendor_resolve: false,
                 deferred: false,
                 sun_shadow_mask: false,
+                decals: false,
             },
         ),
         (
@@ -178,6 +180,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 vendor_resolve: false,
                 deferred: false,
                 sun_shadow_mask: false,
+                decals: false,
             },
         ),
         // Four cascades write four layers of one image, which the graph tracks
@@ -226,6 +229,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 vendor_resolve: false,
                 deferred: false,
                 sun_shadow_mask: false,
+                decals: false,
             },
         ),
         // SSAO off is a different graph, not a flag read at record time: the
@@ -273,6 +277,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 vendor_resolve: false,
                 deferred: false,
                 sun_shadow_mask: false,
+                decals: false,
             },
         ),
         // The shape that proves the prepass belongs to the frame rather than to
@@ -318,6 +323,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 vendor_resolve: false,
                 deferred: false,
                 sun_shadow_mask: false,
+                decals: false,
             },
         ),
         // Metering off is the other shape that ships. Worth baselining for one
@@ -365,6 +371,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 vendor_resolve: false,
                 deferred: false,
                 sun_shadow_mask: false,
+                decals: false,
             },
         ),
         // A window too small for a real chain still gets one level, and that
@@ -411,6 +418,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 vendor_resolve: false,
                 deferred: false,
                 sun_shadow_mask: false,
+                decals: false,
             },
         ),
         // The froxel fog, with the cascades it exists to read. Worth baselining
@@ -461,6 +469,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 vendor_resolve: false,
                 deferred: false,
                 sun_shadow_mask: false,
+                decals: false,
             },
         ),
         // The whole optical chain at once: lens, then shutter, then sensor.
@@ -508,6 +517,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 vendor_resolve: false,
                 deferred: false,
                 sun_shadow_mask: false,
+                decals: false,
             },
         ),
         // The other shape that proves the prepass belongs to the frame rather
@@ -555,6 +565,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 vendor_resolve: false,
                 deferred: false,
                 sun_shadow_mask: false,
+                decals: false,
             },
         ),
         // Reflections are the first thing to sit *between* shading and the
@@ -602,6 +613,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 vendor_resolve: false,
                 deferred: false,
                 sun_shadow_mask: false,
+                decals: false,
             },
         ),
         // And the same without a resolve behind it, which is the shape where
@@ -647,6 +659,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 vendor_resolve: false,
                 deferred: false,
                 sun_shadow_mask: false,
+                decals: false,
             },
         ),
         // What actually ships in the editor: the march sits between the prepass
@@ -694,6 +707,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 vendor_resolve: false,
                 deferred: false,
                 sun_shadow_mask: false,
+                decals: false,
             },
         ),
         // And the march on its own, which is the shape that proves it keeps the
@@ -739,6 +753,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 vendor_resolve: false,
                 deferred: false,
                 sun_shadow_mask: false,
+                decals: false,
             },
         ),
         // The punctual atlas: one pass however many lights cast, because a tile
@@ -785,6 +800,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 vendor_resolve: false,
                 deferred: false,
                 sun_shadow_mask: false,
+                decals: false,
             },
         ),
         // And the atlas with no cascades, which is an ordinary scene: an indoor
@@ -831,6 +847,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 vendor_resolve: false,
                 deferred: false,
                 sun_shadow_mask: false,
+                decals: false,
             },
         ),
         // What ships: transparency accumulates after the reflections and before
@@ -879,6 +896,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 vendor_resolve: false,
                 deferred: false,
                 sun_shadow_mask: false,
+                decals: false,
             },
         ),
         // And transparency on its own, which is the shape that proves it keeps
@@ -925,6 +943,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 vendor_resolve: false,
                 deferred: false,
                 sun_shadow_mask: false,
+                decals: false,
             },
         ),
         // Both non-opaque queues at once, which is the shape that pins the
@@ -972,6 +991,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 vendor_resolve: false,
                 deferred: false,
                 sun_shadow_mask: false,
+                decals: false,
             },
         ),
         // And refraction on its own, which proves it keeps the geometry prepass
@@ -1017,6 +1037,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 vendor_resolve: false,
                 deferred: false,
                 sun_shadow_mask: false,
+                decals: false,
             },
         ),
         // Subsurface scattering is the first thing to change the *forward pass's
@@ -1067,6 +1088,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 vendor_resolve: false,
                 deferred: false,
                 sun_shadow_mask: false,
+                decals: false,
             },
         ),
         // And on its own, which is the shape that proves the diffusion keeps the
@@ -1113,6 +1135,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 vendor_resolve: false,
                 deferred: false,
                 sun_shadow_mask: false,
+                decals: false,
             },
         ),
         (
@@ -1155,6 +1178,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 vendor_resolve: false,
                 deferred: false,
                 sun_shadow_mask: false,
+                decals: false,
             },
         ),
         // The split, on the frame the editor actually runs. Every configuration
@@ -1209,6 +1233,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 vendor_resolve: false,
                 deferred: false,
                 sun_shadow_mask: false,
+                decals: false,
             },
         ),
         // The same frame with the depth test on, because what it adds is a
@@ -1258,6 +1283,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 vendor_resolve: false,
                 deferred: false,
                 sun_shadow_mask: false,
+                decals: false,
             },
         ),
         (
@@ -1300,6 +1326,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 vendor_resolve: false,
                 deferred: false,
                 sun_shadow_mask: false,
+                decals: false,
             },
         ),
         // And the frame the split is *for*: every optical stage on, which is
@@ -1347,6 +1374,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 vendor_resolve: false,
                 deferred: false,
                 sun_shadow_mask: false,
+                decals: false,
             },
         ),
         // A frame that traces: the two builds at its head and the traced scene
@@ -1472,12 +1500,14 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
         // queues, the normals sampled by the AO, the contact shadows and the
         // reflections, the material by the reflections, the motion by the
         // resolve and the shutter, and the arena's last pose by the basepass.
-        // The sun is lit through its shadow mask.
+        // The sun is lit through its shadow mask, and decals are stamped
+        // into the G-buffer between the basepass and the resolve.
         (
             "editor frame, deferred, skinned, with glass, reflections and every screen-space reader",
             FrameConfig {
                 deferred: true,
                 sun_shadow_mask: true,
+                decals: true,
                 skinning: true,
                 shadow_atlas: 4096,
                 contact_shadows: true,
@@ -1641,6 +1671,73 @@ fn the_basepass_replaces_the_prepass_and_the_resolve_runs_before_its_readers() {
             .iter()
             .all(|&pass| !["basepass", "deferred_resolve"].contains(&forward.graph.pass_name(pass)))
     );
+}
+
+/// A deferred frame with decals blends them into the G-buffer's albedo and
+/// normal in a node of its own, after the basepass that wrote both and the
+/// depth it samples, and before the resolve and every pass that reads what
+/// they leave. It attaches the two targets and samples the depth, and nothing
+/// else: a deferred frame with no decal declares no such node, and neither
+/// does a forward frame, whose geometry passes stamp the decals themselves.
+#[test]
+fn the_deferred_decals_blend_between_the_basepass_and_the_resolve() {
+    use orrin_core::gfx::graph::Access;
+    let frame = declare(FrameConfig {
+        deferred: true,
+        decals: true,
+        ssao: true,
+        ..reference_config(false, true)
+    })
+    .unwrap();
+    let graph = &frame.graph;
+    let order: Vec<&str> = graph
+        .order()
+        .iter()
+        .map(|&pass| graph.pass_name(pass))
+        .collect();
+    let at = |name: &str| {
+        order
+            .iter()
+            .position(|&pass| pass == name)
+            .unwrap_or_else(|| panic!("{name} was not scheduled:\n{order:?}"))
+    };
+    assert!(at("basepass") < at("deferred_decals"), "{order:?}");
+    assert!(at("deferred_decals") < at("deferred_resolve"), "{order:?}");
+    assert!(at("deferred_decals") < at("ssao_resolve"), "{order:?}");
+
+    let prepass = frame.ids.prepass.expect("a deferred frame has a prepass");
+    let gbuffer = frame.ids.gbuffer.expect("a deferred frame has a G-buffer");
+    let decals = graph.order()[at("deferred_decals")];
+    let mut accesses = graph.accesses(decals).to_vec();
+    accesses.sort_by_key(|&(resource, _)| graph.resource_name(resource));
+    assert_eq!(
+        accesses,
+        vec![
+            (gbuffer.albedo, Access::ColorAttachment),
+            (gbuffer.normal, Access::ColorAttachment),
+            (prepass.depth, Access::Sampled),
+        ]
+    );
+
+    for config in [
+        FrameConfig {
+            deferred: true,
+            ..reference_config(false, true)
+        },
+        FrameConfig {
+            decals: true,
+            ..reference_config(false, true)
+        },
+    ] {
+        let frame = declare(config).unwrap();
+        assert!(
+            frame
+                .graph
+                .order()
+                .iter()
+                .all(|&pass| frame.graph.pass_name(pass) != "deferred_decals")
+        );
+    }
 }
 
 /// The deferred frame lights its opaque surfaces in three nodes and has no
@@ -2285,6 +2382,7 @@ fn the_shadow_atlas_is_sixteen_bit_and_the_camera_depth_is_not() {
         vendor_resolve: false,
         deferred: false,
         sun_shadow_mask: false,
+        decals: false,
     })
     .unwrap();
 
@@ -2337,6 +2435,7 @@ fn reference_config(msaa: bool, presents: bool) -> FrameConfig {
         vendor_resolve: false,
         deferred: false,
         sun_shadow_mask: false,
+        decals: false,
     }
 }
 
@@ -2524,6 +2623,7 @@ fn an_empty_selection_runs_no_outline_and_no_gizmo() {
         vendor_resolve: false,
         deferred: false,
         sun_shadow_mask: false,
+        decals: false,
     };
     let passes = |outline, gizmo| {
         let frame = declare(config(outline, gizmo)).unwrap();
@@ -2599,6 +2699,7 @@ fn the_taa_history_leaves_the_frame_where_the_next_one_expects_it() {
         vendor_resolve: false,
         deferred: false,
         sun_shadow_mask: false,
+        decals: false,
     })
     .unwrap();
 
@@ -2671,6 +2772,7 @@ fn the_fog_history_leaves_the_frame_where_the_next_one_expects_it() {
         vendor_resolve: false,
         deferred: false,
         sun_shadow_mask: false,
+        decals: false,
     })
     .unwrap();
 
@@ -2739,6 +2841,7 @@ fn the_fog_volume_is_built_after_the_cascades_and_before_anything_shades() {
         vendor_resolve: false,
         deferred: false,
         sun_shadow_mask: false,
+        decals: false,
     })
     .unwrap();
 
@@ -2816,6 +2919,7 @@ fn transparency_composites_after_the_reflections_and_before_the_resolve() {
         vendor_resolve: false,
         deferred: false,
         sun_shadow_mask: false,
+        decals: false,
     })
     .unwrap();
 
@@ -2880,6 +2984,7 @@ fn the_gizmo_draws_over_the_tonemap() {
         vendor_resolve: false,
         deferred: false,
         sun_shadow_mask: false,
+        decals: false,
     };
     for async_compute in [false, true] {
         let frame = declare(config(true, async_compute)).unwrap();
@@ -2994,6 +3099,7 @@ fn the_selection_outline_is_masked_then_drawn_under_the_gizmo() {
         vendor_resolve: false,
         deferred: false,
         sun_shadow_mask: false,
+        decals: false,
     };
     let frame = declare(config(true)).unwrap();
     let order: Vec<&str> = frame
@@ -3078,6 +3184,7 @@ fn transparency_attaches_the_prepass_depth_read_only() {
         vendor_resolve: false,
         deferred: false,
         sun_shadow_mask: false,
+        decals: false,
     })
     .unwrap();
 
@@ -3154,6 +3261,7 @@ fn the_diffusion_replaces_the_frame_the_forward_pass_withheld_light_from() {
         vendor_resolve: false,
         deferred: false,
         sun_shadow_mask: false,
+        decals: false,
     };
 
     let plan = format!("{}", declare(base).unwrap().graph);
@@ -3268,6 +3376,7 @@ fn refraction_composites_after_the_transparency_and_before_the_resolve() {
         vendor_resolve: false,
         deferred: false,
         sun_shadow_mask: false,
+        decals: false,
     })
     .unwrap();
 
@@ -3345,6 +3454,7 @@ fn refraction_attaches_the_prepass_depth_read_only() {
         vendor_resolve: false,
         deferred: false,
         sun_shadow_mask: false,
+        decals: false,
     })
     .unwrap();
 
@@ -3413,6 +3523,7 @@ fn the_optical_chain_runs_lens_then_shutter_then_sensor() {
         vendor_resolve: false,
         deferred: false,
         sun_shadow_mask: false,
+        decals: false,
     })
     .unwrap();
 
@@ -3506,6 +3617,7 @@ fn any_single_consumer_keeps_the_geometry_prepass() {
         vendor_resolve: false,
         deferred: false,
         sun_shadow_mask: false,
+        decals: false,
     };
 
     let consumers: [Consumer; 10] = [
@@ -3617,6 +3729,7 @@ fn nothing_draws_before_the_cull_pass_has_filled_the_commands() {
         vendor_resolve: false,
         deferred: false,
         sun_shadow_mask: false,
+        decals: false,
     })
     .unwrap();
 
@@ -4203,6 +4316,7 @@ fn occlusion_base() -> FrameConfig {
         vendor_resolve: false,
         deferred: false,
         sun_shadow_mask: false,
+        decals: false,
     }
 }
 

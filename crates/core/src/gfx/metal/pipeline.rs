@@ -25,7 +25,7 @@ use super::convert::pixel_format;
 use super::{Held, MtlDriver, Shared, bind};
 use crate::gfx::format::SampleCount;
 use crate::gfx::rhi::{
-    Blend, ColorWrites, ComputePipelineDesc, CullMode, DepthCompare, GraphicsPipelineDesc,
+    Blend, ColorMask, ComputePipelineDesc, CullMode, DepthCompare, GraphicsPipelineDesc,
     PipelineId, SamplerId, ShaderModuleId, ShaderRef, StencilCompare, StencilFace, StencilOp,
     StencilTest, Topology, VertexFormat, VertexStream,
 };
@@ -243,14 +243,14 @@ impl MtlDriver {
             }
             // The shader declares one output, and an undeclared one left
             // unmasked is undefined data under every blur tap near a silhouette.
-            let written = match desc.color_writes {
-                ColorWrites::All => true,
-                ColorWrites::First => index == 0,
-                ColorWrites::None => false,
-            };
-            if !written {
-                attachment.setWriteMask(MTLColorWriteMask::empty());
-            }
+            attachment.setWriteMask(match desc.color_writes.mask(index) {
+                ColorMask::All => MTLColorWriteMask::All,
+                ColorMask::Rgb => {
+                    MTLColorWriteMask::Red | MTLColorWriteMask::Green | MTLColorWriteMask::Blue
+                }
+                ColorMask::Alpha => MTLColorWriteMask::Alpha,
+                ColorMask::None => MTLColorWriteMask::empty(),
+            });
         }
         if let Some(format) = desc.depth_format {
             descriptor.setDepthAttachmentPixelFormat(pixel_format(format));
@@ -458,6 +458,14 @@ fn blend_factors(blend: Blend) -> Option<Factors> {
             dst_alpha: F::OneMinusSourceAlpha,
             op: Op::Add,
         }),
+        Blend::Coverage => Some(Factors {
+            src_color: F::SourceAlpha,
+            dst_color: F::OneMinusSourceAlpha,
+            src_alpha: F::Zero,
+            dst_alpha: F::OneMinusSourceAlpha,
+            op: Op::Add,
+        }),
+        Blend::Subtract => Some(same(F::One, F::One, Op::ReverseSubtract)),
     }
 }
 

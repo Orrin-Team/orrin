@@ -280,6 +280,18 @@ pub(super) fn rendering_info(
                 )),
             }
         }
+        // Blended over what the basepass wrote, and kept for the resolve and
+        // the lighting.
+        PassBody::DeferredDecals => {
+            let gbuffer = ids.gbuffer.expect("the decals without their G-buffer");
+            RenderTargets {
+                colors: vec![
+                    drawn_over(images.texture(gbuffer.albedo)),
+                    drawn_over(images.texture(gbuffer.normal)),
+                ],
+                depth: None,
+            }
+        }
         // One triangle over both targets, which `deferred_resolve.frag` writes
         // on every path.
         PassBody::DeferredResolve => {

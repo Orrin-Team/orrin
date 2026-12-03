@@ -363,7 +363,9 @@ pub const MAX_TEXTURES: usize = 192;
 /// sixteen boxes tested against a fragment is sixteen matrix-vector products and
 /// an early-out, which is less than one of the lighting loops already costs.
 /// What the cap buys in the meantime is that decals add no pass, so the render
-/// graph and its golden barrier plan are untouched by the whole feature.
+/// graph and its golden barrier plan are untouched by the whole feature. The
+/// deferred path is the exception, which blends them into its G-buffer in a
+/// node of their own (`vulkan::gbuffer`).
 pub const MAX_DECALS: usize = 16;
 
 /// One projected decal, as extraction hands it to the passes: the matrices

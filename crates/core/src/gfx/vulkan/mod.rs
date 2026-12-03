@@ -937,6 +937,7 @@ impl VulkanRenderer {
             vendor_resolve: false,
             deferred: false,
             sun_shadow_mask: false,
+            decals: false,
         };
         let frame = frame::declare(config).expect("the engine's frame must compile");
         let slots = image_slots(&frame.graph);
@@ -2445,6 +2446,7 @@ impl VulkanRenderer {
             skinning: self.skin.live(),
             deferred,
             sun_shadow_mask: deferred && sun == deferred::SunDraw::Masked,
+            decals: deferred && !decals.is_empty(),
         });
 
         self.follow_texture_bias();
@@ -3415,6 +3417,7 @@ impl VulkanRenderer {
             prepass_material_set,
             prepass_texture_set,
             decal_block,
+            decals,
             scene_color,
             metered_color,
             shadow_atlas_view: atlas_view,
@@ -3892,6 +3895,8 @@ struct FrameRecord<'a> {
     prepass_material_set: BindGroupId,
     prepass_texture_set: BindGroupId,
     decal_block: BufferId,
+    /// What `decal_block` holds, for the deferred path's draw of each.
+    decals: &'a [DecalInstance],
     scene_color: TextureViewId,
     /// What the exposure is metered from. See `FrameIds::metered_color`.
     metered_color: TextureViewId,
@@ -4920,6 +4925,26 @@ impl FrameRecord<'_> {
                         self.prepass_material_set,
                         self.prepass_texture_set,
                         self.surfaces,
+                    );
+            }
+            PassBody::DeferredDecals => {
+                let prepass = self
+                    .frame
+                    .ids
+                    .prepass
+                    .expect("a deferred frame has the basepass's depth");
+                self.gbuffer
+                    .expect("a deferred frame builds its basepass")
+                    .record_decals(
+                        self.device,
+                        encoder,
+                        self.render_extent,
+                        self.frame_uniforms.unwrap(),
+                        self.decal_block,
+                        self.prepass_texture_set,
+                        self.table.texture(prepass.depth),
+                        self.decals,
+                        self.view.view_proj,
                     );
             }
             PassBody::DeferredResolve => {

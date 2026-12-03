@@ -27,7 +27,7 @@ pub(crate) use geometry::{Placement, grown};
 pub(crate) use pool::{Pool, has_retired};
 
 pub use desc::{
-    Binding, BindingResource, Blend, BlockKind, BufferCopy, BufferDesc, ColorAttachment,
+    Binding, BindingResource, Blend, BlockKind, BufferCopy, BufferDesc, ColorAttachment, ColorMask,
     ColorWrites, ComputePipelineDesc, CullMode, DepthAttachment, DepthCompare, DepthTest, Feature,
     GeometryStream, GraphicsPipelineDesc, LoadOp, MemoryLocation, RayInstance, RenderTargets,
     SamplerDesc, ShaderRef, StencilAttachment, StencilCompare, StencilFace, StencilOp, StencilTest,

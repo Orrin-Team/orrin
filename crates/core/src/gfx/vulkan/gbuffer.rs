@@ -1,6 +1,6 @@
 //! The deferred path's geometry: the basepass that rasterises every opaque
-//! surface into the G-buffer, and the resolve that hands the rest of the frame
-//! the geometry prepass it expects.
+//! surface into the G-buffer, the decals blended into it after, and the
+//! resolve that hands the rest of the frame the geometry prepass it expects.
 //!
 //! **The layout** is the Threat Interactive draft's, which the deferred path
 //! follows wherever it and this engine's own habits disagree. One sample in this
@@ -13,7 +13,7 @@
 //! | `gbuffer_velocity` | RGBA16 float | `rg` the prepass's UV-space motion, `ba` reserved |
 //! | `gbuffer_normal` | RGB10A2 | `rgb` the view-space normal in the prepass's own encoding, `a` the object's first two light channels |
 //! | `gbuffer_albedo` | RGBA8 sRGB | `rgb` albedo after decals, `a` perceptual roughness |
-//! | `gbuffer_surface` | RGBA16 uint | `r` the BRDF id, `g` a 12-bit depth bias under the 4-bit shading model, `b` metallic over reflectance at 8 bits each, `a` the roughness widened for specular antialiasing |
+//! | `gbuffer_surface` | RGBA16 uint | `r` the BRDF id, `g` a 12-bit depth bias under the 4-bit shading model, `b` metallic over reflectance at 8 bits each, `a` what specular antialiasing widens the squared roughness by, over its ceiling |
 //! | `gbuffer_emissive` | RGBA16 float | `rgb` emitted radiance in the units the forward pass adds it in, `a` the subsurface radius in metres |
 //! | `gbuffer_dual_normal` | RGB10A2 | `rgb` the model's second view-space direction in the normal's encoding — the clear coat's own normal, or the tangent an anisotropic highlight stretches along — and the zero vector for the other models; `a` the subsurface mask |
 //!
@@ -39,11 +39,52 @@
 //! Apple GPU's tile memory holds per pixel.
 //!
 //! **The basepass** draws what the prepass would: the same vertex shader (with
-//! the light channels passed on), the same surface reading, the same decals,
-//! the same unmasked-then-masked draws of the cull's commands, through the
-//! prepass's pipeline layout so the descriptor sets the renderer already builds
-//! for the prepass bind to it unchanged. A surface shader draws here through a
-//! twin of its own ([`Twin::Basepass`]), which binds the prepass twins' set 5.
+//! the light channels passed on), the same surface reading, the same
+//! unmasked-then-masked draws of the cull's commands, through the prepass's
+//! pipeline layout so the descriptor sets the renderer already builds for the
+//! prepass bind to it unchanged. A surface shader draws here through a twin of
+//! its own ([`Twin::Basepass`]), which binds the prepass twins' set 5. It
+//! stores the roughness it read, and beside it only the kernel specular
+//! antialiasing widens that by, since a decal may change the roughness after
+//! it and lighting widens what the decals left.
+//!
+//! **The decals** are the draft's direct G-buffer decal pass
+//! (`deferred_decals`), in place of the basepass stamping them: no D-buffer
+//! and no target of their own, each decal blended straight into the albedo
+//! and the normal, so the basepass pays nothing for them and a decal only for
+//! the pixels its box covers. A decal draws its box with the front faces
+//! culled, so the back faces reach every pixel the box holds a surface at,
+//! the camera inside it too, and `gbuffer_decal.frag` puts the basepass's
+//! depth back into the world and discards outside the box; the test is in the
+//! shader because a pass may not both sample the depth and attach it. They
+//! draw in the order the frame extracted them, which is the order
+//! `apply_decals` loops in, and a frame with none declares no node.
+//!
+//! What lands is `apply_decals` for one decal, each target taking it by a
+//! blend, since nothing here can read the target it writes. The albedo is
+//! blended over by the coverage, in linear light through the sRGB target, as
+//! forward mixes it. The roughness is the same target's alpha, so a decal
+//! that authors one draws twice: the first draw fades the alpha by one less
+//! the coverage, and the second adds the decal's roughness times it, which
+//! together are forward's mix. The normal target holds `n/2 + 1/2`, and
+//! forward adds the decal's tilt to `n` and normalises; adding half the tilt
+//! to the target is that sum, which every reader normalises, with no `n` to
+//! read. A target's source cannot go below zero, so the first draw adds the
+//! tilt's positive half and the second takes its negative half away, under a
+//! mask that leaves the light channels in the alpha alone. That is exact for
+//! one decal. It departs from forward where `n + tilt` leaves the unit cube
+//! and a component clamps, and where decals overlap, as one sum normalised
+//! once rather than once a decal.
+//!
+//! What a decal cannot do here is read the surface under it. Its **metallic**
+//! is not applied: that is in the integer target, which no blend reaches, so
+//! the resolve's `f0` and the lighting see the basepass's. Its angle fade
+//! tests the **plane the depth gives** rather than the shading normal, which
+//! is the target it writes: a normal map under the decal no longer moves the
+//! fade. The steps to the nearer neighbour that give the plane stand in for
+//! the derivatives, the texture's gradients included. And the specular
+//! antialiasing kernel is the basepass's, so a decal's own normal map does
+//! not widen the highlight across it as forward's does.
 //!
 //! **The resolve** exists because the rest of the frame was written against the
 //! prepass, and it is cheaper to hand that over than to teach every reader a
@@ -64,14 +105,16 @@
 //! Built on the first frame that asks for the deferred path, so a session that
 //! never does compiles none of it.
 
+use glam::{Mat4, Vec3};
+
 use crate::gfx::format::{Format, SampleCount};
 use crate::gfx::rhi::{
-    BindGroupId, Binding, BindingResource, Blend, BufferId, ColorWrites, CullMode, DepthCompare,
-    DepthTest, Device, Encoder, GraphicsPipelineDesc, PipelineId, TextureViewId, Topology,
-    Viewport,
+    BindGroupId, Binding, BindingResource, Blend, BufferId, ColorMask, ColorWrites, CullMode,
+    DepthCompare, DepthTest, Device, Encoder, GraphicsPipelineDesc, PipelineId, TextureViewId,
+    Topology, Viewport,
 };
 use crate::gfx::shaders::ShaderId;
-use crate::gfx::{PositionVertex, SurfaceVertex};
+use crate::gfx::{DecalInstance, MAX_DECALS, PositionVertex, SurfaceVertex};
 
 use super::cull::{Draws, Surface};
 use super::prepass::{GeometryPrepass, MATERIAL_FORMAT};
@@ -98,6 +141,17 @@ const COLOR_FORMATS: [Format; 6] = [
 
 /// The sets the prepass's layout holds, which a twin lifts before its own.
 const PREPASS_SETS: u32 = 4;
+
+/// The material textures' set, in the prepass's layout.
+const TEXTURE_SET: u32 = PREPASS_SETS - 1;
+
+/// Where `gbuffer_decal.frag` declares the basepass's depth, after the
+/// prepass's sets it lifts.
+const DECAL_DEPTH_SET: u32 = PREPASS_SETS;
+
+/// The targets a decal blends into, in the order `gbuffer_decal.frag`
+/// declares its outputs.
+const DECAL_FORMATS: [Format; 2] = [ALBEDO_FORMAT, NORMAL_FORMAT];
 
 /// The basepass pipeline, built-in or a surface shader's twin of it.
 fn pipeline_desc(
@@ -134,6 +188,11 @@ pub(super) struct GbufferPass {
     pipeline: PipelineId,
     /// Two-sided with a cut, for the reason the prepass has its own pair.
     masked_pipeline: PipelineId,
+    /// A decal's first draw, indexed by whether it authors a roughness: the
+    /// albedo target's alpha is then faded under it rather than kept.
+    decal_first: [PipelineId; 2],
+    /// A decal's second draw, for one with a roughness or a normal map.
+    decal_second: PipelineId,
     resolve: PipelineId,
 }
 
@@ -157,9 +216,48 @@ impl GbufferPass {
                 &[MATERIAL_FORMAT],
             )
         });
+        // Front faces culled, no depth: the box's back faces reach every pixel
+        // it holds a surface at, and the shader tests the depth it samples,
+        // since a pass may not both sample an image and attach it.
+        let decal_desc = |blends, writes| GraphicsPipelineDesc {
+            cull: CullMode::Front,
+            partial_texture_set: Some(TEXTURE_SET),
+            attachment_blends: blends,
+            color_writes: writes,
+            ..GraphicsPipelineDesc::fullscreen(
+                ShaderId::GbufferDecalVert,
+                ShaderId::GbufferDecalFrag,
+                &DECAL_FORMATS,
+            )
+        };
+        const FIRST: &[Blend] = &[Blend::Coverage, Blend::Additive];
+        let decal_first = device.create_graphics_pipeline(&GraphicsPipelineDesc {
+            layout_prefix_from: Some((prepass.layout_source(), PREPASS_SETS)),
+            ..decal_desc(
+                FIRST,
+                ColorWrites::Masked(&[ColorMask::Rgb, ColorMask::Rgb]),
+            )
+        });
+        let decal_layout = |blends, writes| {
+            device.create_graphics_pipeline(&GraphicsPipelineDesc {
+                layout_from: Some(decal_first),
+                ..decal_desc(blends, writes)
+            })
+        };
         Self {
             pipeline: pipeline(ShaderId::GbufferFrag, CullMode::Back),
             masked_pipeline: pipeline(ShaderId::GbufferFragMasked, CullMode::None),
+            decal_first: [
+                decal_first,
+                decal_layout(
+                    FIRST,
+                    ColorWrites::Masked(&[ColorMask::All, ColorMask::Rgb]),
+                ),
+            ],
+            decal_second: decal_layout(
+                &[Blend::Additive, Blend::Subtract],
+                ColorWrites::Masked(&[ColorMask::Alpha, ColorMask::Rgb]),
+            ),
             resolve,
         }
     }
@@ -186,7 +284,8 @@ impl GbufferPass {
 
     /// Draw the camera view's opaque commands into the G-buffer, binding the
     /// sets the renderer built for the prepass. `frame` is the prepass's
-    /// camera block and `decals` the block every surface reader binds.
+    /// camera block and `decals` the block its layout holds beside it, which
+    /// the basepass leaves unread.
     #[allow(
         clippy::too_many_arguments,
         reason = "a pass records from the frame's bindings; a params struct only renames the list"
@@ -256,6 +355,84 @@ impl GbufferPass {
                 ),
             }
             encoder.draw_indexed_indirect(region.commands, region.range);
+        }
+    }
+
+    /// Each of `decals`, in their order, blended into the G-buffer's albedo
+    /// and normal over its box. `frame` and `block` are what the basepass's
+    /// set 0 holds, `texture_set` its textures, `depth` the depth it wrote,
+    /// and `view_proj` the jittered matrix it was drawn with.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "a pass records from the frame's bindings; a params struct only renames the list"
+    )]
+    pub(super) fn record_decals(
+        &self,
+        device: &Device,
+        encoder: &mut Encoder,
+        extent: [u32; 2],
+        frame: BufferId,
+        block: BufferId,
+        texture_set: BindGroupId,
+        depth: TextureViewId,
+        decals: &[DecalInstance],
+        view_proj: Mat4,
+    ) {
+        let frame_set = device.create_transient_bind_group(
+            self.decal_first[0],
+            0,
+            &[
+                Binding {
+                    binding: 0,
+                    resource: BindingResource::UniformBuffer(frame),
+                },
+                Binding {
+                    binding: 1,
+                    resource: BindingResource::StorageBuffer(block),
+                },
+            ],
+        );
+        let depth_set = device.create_transient_bind_group(
+            self.decal_first[0],
+            DECAL_DEPTH_SET,
+            &[Binding {
+                binding: 0,
+                resource: BindingResource::Texture(depth),
+            }],
+        );
+        encoder.set_viewport(Viewport {
+            origin: [0.0, 0.0],
+            extent: [extent[0] as f32, extent[1] as f32],
+            depth_range: [0.0, 1.0],
+        });
+        // One layout, so the sets bound here stay bound across the three
+        // pipelines.
+        encoder.bind_pipeline(self.decal_first[0]);
+        encoder.bind_group(0, frame_set);
+        encoder.bind_group(TEXTURE_SET, texture_set);
+        encoder.bind_group(DECAL_DEPTH_SET, depth_set);
+        // The upload's cap, so the index is the decal's row in the block.
+        for (index, decal) in decals.iter().take(MAX_DECALS).enumerate() {
+            let mut model = decal.world_to_decal.inverse();
+            // The unit box is its own mirror image, so a mirrored decal draws
+            // the same box unmirrored, its faces still wound as the culling
+            // expects.
+            if model.determinant() < 0.0 {
+                model *= Mat4::from_scale(Vec3::new(-1.0, 1.0, 1.0));
+            }
+            let mut words = [0u32; 18];
+            words[..16].copy_from_slice(&(view_proj * model).to_cols_array().map(f32::to_bits));
+            words[16] = index as u32;
+            let surface = decal.affects_surface;
+            encoder.bind_pipeline(self.decal_first[usize::from(surface)]);
+            encoder.push_constants(&words);
+            encoder.draw(36, 1, 0, 0);
+            if surface || decal.normal.is_some() {
+                words[17] = 1;
+                encoder.bind_pipeline(self.decal_second);
+                encoder.push_constants(&words);
+                encoder.draw(36, 1, 0, 0);
+            }
         }
     }
 

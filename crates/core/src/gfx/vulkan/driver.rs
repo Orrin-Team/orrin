@@ -62,11 +62,10 @@ use crate::gfx::Vertex;
 use crate::gfx::format::Format;
 use crate::gfx::rhi::{
     BindGroupId, Binding, BindingResource, Blend, BlockKind, BufferCopy, BufferDesc, BufferId,
-    ColorWrites, ComputePipelineDesc, CullMode, DepthCompare, Encoder, Feature,
-    GraphicsPipelineDesc, LoadOp, MeshSpan, PipelineId, Pool, RayInstance, RenderTargets,
-    SamplerDesc, SamplerId, ShaderModuleId, ShaderRef, StencilCompare, StencilFace, StencilOp,
-    StencilTest, StoreOp, TextureDesc, TextureDimension, TextureViewId, Topology, VertexFormat,
-    VertexStream, Viewport,
+    ColorMask, ComputePipelineDesc, CullMode, DepthCompare, Encoder, Feature, GraphicsPipelineDesc,
+    LoadOp, MeshSpan, PipelineId, Pool, RayInstance, RenderTargets, SamplerDesc, SamplerId,
+    ShaderModuleId, ShaderRef, StencilCompare, StencilFace, StencilOp, StencilTest, StoreOp,
+    TextureDesc, TextureDimension, TextureViewId, Topology, VertexFormat, VertexStream, Viewport,
 };
 use crate::gfx::shaders::{CompiledBindings, CompiledShader};
 
@@ -1008,14 +1007,14 @@ impl VkDriver {
                             .copied()
                             .unwrap_or(desc.blend);
                         attachment.blend = attachment_blend(blend);
-                        let written = match desc.color_writes {
-                            ColorWrites::All => true,
-                            ColorWrites::First => index == 0,
-                            ColorWrites::None => false,
+                        attachment.color_write_mask = match desc.color_writes.mask(index) {
+                            ColorMask::All => ColorComponents::all(),
+                            ColorMask::Rgb => {
+                                ColorComponents::R | ColorComponents::G | ColorComponents::B
+                            }
+                            ColorMask::Alpha => ColorComponents::A,
+                            ColorMask::None => ColorComponents::empty(),
                         };
-                        if !written {
-                            attachment.color_write_mask = ColorComponents::empty();
-                        }
                     }
                     state
                 }),
@@ -1450,6 +1449,19 @@ fn attachment_blend(blend: Blend) -> Option<AttachmentBlend> {
             dst_alpha_blend_factor: BlendFactor::OneMinusSrcAlpha,
             alpha_blend_op: BlendOp::Add,
         }),
+        Blend::Coverage => Some(AttachmentBlend {
+            src_color_blend_factor: BlendFactor::SrcAlpha,
+            dst_color_blend_factor: BlendFactor::OneMinusSrcAlpha,
+            color_blend_op: BlendOp::Add,
+            src_alpha_blend_factor: BlendFactor::Zero,
+            dst_alpha_blend_factor: BlendFactor::OneMinusSrcAlpha,
+            alpha_blend_op: BlendOp::Add,
+        }),
+        Blend::Subtract => Some(factors(
+            BlendFactor::One,
+            BlendFactor::One,
+            BlendOp::ReverseSubtract,
+        )),
     }
 }
 

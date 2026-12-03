@@ -11,6 +11,7 @@
 #define ORRIN_GBUFFER_GLSL
 
 #include "material.glsl"
+#include "specular_aa.glsl"
 
 // The high nibble of `gbuffer_surface.g`, and of the stencil once lighting is
 // split by model. Zero is the sky: nothing was rasterised there.
@@ -73,9 +74,11 @@ struct GbufferSurface {
     uint shading_model;
     float metallic;
     float reflectance;
-    // Linear roughness, widened for specular antialiasing
-    // (`specular_aa.glsl`).
-    float specular_roughness;
+    // What specular antialiasing widens the squared roughness by
+    // (`specular_aa.glsl`), rather than the widened roughness: the roughness
+    // is the albedo target's alpha, which a decal blends after this is
+    // written, and lighting widens what the decals left.
+    float specular_kernel;
 };
 
 uint gbuffer_unorm(float value, float scale) {
@@ -87,7 +90,7 @@ uvec4 gbuffer_encode_surface(GbufferSurface s) {
         s.brdf & 0xFFFFu,
         (s.depth_bias & 0xFFFu) | ((s.shading_model & 0xFu) << 12),
         (gbuffer_unorm(s.metallic, 255.0) << 8) | gbuffer_unorm(s.reflectance, 255.0),
-        gbuffer_unorm(s.specular_roughness, 65535.0));
+        gbuffer_unorm(s.specular_kernel / SPEC_AA_KAPPA, 65535.0));
 }
 
 GbufferSurface gbuffer_decode_surface(uvec4 texel) {
@@ -97,7 +100,7 @@ GbufferSurface gbuffer_decode_surface(uvec4 texel) {
     s.shading_model = texel.g >> 12;
     s.metallic = float(texel.b >> 8) / 255.0;
     s.reflectance = float(texel.b & 0xFFu) / 255.0;
-    s.specular_roughness = float(texel.a) / 65535.0;
+    s.specular_kernel = float(texel.a) / 65535.0 * SPEC_AA_KAPPA;
     return s;
 }
 

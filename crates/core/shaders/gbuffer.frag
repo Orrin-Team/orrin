@@ -2,11 +2,13 @@
 
 // The basepass: every opaque surface into the G-buffer (`gbuffer.glsl`), read
 // exactly as `prepass.frag` reads it — the same march, the same surface
-// function, the same decals — because the resolve hands the rest of the frame
-// a prepass derived from what this writes, and the forward pass's `EQUAL`
-// test and every screen-space pass take that as the surface they shade.
-// Each declaration below is the prepass's, at the prepass's binding, since
-// this pipeline draws with the prepass's layout and descriptor sets.
+// function — because the resolve hands the rest of the frame a prepass
+// derived from what this writes, and the forward pass's `EQUAL` test and
+// every screen-space pass take that as the surface they shade. The decals are
+// not here: they are blended into what this writes by a pass of their own
+// (`gbuffer_decal.frag`) before the resolve reads it. Each declaration below
+// is the prepass's, at the prepass's binding, since this pipeline draws with
+// the prepass's layout and descriptor sets.
 
 layout(location = 0) in vec3 v_view_normal;
 layout(location = 1) in vec3 v_view_tangent;
@@ -62,10 +64,6 @@ float parallax_height(uint index, vec2 uv, vec2 dx, vec2 dy) {
 #include "normal_map.glsl"
 #include "surface.glsl"
 
-vec4 decal_sample(uint index, vec2 uv, vec2 dx, vec2 dy) {
-    return textureGrad(sampler2D(u_textures[index], u_sampler), uv, dx, dy);
-}
-#include "decals.glsl"
 #include "specular_aa.glsl"
 #define ORRIN_GBUFFER_CAMERA
 #include "gbuffer.glsl"
@@ -109,20 +107,12 @@ void main() {
 #endif
     SurfaceOut o = resolve_surface(m, i);
 
-    vec3  albedo     = o.albedo;
-    float metallic   = o.metallic;
-    float roughness  = o.roughness;
-
     vec3 view_normal = normalize(TBN * o.normal);
-    vec3 world_normal = transpose(mat3(frame.view)) * view_normal;
-    apply_decals(v_world_pos, albedo, world_normal, metallic, roughness);
-    view_normal = mat3(frame.view) * world_normal;
 
-    // A rotation keeps a normal's derivatives' lengths, so filtering the
-    // view-space normal widens the roughness exactly as the forward pass's
-    // world-space one does. Ahead of the cut below, while every invocation in
-    // the quad is still running.
-    float specular_roughness = filter_roughness(roughness * roughness, view_normal);
+    // A rotation keeps a normal's derivatives' lengths, so the view-space
+    // normal's kernel is the forward pass's world-space one. Ahead of the cut
+    // below, while every invocation in the quad is still running.
+    float specular_kernel = specular_aa_kernel(view_normal);
 
     // The second direction, read from the lobe's map as `read_surface` reads
     // it, since a direction is per pixel in a way the table's constants are
@@ -150,16 +140,16 @@ void main() {
 #endif
 
     f_normal = gbuffer_encode_normal(view_normal, v_channels);
-    f_albedo = vec4(albedo, roughness);
+    f_albedo = vec4(o.albedo, o.roughness);
     f_dual_normal = gbuffer_encode_dual_normal(second, model == SHADING_MODEL_SUBSURFACE);
 
     GbufferSurface packed;
     packed.brdf = v_material;
     packed.depth_bias = 0u;
     packed.shading_model = model;
-    packed.metallic = metallic;
+    packed.metallic = o.metallic;
     packed.reflectance = m.params.z;
-    packed.specular_roughness = specular_roughness;
+    packed.specular_kernel = specular_kernel;
     f_surface = gbuffer_encode_surface(packed);
 
     // The widest channel, as `shading.glsl` hands the diffusion its radius.
