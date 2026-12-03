@@ -2119,13 +2119,13 @@ fn the_deferred_prepass_writes_the_depth_the_basepass_draws_over() {
 }
 
 /// A deferred frame at two samples draws its geometry into two-sample
-/// targets, and only the depth prepass, the basepass, both decal nodes and
-/// the multisampled resolve touch them, the resolve by sampling alone. The
-/// resolve runs after both decal nodes and is the first writer of every
-/// single-sample G-buffer target and of the prepass's depth, so every other
-/// pass that touches those runs after it. The surface target is a UNORM one at
-/// two samples and stays integers at one; the edges are one sample. A frame
-/// at one sample declares none of it.
+/// targets, and only the depth prepass, the basepass, both decal nodes and,
+/// into the emissive, the lighting write them. The multisampled resolve runs
+/// after both decal nodes, in the resolve's place, and is the first writer of
+/// every single-sample image the screen-space passes read of the G-buffer and
+/// the prepass, so every other pass that touches those runs after it. The
+/// surface target is a UNORM one at two samples and stays integers at one; the
+/// edges are one sample. A frame at one sample declares none of it.
 #[test]
 fn the_multisampled_resolve_runs_after_the_decals_and_before_every_single_sample_reader() {
     use orrin_core::gfx::format::SampleCount;
@@ -2138,6 +2138,7 @@ fn the_multisampled_resolve_runs_after_the_decals_and_before_every_single_sample
         sun_shadow_mask: true,
         shadow_atlas: 4096,
         contact_shadows: true,
+        detail_depth: true,
         transparency: true,
         refraction: true,
         ssr: true,
@@ -2162,10 +2163,10 @@ fn the_multisampled_resolve_runs_after_the_decals_and_before_every_single_sample
         ("basepass", "deferred_decals"),
         ("deferred_decals", "deferred_msaa_resolve"),
         ("deferred_decal_ids", "deferred_msaa_resolve"),
-        ("deferred_msaa_resolve", "deferred_resolve"),
     ] {
         assert!(at(before) < at(after), "{before} {after}: {order:?}");
     }
+    assert!(!order.contains(&"deferred_resolve"), "{order:?}");
 
     let gbuffer = frame.ids.gbuffer.expect("a deferred frame has a G-buffer");
     let prepass = frame.ids.prepass.expect("a deferred frame has a prepass");
@@ -2174,20 +2175,20 @@ fn the_multisampled_resolve_runs_after_the_decals_and_before_every_single_sample
         msaa.depth,
         msaa.velocity,
         msaa.normal,
-        msaa.albedo,
-        msaa.surface,
-        msaa.emissive,
-        msaa.dual_normal,
-    ];
-    let single = [
-        gbuffer.velocity,
-        gbuffer.normal,
         gbuffer.albedo,
         gbuffer.surface,
         gbuffer.emissive,
         gbuffer.dual_normal,
+    ];
+    let single = [
+        gbuffer.velocity,
+        gbuffer.normal,
         msaa.edges,
         prepass.depth,
+        prepass.material,
+        gbuffer
+            .detail_depth
+            .expect("the frame imprints its detail depth"),
     ];
     let drawers = [
         "deferred_prepass",
@@ -2199,10 +2200,10 @@ fn the_multisampled_resolve_runs_after_the_decals_and_before_every_single_sample
         let name = graph.pass_name(pass);
         for &(resource, access) in graph.accesses(pass) {
             let resource_name = graph.resource_name(resource);
-            if samples.contains(&resource) {
+            if samples.contains(&resource) && access.is_write() {
                 assert!(
                     drawers.contains(&name)
-                        || (name == "deferred_msaa_resolve" && !access.is_write()),
+                        || (name == "deferred_lighting" && resource == gbuffer.emissive),
                     "{name} {access:?} {resource_name}"
                 );
             }
@@ -2219,21 +2220,22 @@ fn the_multisampled_resolve_runs_after_the_decals_and_before_every_single_sample
         }
     }
 
-    for resource in samples {
+    let two = [
+        gbuffer.depth,
+        msaa.lit,
+        frame.ids.deferred_specular.unwrap(),
+    ];
+    for resource in samples.into_iter().chain(two) {
         let desc = image_desc(graph, graph.resource_name(resource)).unwrap();
         assert_eq!(desc.samples, SampleCount::Sample2, "{desc:?}");
     }
-    for resource in single {
+    for resource in single.into_iter().chain(frame.ids.shadow_mask) {
         let desc = image_desc(graph, graph.resource_name(resource)).unwrap();
         assert_eq!(desc.samples, SampleCount::Sample1, "{desc:?}");
     }
     assert_eq!(
         image_desc(graph, "gbuffer_msaa_surface").unwrap().format,
         Format::Rgba16Unorm
-    );
-    assert_eq!(
-        image_desc(graph, "gbuffer_surface").unwrap().format,
-        Format::Rgba16Uint
     );
 
     let one = declare(FrameConfig {
@@ -2242,18 +2244,165 @@ fn the_multisampled_resolve_runs_after_the_decals_and_before_every_single_sample
     })
     .unwrap();
     assert!(one.ids.gbuffer.unwrap().msaa.is_none());
+    assert_eq!(
+        image_desc(&one.graph, "gbuffer_surface").unwrap().format,
+        Format::Rgba16Uint
+    );
     for name in [
         "gbuffer_msaa_depth",
         "gbuffer_msaa_surface",
+        "gbuffer_msaa_depth_stencil",
         "deferred_edges",
+        "deferred_lit",
     ] {
         assert!(image_desc(&one.graph, name).is_none(), "{name}");
     }
-    assert!(
-        one.graph
-            .order()
+    for name in [
+        "deferred_msaa_resolve",
+        "deferred_sample_depth",
+        "deferred_lit_resolve",
+    ] {
+        assert!(
+            one.graph
+                .order()
+                .iter()
+                .all(|&pass| one.graph.pass_name(pass) != name),
+            "{name}"
+        );
+    }
+}
+
+/// At two samples the lighting runs at two from the stencil to the sky, over
+/// a depth-stencil of its own: `deferred_sample_depth` copies the basepass's
+/// depth into it after the resolve, the stencil is written into it next and
+/// tested by the lighting after, and the composite and the sky test it
+/// read-only, the order the stencil has to be complete in before anything
+/// tests it. The sun's mask stays at one sample and attaches no stencil, and
+/// runs before the lighting that reads it. The composite and the sky draw
+/// into the two-sample lit frame and nothing else touches it but
+/// `deferred_lit_resolve`, which is the first pass to touch the frame's colour,
+/// so every reader of that runs after the sky. The subsurface diffusion does
+/// not run, though the frame asks for it.
+#[test]
+fn the_two_sample_lighting_runs_from_the_sample_depth_to_the_lit_frames_resolve() {
+    use orrin_core::gfx::graph::{Access, ImageLayout};
+    let config = FrameConfig {
+        deferred: true,
+        deferred_msaa: true,
+        sun_shadow_mask: true,
+        shadow_atlas: 4096,
+        contact_shadows: true,
+        subsurface: true,
+        transparency: true,
+        refraction: true,
+        ssr: true,
+        volumetric_fog: true,
+        ..reference_config(false, true)
+    };
+    let frame = declare(config).unwrap();
+    let graph = &frame.graph;
+    assert!(graph.culled().is_empty(), "{graph}");
+    let order: Vec<&str> = graph
+        .order()
+        .iter()
+        .map(|&pass| graph.pass_name(pass))
+        .collect();
+    let at = |name: &str| {
+        order
             .iter()
-            .all(|&pass| one.graph.pass_name(pass) != "deferred_msaa_resolve")
+            .position(|&pass| pass == name)
+            .unwrap_or_else(|| panic!("{name} was not scheduled:\n{order:?}"))
+    };
+    for (before, after) in [
+        ("deferred_msaa_resolve", "deferred_sample_depth"),
+        ("deferred_sample_depth", "deferred_stencil"),
+        ("deferred_stencil", "deferred_lighting"),
+        ("deferred_shadow_mask", "deferred_lighting"),
+        ("deferred_lighting", "deferred_composite"),
+        ("deferred_composite", "deferred_sky"),
+        ("deferred_sky", "deferred_lit_resolve"),
+    ] {
+        assert!(at(before) < at(after), "{before} {after}: {order:?}");
+    }
+    assert!(
+        !order.iter().any(|name| name.starts_with("subsurface")),
+        "{order:?}"
+    );
+    assert!(frame.ids.subsurface.is_none());
+
+    let gbuffer = frame.ids.gbuffer.unwrap();
+    let msaa = gbuffer.msaa.unwrap();
+    let accesses = |name: &str| graph.accesses(graph.order()[at(name)]).to_vec();
+    let mask = frame.ids.shadow_mask.unwrap();
+    assert!(accesses("deferred_shadow_mask").contains(&(mask, Access::ColorAttachment)));
+    assert!(
+        !accesses("deferred_shadow_mask")
+            .iter()
+            .any(|&(id, _)| id == gbuffer.depth)
+    );
+
+    for (slot, &pass) in graph.order().iter().enumerate() {
+        let name = graph.pass_name(pass);
+        for &(resource, _) in graph.accesses(pass) {
+            if resource == msaa.lit {
+                assert!(
+                    ["deferred_composite", "deferred_sky", "deferred_lit_resolve"].contains(&name),
+                    "{name}"
+                );
+            }
+            if resource == frame.ids.hdr_color && name != "deferred_lit_resolve" {
+                assert!(slot > at("deferred_lit_resolve"), "{name}: {order:?}");
+            }
+        }
+    }
+    assert!(
+        accesses("deferred_lit_resolve").contains(&(frame.ids.hdr_color, Access::ColorAttachment))
+    );
+    for reader in [
+        "ssr_source",
+        "oit_accumulate",
+        "refraction_scene",
+        "taa_resolve",
+        "tonemap",
+    ] {
+        assert!(
+            at("deferred_lit_resolve") < at(reader),
+            "{reader}: {order:?}"
+        );
+    }
+
+    let layouts: Vec<(&str, ImageLayout)> = graph
+        .order()
+        .iter()
+        .enumerate()
+        .flat_map(|(slot, &pass)| {
+            graph
+                .barriers_before(slot)
+                .iter()
+                .filter(|barrier| barrier.resource == gbuffer.depth)
+                .map(move |barrier| (graph.pass_name(pass), barrier.new_layout))
+        })
+        .collect();
+    assert_eq!(
+        layouts,
+        [
+            (
+                "deferred_sample_depth",
+                ImageLayout::DepthStencilAttachmentOptimal
+            ),
+            (
+                "deferred_stencil",
+                ImageLayout::DepthReadOnlyStencilAttachmentOptimal
+            ),
+            (
+                "deferred_lighting",
+                ImageLayout::DepthReadOnlyStencilAttachmentOptimal
+            ),
+            (
+                "deferred_composite",
+                ImageLayout::DepthStencilReadOnlyOptimal
+            ),
+        ]
     );
 }
 

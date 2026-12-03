@@ -31,6 +31,13 @@
 // `gbuffer.glsl` numbers them, and `ORRIN_SUBSURFACE_DIFFUSION` says the frame
 // diffuses the subsurface model's diffuse light after this, as `shading.glsl`'s
 // `ORRIN_SUBSURFACE` says it of the forward pass.
+//
+// An `ORRIN_MSAA` variant reads the two-sample G-buffer. One that lights reads
+// it at `gl_SampleID`, which is what runs it once a sample, and positions
+// each sample where it lies in its pixel; its sun mask is still one texel a
+// pixel. The mask variant runs once a pixel, with no stencil to say what is
+// there: it reads the first sample's surface, or the second's where the first
+// is sky, and both of the pixel's samples take what it writes.
 
 #ifndef ORRIN_SHADING_MODEL
 #define ORRIN_SHADING_MODEL 1
@@ -121,11 +128,26 @@ layout(set = 5, binding = 0) uniform Frame {
     mat4 prev_view_proj;
     vec4 jitter;
 } frame;
+#ifdef ORRIN_MSAA
+#define ORRIN_SURFACE_UNORM
+layout(set = 5, binding = 1) uniform texture2DMS u_depth;
+layout(set = 5, binding = 2) uniform texture2DMS u_normal;
+layout(set = 5, binding = 3) uniform texture2DMS u_albedo;
+layout(set = 5, binding = 4) uniform texture2DMS u_surface;
+layout(set = 5, binding = 5) uniform texture2DMS u_dual_normal;
+// The sample every G-buffer read below is of.
+int gbuffer_sample = 0;
+#define GBUFFER_FETCH(image, pixel) texelFetch(image, pixel, gbuffer_sample)
+#define GBUFFER_SAMPLE_LOCATION gbuffer_sample_location(gbuffer_sample)
+#else
 layout(set = 5, binding = 1) uniform texture2D u_depth;
 layout(set = 5, binding = 2) uniform texture2D u_normal;
 layout(set = 5, binding = 3) uniform texture2D u_albedo;
 layout(set = 5, binding = 4) uniform utexture2D u_surface;
 layout(set = 5, binding = 5) uniform texture2D u_dual_normal;
+#define GBUFFER_FETCH(image, pixel) texelFetch(image, pixel, 0)
+#define GBUFFER_SAMPLE_LOCATION 0.5
+#endif
 // The sun's shadow mask: `r` its shadow on the surface, `g` behind it.
 layout(set = 5, binding = 6) uniform texture2D u_sun_mask;
 
@@ -139,9 +161,10 @@ layout(location = 0) out vec4 f_diffuse;
 layout(location = 1) out vec4 f_specular;
 #endif
 
+// The same sample of `pixel` as this invocation reads, where it lies.
 vec3 position_at(ivec2 pixel) {
-    vec2 uv = (vec2(pixel) + 0.5) * lighting.viewport.zw;
-    return gbuffer_world_position(uv, texelFetch(u_depth, pixel, 0).r);
+    vec2 uv = (vec2(pixel) + GBUFFER_SAMPLE_LOCATION) * lighting.viewport.zw;
+    return gbuffer_world_position(uv, GBUFFER_FETCH(u_depth, pixel).r);
 }
 
 // The world step to the nearer neighbour on each axis, so a step at an edge
@@ -232,7 +255,7 @@ Surface surface_at(ivec2 pixel, vec3 P, vec3 N, vec4 albedo, GbufferSurface pack
 #endif
 #if ORRIN_SHADING_MODEL == 2 || ORRIN_SHADING_MODEL == 4
     vec3 second = transpose(mat3(frame.view))
-        * gbuffer_decode_normal(texelFetch(u_dual_normal, pixel, 0));
+        * gbuffer_decode_normal(GBUFFER_FETCH(u_dual_normal, pixel));
 #endif
 #if ORRIN_SHADING_MODEL == 2
     s.coat = clamp(m.clearcoat.x, 0.0, 1.0);
@@ -334,7 +357,40 @@ bool sun_lights(uint channels) {
     return sun == 3u || (sun & channels) != 0u;
 }
 
-#if defined(ORRIN_SHADOW_MASK)
+#if defined(ORRIN_SHADOW_MASK) && defined(ORRIN_MSAA)
+// The two draws below in one, branching on the model where the stencil picked
+// their pixels, and zero on the sky's.
+void main() {
+    ivec2 pixel = ivec2(gl_FragCoord.xy);
+    f_mask = vec4(0.0);
+    GbufferSurface packed = gbuffer_decode_surface(GBUFFER_FETCH(u_surface, pixel));
+    if (packed.shading_model == SHADING_MODEL_SKY) {
+        gbuffer_sample = 1;
+        packed = gbuffer_decode_surface(GBUFFER_FETCH(u_surface, pixel));
+        if (packed.shading_model == SHADING_MODEL_SKY) {
+            return;
+        }
+    }
+    vec2 uv = (vec2(pixel) + GBUFFER_SAMPLE_LOCATION) * lighting.viewport.zw;
+    vec3 P = gbuffer_world_position(uv, GBUFFER_FETCH(u_depth, pixel).r);
+    vec4 normal = GBUFFER_FETCH(u_normal, pixel);
+    if (!sun_lights(gbuffer_channels(normal))) {
+        return;
+    }
+    vec3 N = transpose(mat3(frame.view)) * gbuffer_decode_normal(normal);
+    vec3 L = normalize(lighting.sun_direction.xyz);
+    float view_dist = length(P - lighting.camera_pos.xyz);
+    if (dot(N, L) > 0.0) {
+        f_mask.r = sun_shadow(P, N, geometric_normal(pixel, P, N), L, view_dist)
+            * texture(u_contact_shadow, uv).r;
+    }
+    if (packed.shading_model == SHADING_MODEL_SUBSURFACE) {
+        float thickness = max(materials[packed.brdf].transmission.y, 0.0);
+        f_mask.g = back_sun_shadow(P, N, L, view_dist, thickness);
+    }
+}
+
+#elif defined(ORRIN_SHADOW_MASK)
 // The sun's shadow as the forward pass takes it, cascades and contact, and the
 // back shadow the subsurface model transmits through; zero where the sun does
 // not light the surface, and on a face turned from it, whose lobes the sun
@@ -374,18 +430,22 @@ void main() {
 
 #else
 void main() {
+#ifdef ORRIN_MSAA
+    gbuffer_sample = gl_SampleID;
+#endif
     ivec2 pixel = ivec2(gl_FragCoord.xy);
+    // A sample's own position, where this runs once a sample.
     vec2 uv = gl_FragCoord.xy * lighting.viewport.zw;
 
-    vec3 P = gbuffer_world_position(uv, texelFetch(u_depth, pixel, 0).r);
-    vec4 normal = texelFetch(u_normal, pixel, 0);
+    vec3 P = gbuffer_world_position(uv, GBUFFER_FETCH(u_depth, pixel).r);
+    vec4 normal = GBUFFER_FETCH(u_normal, pixel);
     vec3 N = transpose(mat3(frame.view)) * gbuffer_decode_normal(normal);
     Surface s = surface_at(
         pixel,
         P,
         N,
-        texelFetch(u_albedo, pixel, 0),
-        gbuffer_decode_surface(texelFetch(u_surface, pixel, 0))
+        GBUFFER_FETCH(u_albedo, pixel),
+        gbuffer_decode_surface(GBUFFER_FETCH(u_surface, pixel))
     );
     // A scattering surface is lit through from behind, so the facing tests
     // below let its lights by, as `shade_surface`'s do.

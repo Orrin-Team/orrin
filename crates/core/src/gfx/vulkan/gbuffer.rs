@@ -224,18 +224,22 @@
 //! surface shader's twin included. A decal reads sample 0's depth at that
 //! sample's location and writes every sample of a pixel its box covers.
 //!
-//! Then `deferred_msaa_resolve`, after both decal nodes, hands the rest of the
-//! frame the single-sample G-buffer it was written against: one full-screen
-//! draw copies sample 0 of the six targets to their single-sample images,
+//! Then `deferred_msaa_resolve`, after both decal nodes and in the resolve's
+//! place, hands the passes that read the G-buffer at one sample what they
+//! were written against, from sample 0: the normal and the motion the
+//! screen-space passes take, into single-sample targets of their own; the
+//! prepass's material, as the resolve derives it, and the detail depth. It
 //! marks in `deferred_edges` the pixels whose two samples are different
 //! surfaces (another BRDF id or shading model, normals more than about 26
 //! degrees apart, or view distances more than 2% apart), and writes the
 //! prepass's depth: the mean of the two where they are one surface, which is
 //! the pixel centre's depth on a plane and so what one sample rasterises, and
-//! sample 0's at an edge. Everything from the resolve above on runs over those
-//! unchanged, which is why the frame is lit once a pixel, from sample 0, and
-//! antialiases nothing yet: the copies are the price of touching no lighting.
-//! Seven colour targets and a depth, within the eight a pass may attach.
+//! sample 0's at an edge. The albedo, the surface, the emissive and the second
+//! normal are never resolved: only the lighting reads them, and it reads them
+//! a sample at a time (`vulkan::deferred`). Nor is the G-buffer's
+//! depth-stencil: `deferred_sample_depth` copies the two-sample depth into a
+//! two-sample one, sample by sample, for the reason the resolve copies it at
+//! one.
 //!
 //! Built on the first frame that asks for the deferred path, so a session that
 //! never does compiles none of it; the two-sample pass on the first frame
@@ -301,16 +305,14 @@ pub(super) const MSAA_COLOR_FORMATS: [Format; 6] = [
     DUAL_NORMAL_FORMAT,
 ];
 
-/// What `deferred_msaa_resolve.frag` writes: the single-sample G-buffer in
-/// the basepass's order, then the edges.
-const MSAA_RESOLVE_FORMATS: [Format; 7] = [
+/// What `deferred_msaa_resolve.frag` writes, in its order; the last only in
+/// the variant that writes the detail depth.
+const MSAA_RESOLVE_FORMATS: [Format; 5] = [
     VELOCITY_FORMAT,
     NORMAL_FORMAT,
-    ALBEDO_FORMAT,
-    SURFACE_FORMAT,
-    EMISSIVE_FORMAT,
-    DUAL_NORMAL_FORMAT,
+    MATERIAL_FORMAT,
     EDGES_FORMAT,
+    DETAIL_DEPTH_FORMAT,
 ];
 
 /// The sets the prepass's layout holds, which a twin lifts before its own.
@@ -433,9 +435,9 @@ pub(super) struct GbufferPass {
     resolve: PipelineId,
     /// The resolve that also writes the detail depth.
     resolve_detail: PipelineId,
-    /// At two samples, the draw that writes the single-sample G-buffer, the
-    /// edges and the prepass's depth from them.
-    msaa_resolve: Option<PipelineId>,
+    /// At two samples, the draw that writes what the single-sample passes
+    /// read from them, then the same with the detail depth.
+    msaa_resolve: Option<[PipelineId; 2]>,
 }
 
 impl GbufferPass {
@@ -469,11 +471,17 @@ impl GbufferPass {
             DEPTH_FORMAT,
         ));
         let msaa_resolve = msaa.then(|| {
-            device.create_graphics_pipeline(&resolve_desc(
-                ShaderId::DeferredMsaaResolveFrag,
-                &MSAA_RESOLVE_FORMATS,
-                PREPASS_DEPTH_FORMAT,
-            ))
+            [
+                (ShaderId::DeferredMsaaResolveFrag, 4),
+                (ShaderId::DeferredMsaaResolveFragDetail, 5),
+            ]
+            .map(|(fragment, targets)| {
+                device.create_graphics_pipeline(&resolve_desc(
+                    fragment,
+                    &MSAA_RESOLVE_FORMATS[..targets],
+                    PREPASS_DEPTH_FORMAT,
+                ))
+            })
         });
         // Front faces culled, no depth: the box's back faces reach every pixel
         // it holds a surface at, and the shader tests the depth it samples,
@@ -937,24 +945,26 @@ pub(super) struct MsaaViews {
     pub normal: TextureViewId,
     pub albedo: TextureViewId,
     pub surface: TextureViewId,
-    pub emissive: TextureViewId,
-    pub dual_normal: TextureViewId,
 }
 
 impl GbufferPass {
-    /// The full-screen draw that writes the single-sample G-buffer from sample
-    /// 0 of the two-sample one, the pixels whose samples are different
-    /// surfaces into the edges, and the prepass's depth.
+    /// The full-screen draw that writes from the two-sample G-buffer the
+    /// normal and the motion the single-sample passes read, the prepass's
+    /// material, the pixels whose samples are different surfaces into the
+    /// edges, and the prepass's depth; and, given the prepass's camera
+    /// `frame`, the detail depth beside them.
     pub(super) fn record_msaa_resolve(
         &self,
         device: &Device,
         encoder: &mut Encoder,
         extent: [u32; 2],
         views: MsaaViews,
+        frame: Option<BufferId>,
     ) {
         let pipeline = self
             .msaa_resolve
-            .expect("the multisampled resolve is the two-sample pass's");
+            .expect("the multisampled resolve is the two-sample pass's")
+            [usize::from(frame.is_some())];
         let texture = |binding, view| Binding {
             binding,
             resource: BindingResource::Texture(view),
@@ -968,8 +978,6 @@ impl GbufferPass {
                 texture(2, views.normal),
                 texture(3, views.albedo),
                 texture(4, views.surface),
-                texture(5, views.emissive),
-                texture(6, views.dual_normal),
             ],
         );
         encoder.set_viewport(Viewport {
@@ -979,6 +987,17 @@ impl GbufferPass {
         });
         encoder.bind_pipeline(pipeline);
         encoder.bind_group(0, group);
+        if let Some(frame) = frame {
+            let frame_set = device.create_transient_bind_group(
+                pipeline,
+                1,
+                &[Binding {
+                    binding: 0,
+                    resource: BindingResource::UniformBuffer(frame),
+                }],
+            );
+            encoder.bind_group(1, frame_set);
+        }
         encoder.draw(3, 1, 0, 0);
     }
 }

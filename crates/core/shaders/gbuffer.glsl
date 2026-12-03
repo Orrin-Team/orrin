@@ -14,6 +14,7 @@
 #ifndef ORRIN_GBUFFER_GLSL
 #define ORRIN_GBUFFER_GLSL
 
+#include "depth.glsl"
 #include "material.glsl"
 #include "specular_aa.glsl"
 
@@ -147,6 +148,28 @@ GbufferSurface gbuffer_decode_surface(GbufferSurfaceTexel stored) {
     s.reflectance = float(texel.b & 0xFFu) / 255.0;
     s.specular_kernel = float(texel.a) / 65535.0 * SPEC_AA_KAPPA;
     return s;
+}
+
+// The depth `depth` at `uv` moved back along its ray by the depth bias `bias`,
+// under the jittered projection it was rasterised with: never nearer than the
+// geometry, and never past the far plane, where it would read as sky. To the
+// bit the depth itself where the bias is zero.
+float gbuffer_detail_depth(float depth, uint bias, vec2 uv, mat4 proj, mat4 inv_proj) {
+    if (bias == 0u) {
+        return depth;
+    }
+    vec4 view = inv_proj * vec4(uv * 2.0 - 1.0, depth, 1.0);
+    vec3 P = view.xyz / view.w;
+    P *= 1.0 + gbuffer_decode_depth_bias(bias) / length(P);
+    vec4 clip = proj * vec4(P, 1.0);
+    float moved = min(clip.z / clip.w, depth);
+    return moved > DEPTH_FAR ? moved : depth;
+}
+
+// Where in its pixel each of a two-sample target's samples lies: Vulkan's
+// standard locations, which the deferred path's device probe requires.
+vec2 gbuffer_sample_location(int sample_index) {
+    return sample_index == 0 ? vec2(0.75) : vec2(0.25);
 }
 
 #ifdef ORRIN_GBUFFER_CAMERA

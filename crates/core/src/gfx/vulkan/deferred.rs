@@ -182,30 +182,87 @@
 //! for a sky with no skybox. `vulkan::rendering` gives each attachment's
 //! reason.
 //!
-//! Built with the basepass, on the first frame that asks for the deferred path.
+//! **Two samples** are the draft's sample-frequency lighting, behind
+//! [`DeferredSettings::msaa`]: from the stencil to the sky, every node above
+//! runs at the G-buffer's two samples (`vulkan::gbuffer`) and lights every
+//! sample of every surface, the brute-force reference that sample shading
+//! only where the samples differ is measured against. The stencil-tested
+//! passes attach a two-sample depth-stencil of their own, which
+//! `deferred_sample_depth` fills with the basepass's two-sample depth through
+//! `gl_FragDepth`, a sample at a time, with the stencil cleared beside it: the
+//! two depths are the two above, for the same reason.
+//!
+//! What reads the G-buffer runs once a sample: the stencil's draws, a
+//! channel-tested volume, every lighting variant and the composite are
+//! `ORRIN_MSAA` variants that read their inputs at `gl_SampleID`, which by the
+//! Vulkan spec enables sample shading at a minimum of one for a fragment
+//! shader that statically uses it, so no pipeline asks for it, and each
+//! sample keeps, discards or lights itself. The plain volume and the sun's
+//! mark run once a pixel, since what they read is the same for both samples
+//! or nothing, and the depth and stencil tests they count and mark by are
+//! each sample's own anyway. The stencil and the channel test would be a
+//! pixel's cost rather than two by writing `gl_SampleMask` for the samples
+//! they keep, but vulkano 0.35's pipeline creation panics on any shader
+//! that declares it, reading the variable's pointer type as its array type.
+//!
+//! A sample that lights is positioned at its own location, which is what
+//! `gl_FragCoord` holds under sample shading, and the neighbours the
+//! surface's plane is taken across are read at the same sample. The two
+//! families share the one layout: a set layout names a sampled image, not
+//! whether it is multisampled, so the two-sample pipelines are built against
+//! the very layout the single-sample ones are, and its sets stay bound across
+//! them as they do across those.
+//!
+//! The sun's mask stays at one sample, as the draft draws it, so it can no
+//! longer share a pass with the two-sample stencil: one draw over every pixel
+//! does what the two draws above do, branching on the model the stencil would
+//! have tested, reading the first sample's surface, or the second's where the
+//! first is sky, and both samples read the texel it writes. So at an edge
+//! between two surfaces the second sample takes the first's shadow: a fringe a
+//! pixel wide where a silhouette crosses a shadow's edge behind it, the price
+//! of the draft's single-sample mask.
+//!
+//! The composite writes each sample into `deferred_lit`, the draft's
+//! two-sample RGBA16, which the sky and the debug lines draw over at two
+//! samples, and `deferred_lit_resolve` averages the two into the frame's
+//! colour, which every pass after reads as before. A draw rather than an
+//! attachment's resolve, since the two formats differ. The subsurface
+//! diffusion does not run at two samples: the subsurface model is lit with
+//! its own wrap, as a frame without the diffusion is.
+//!
+//! Built with the basepass, on the first frame that asks for the deferred
+//! path; the two-sample pipelines on the first frame drawn at two, so a
+//! session that never is builds none of them.
+//!
+//! [`DeferredSettings::msaa`]: crate::scene::DeferredSettings::msaa
 
 use std::ops::Range;
 
 use glam::Mat4;
 
 use crate::gfx::DirectionalLight;
-use crate::gfx::format::Format;
+use crate::gfx::format::{Format, SampleCount};
 use crate::gfx::graph::BufferUsage;
-use crate::gfx::light_volumes::{self, LightVolume, Shape};
+use crate::gfx::light_volumes::{self, LightVolume, Shape as VolumeShape};
 use crate::gfx::punctual::LightKind;
 use crate::gfx::rhi::{
-    BindGroupId, Binding, BindingResource, Blend, BufferDesc, BufferId, ColorWrites, DepthTest,
-    Device, Encoder, GraphicsPipelineDesc, MemoryLocation, PipelineId, StencilCompare, StencilFace,
-    StencilOp, StencilTest, TextureViewId, VertexAttribute, VertexFormat, VertexStream, Viewport,
+    BindGroupId, Binding, BindingResource, Blend, BufferDesc, BufferId, ColorWrites, DepthCompare,
+    DepthTest, Device, Encoder, GraphicsPipelineDesc, MemoryLocation, PipelineId, StencilCompare,
+    StencilFace, StencilOp, StencilTest, TextureViewId, VertexAttribute, VertexFormat,
+    VertexStream, Viewport,
 };
 use crate::gfx::shaders::ShaderId;
 
 use super::forward::{ForwardPass, ForwardSets};
-use super::gbuffer::{DEPTH_FORMAT, EMISSIVE_FORMAT};
+use super::gbuffer::{DEPTH_FORMAT, EMISSIVE_FORMAT, MSAA_SAMPLES};
 use super::hdr::HDR_FORMAT;
 use super::{environment, line};
 
 pub(super) const SPECULAR_FORMAT: Format = Format::Rgba16Float;
+
+/// The lit frame at two samples: the draft's RGBA16, which
+/// `deferred_lit_resolve` averages into the frame's packed colour.
+pub(super) const LIT_FORMAT: Format = Format::Rgba16Float;
 
 /// Shading models 1 to 5 of `gbuffer.glsl`; zero is the sky.
 const MODELS: usize = 5;
@@ -276,6 +333,77 @@ const LAYOUT_SOURCE: ShaderId = ShaderId::DeferredLightFragLocalClearCoat;
 /// shadow mask with the rest, and pushes nothing.
 const SET_SOURCE: ShaderId = ShaderId::DeferredLightFragSunClearCoat;
 
+/// What differs between the lighting at one sample and at two.
+struct Shape {
+    samples: SampleCount,
+    /// The composite's and the sky's target.
+    lit: [Format; 1],
+    stencil: ShaderId,
+    lighting: [ShaderId; MODELS],
+    sun: [[ShaderId; MODELS]; 2],
+    local: [[ShaderId; MODELS]; 2],
+    volume_channels: ShaderId,
+    composite: ShaderId,
+}
+
+const ONE_SAMPLE: Shape = Shape {
+    samples: SampleCount::Sample1,
+    lit: [HDR_FORMAT],
+    stencil: ShaderId::DeferredStencilFrag,
+    lighting: LIGHTING,
+    sun: SUN_LIGHTING,
+    local: LOCAL_LIGHTING,
+    volume_channels: ShaderId::LightVolumeFragChannels,
+    composite: ShaderId::DeferredCompositeFrag,
+};
+
+const TWO_SAMPLES: Shape = Shape {
+    samples: MSAA_SAMPLES,
+    lit: [LIT_FORMAT],
+    stencil: ShaderId::DeferredStencilFragMsaa,
+    lighting: [
+        ShaderId::DeferredLightFragMsaa,
+        ShaderId::DeferredLightFragClearCoatMsaa,
+        ShaderId::DeferredLightFragSheenMsaa,
+        ShaderId::DeferredLightFragAnisotropyMsaa,
+        ShaderId::DeferredLightFragSubsurfaceMsaa,
+    ],
+    sun: [
+        [
+            ShaderId::DeferredLightFragSunUnshadowedMsaa,
+            ShaderId::DeferredLightFragSunClearCoatUnshadowedMsaa,
+            ShaderId::DeferredLightFragSunSheenUnshadowedMsaa,
+            ShaderId::DeferredLightFragSunAnisotropyUnshadowedMsaa,
+            ShaderId::DeferredLightFragSunSubsurfaceUnshadowedMsaa,
+        ],
+        [
+            ShaderId::DeferredLightFragSunMsaa,
+            ShaderId::DeferredLightFragSunClearCoatMsaa,
+            ShaderId::DeferredLightFragSunSheenMsaa,
+            ShaderId::DeferredLightFragSunAnisotropyMsaa,
+            ShaderId::DeferredLightFragSunSubsurfaceMsaa,
+        ],
+    ],
+    local: [
+        [
+            ShaderId::DeferredLightFragLocalUnshadowedMsaa,
+            ShaderId::DeferredLightFragLocalClearCoatUnshadowedMsaa,
+            ShaderId::DeferredLightFragLocalSheenUnshadowedMsaa,
+            ShaderId::DeferredLightFragLocalAnisotropyUnshadowedMsaa,
+            ShaderId::DeferredLightFragLocalSubsurfaceUnshadowedMsaa,
+        ],
+        [
+            ShaderId::DeferredLightFragLocalMsaa,
+            ShaderId::DeferredLightFragLocalClearCoatMsaa,
+            ShaderId::DeferredLightFragLocalSheenMsaa,
+            ShaderId::DeferredLightFragLocalAnisotropyMsaa,
+            ShaderId::DeferredLightFragLocalSubsurfaceMsaa,
+        ],
+    ],
+    volume_channels: ShaderId::LightVolumeFragChannelsMsaa,
+    composite: ShaderId::DeferredCompositeFragMsaa,
+};
+
 /// The stencil's high nibble is the model, the low one a light volume's.
 const MODEL_MASK: u8 = 0xF0;
 const VOLUME_MASK: u8 = 0x0F;
@@ -334,7 +462,8 @@ const FORWARD_SETS: u32 = 5;
 /// `deferred_composite.frag` its own inputs.
 const GBUFFER_SET: u32 = 5;
 
-/// The views the lighting reads of the G-buffer and the resolve.
+/// The views the lighting reads of the G-buffer and the resolve, at the
+/// frame's samples but for the mask, which is always at one.
 pub(super) struct GbufferViews {
     /// The basepass's depth.
     pub depth: TextureViewId,
@@ -346,21 +475,15 @@ pub(super) struct GbufferViews {
     pub shadow_mask: Option<TextureViewId>,
 }
 
-pub(super) struct DeferredPass {
+/// The pipelines that draw at the frame's samples, from the stencil to the
+/// sky: one set at one sample, and one at two.
+struct Pipelines {
     stencil: PipelineId,
-    /// The layout of every pipeline below that lights.
-    layout: PipelineId,
     /// Indexed by shading model less one: each model's ambient light.
     lighting: [PipelineId; MODELS],
-    /// The sun's shadow on every surface, then behind a scattering one.
-    shadow_mask: [PipelineId; 2],
     /// Indexed by whether the frame has a shadow mask, then as `lighting`:
     /// each model's sun.
     sun: [[PipelineId; MODELS]; 2],
-    /// The subsurface model's, in a frame that diffuses its diffuse light
-    /// afterwards, whose wrap gives way to the diffusion as the forward
-    /// pass's does.
-    sun_subsurface_diffused: [PipelineId; 2],
     /// Marks the pixels the mask leaves the sun any light on.
     sun_mark: PipelineId,
     /// A light's volume, counted into the stencil's low nibble.
@@ -371,73 +494,233 @@ pub(super) struct DeferredPass {
     /// Indexed by whether the light has a shadow this frame, then as
     /// `lighting`: each model's lighting by one light, inside its volume.
     local: [[PipelineId; MODELS]; 2],
-    local_subsurface_diffused: [PipelineId; 2],
-    volume_vertices: BufferId,
-    sphere: Range<u32>,
-    cone: Range<u32>,
     composite: PipelineId,
-    /// The composite that paints a two-sample frame's edges, built on the
-    /// first such frame.
-    composite_edges: Option<PipelineId>,
     sky: PipelineId,
     lines: PipelineId,
 }
 
-impl DeferredPass {
-    pub fn new(device: &Device, forward: &ForwardPass) -> Self {
-        let stencil = device.create_graphics_pipeline(&GraphicsPipelineDesc {
+/// What only a frame drawn at two samples draws.
+struct TwoSamples {
+    pipelines: Pipelines,
+    /// The sun's shadow mask in one draw, at one sample.
+    shadow_mask: PipelineId,
+    /// The composite that paints the edges.
+    composite_edges: PipelineId,
+    sample_depth: PipelineId,
+    lit_resolve: PipelineId,
+}
+
+pub(super) struct DeferredPass {
+    /// The layout of every pipeline below that lights, at either sample
+    /// count.
+    layout: PipelineId,
+    one: Pipelines,
+    /// The sun's shadow on every surface, then behind a scattering one.
+    shadow_mask: [PipelineId; 2],
+    /// The subsurface model's sun and local light, in a frame that diffuses
+    /// its diffuse light afterwards, whose wrap gives way to the diffusion
+    /// as the forward pass's does; indexed as `Pipelines::sun` and
+    /// `Pipelines::local` are.
+    sun_subsurface_diffused: [PipelineId; 2],
+    local_subsurface_diffused: [PipelineId; 2],
+    /// Built on the first frame drawn at two samples.
+    two: Option<TwoSamples>,
+    volume_vertices: BufferId,
+    sphere: Range<u32>,
+    cone: Range<u32>,
+}
+
+/// A test of the stencil's model against the reference, writing nothing.
+fn tested(compare: StencilCompare) -> StencilTest {
+    StencilTest::both(
+        StencilFace {
+            compare,
+            pass: StencilOp::Keep,
+            fail: StencilOp::Keep,
+            depth_fail: StencilOp::Keep,
+        },
+        MODEL_MASK,
+        0,
+    )
+}
+
+/// A model's pixels inside the volume, each taken back to zero as it is lit,
+/// so the next light's volume counts from nothing. Added onto both targets,
+/// which the ambient draws wrote.
+fn local_desc(
+    forward: &ForwardPass,
+    shader: ShaderId,
+    samples: SampleCount,
+) -> GraphicsPipelineDesc<'static> {
+    GraphicsPipelineDesc {
+        depth_format: Some(DEPTH_FORMAT),
+        stencil: Some(StencilTest::both(
+            StencilFace {
+                compare: StencilCompare::Equal,
+                pass: StencilOp::DecrementWrap,
+                fail: StencilOp::Keep,
+                depth_fail: StencilOp::Keep,
+            },
+            MODEL_MASK | VOLUME_MASK,
+            VOLUME_MASK,
+        )),
+        attachment_blends: &[Blend::Additive, Blend::Additive],
+        layout_prefix_from: Some((forward.layout_source(), FORWARD_SETS)),
+        samples,
+        ..GraphicsPipelineDesc::fullscreen(
+            ShaderId::FullscreenVert,
+            shader,
+            &[EMISSIVE_FORMAT, SPECULAR_FORMAT],
+        )
+    }
+}
+
+/// The pipelines `shape` draws with, every one that lights against `layout`.
+fn pipelines(
+    device: &Device,
+    forward: &ForwardPass,
+    layout: PipelineId,
+    shape: &'static Shape,
+) -> Pipelines {
+    let samples = shape.samples;
+    let stencil = device.create_graphics_pipeline(&GraphicsPipelineDesc {
+        depth_format: Some(DEPTH_FORMAT),
+        stencil: Some(StencilTest::both(
+            StencilFace {
+                compare: StencilCompare::Always,
+                pass: StencilOp::Replace,
+                fail: StencilOp::Keep,
+                depth_fail: StencilOp::Keep,
+            },
+            0,
+            MODEL_MASK,
+        )),
+        samples,
+        ..GraphicsPipelineDesc::fullscreen(ShaderId::FullscreenVert, shape.stencil, &[])
+    });
+    let local = |shader: ShaderId| {
+        if shader == LAYOUT_SOURCE {
+            return layout;
+        }
+        device.create_graphics_pipeline(&GraphicsPipelineDesc {
+            layout_from: Some(layout),
+            layout_prefix_from: None,
+            ..local_desc(forward, shader, samples)
+        })
+    };
+    let model_tested = |shader: ShaderId, specular: Blend| {
+        device.create_graphics_pipeline(&GraphicsPipelineDesc {
             depth_format: Some(DEPTH_FORMAT),
-            stencil: Some(StencilTest::both(
-                StencilFace {
-                    compare: StencilCompare::Always,
-                    pass: StencilOp::Replace,
-                    fail: StencilOp::Keep,
-                    depth_fail: StencilOp::Keep,
-                },
-                0,
-                MODEL_MASK,
-            )),
-            ..GraphicsPipelineDesc::fullscreen(
-                ShaderId::FullscreenVert,
-                ShaderId::DeferredStencilFrag,
-                &[],
-            )
-        });
-        let tested = |compare| {
-            StencilTest::both(
-                StencilFace {
-                    compare,
-                    pass: StencilOp::Keep,
-                    fail: StencilOp::Keep,
-                    depth_fail: StencilOp::Keep,
-                },
-                MODEL_MASK,
-                0,
-            )
-        };
-        // A model's pixels inside the volume, each taken back to zero as it
-        // is lit, so the next light's volume counts from nothing. Added onto
-        // both targets, which the ambient draws wrote.
-        let local_desc = |shader: ShaderId| GraphicsPipelineDesc {
-            depth_format: Some(DEPTH_FORMAT),
-            stencil: Some(StencilTest::both(
-                StencilFace {
-                    compare: StencilCompare::Equal,
-                    pass: StencilOp::DecrementWrap,
-                    fail: StencilOp::Keep,
-                    depth_fail: StencilOp::Keep,
-                },
-                MODEL_MASK | VOLUME_MASK,
-                VOLUME_MASK,
-            )),
-            attachment_blends: &[Blend::Additive, Blend::Additive],
-            layout_prefix_from: Some((forward.layout_source(), FORWARD_SETS)),
+            stencil: Some(tested(StencilCompare::Equal)),
+            attachment_blends: &[Blend::Additive, specular],
+            layout_from: Some(layout),
+            samples,
             ..GraphicsPipelineDesc::fullscreen(
                 ShaderId::FullscreenVert,
                 shader,
                 &[EMISSIVE_FORMAT, SPECULAR_FORMAT],
             )
-        };
+        })
+    };
+    // Unmasked, a model's pixels, added onto the ambient draws. Masked,
+    // only those the mark left at one, each taken back to zero as a local
+    // light's are.
+    let sun = |masked: usize| {
+        move |shader| {
+            if masked == 1 {
+                local(shader)
+            } else {
+                model_tested(shader, Blend::Additive)
+            }
+        }
+    };
+    // Any surface's pixel the shader keeps, its count set to one. Once a
+    // pixel at two samples too, since both samples read one texel of the
+    // mask, and the stencil test is a sample's own.
+    let sun_mark = device.create_graphics_pipeline(&GraphicsPipelineDesc {
+        depth_format: Some(DEPTH_FORMAT),
+        stencil: Some(StencilTest::both(
+            StencilFace {
+                compare: StencilCompare::NotEqual,
+                pass: StencilOp::Replace,
+                fail: StencilOp::Keep,
+                depth_fail: StencilOp::Keep,
+            },
+            MODEL_MASK,
+            VOLUME_MASK,
+        )),
+        color_writes: ColorWrites::None,
+        layout_from: Some(layout),
+        samples,
+        ..GraphicsPipelineDesc::fullscreen(
+            ShaderId::FullscreenVert,
+            ShaderId::DeferredLightFragSunMark,
+            &[EMISSIVE_FORMAT, SPECULAR_FORMAT],
+        )
+    });
+    // Depth-fail counting: a face behind the surface at a pixel adds one
+    // seen from inside and takes one away seen from outside, so a surface
+    // inside the volume ends at one and any other at zero, wherever the
+    // camera is. Never the sky's pixels, whose model is zero.
+    let counted = |depth_fail| StencilFace {
+        compare: StencilCompare::NotEqual,
+        pass: StencilOp::Keep,
+        fail: StencilOp::Keep,
+        depth_fail,
+    };
+    let volume = |fragment| {
+        device.create_graphics_pipeline(&GraphicsPipelineDesc {
+            depth_format: Some(DEPTH_FORMAT),
+            depth_test: Some(DepthTest {
+                write: false,
+                compare: crate::gfx::depth::NEARER,
+            }),
+            stencil: Some(StencilTest {
+                front: counted(StencilOp::DecrementWrap),
+                back: counted(StencilOp::IncrementWrap),
+                compare_mask: MODEL_MASK,
+                write_mask: VOLUME_MASK,
+            }),
+            vertex_streams: &[VOLUME_STREAM],
+            color_writes: ColorWrites::None,
+            samples,
+            ..GraphicsPipelineDesc::fullscreen(
+                ShaderId::LightVolumeVert,
+                fragment,
+                &[EMISSIVE_FORMAT, SPECULAR_FORMAT],
+            )
+        })
+    };
+    Pipelines {
+        stencil,
+        lighting: shape
+            .lighting
+            .map(|shader| model_tested(shader, Blend::None)),
+        sun: [0, 1].map(|masked| shape.sun[masked].map(sun(masked))),
+        sun_mark,
+        volume: volume(ShaderId::LightVolumeFrag),
+        volume_channels: volume(shape.volume_channels),
+        local: shape.local.map(|models| models.map(local)),
+        composite: device.create_graphics_pipeline(&composite_desc(
+            forward,
+            shape,
+            shape.composite,
+        )),
+        sky: device.create_graphics_pipeline(&GraphicsPipelineDesc {
+            depth_format: Some(DEPTH_FORMAT),
+            stencil: Some(tested(StencilCompare::Equal)),
+            samples,
+            ..environment::skybox_desc(&shape.lit)
+        }),
+        lines: device.create_graphics_pipeline(&GraphicsPipelineDesc {
+            samples,
+            ..line::line_desc(&shape.lit, DEPTH_FORMAT)
+        }),
+    }
+}
+
+impl DeferredPass {
+    pub fn new(device: &Device, forward: &ForwardPass) -> Self {
         // Compatible layouts need the same push constant ranges as well as
         // the same sets, so even the ambient variants, which push nothing,
         // take this one. A layout holds what its shaders read, and no one
@@ -453,45 +736,10 @@ impl DeferredPass {
         });
         let layout = device.create_graphics_pipeline(&GraphicsPipelineDesc {
             layout_prefix_from: Some((set_source, GBUFFER_SET + 1)),
-            ..local_desc(LAYOUT_SOURCE)
+            ..local_desc(forward, LAYOUT_SOURCE, SampleCount::Sample1)
         });
         device.destroy_pipeline(set_source);
-        let local = |shader: ShaderId| {
-            if shader == LAYOUT_SOURCE {
-                return layout;
-            }
-            device.create_graphics_pipeline(&GraphicsPipelineDesc {
-                layout_from: Some(layout),
-                layout_prefix_from: None,
-                ..local_desc(shader)
-            })
-        };
-        let model_tested = |shader: ShaderId, specular: Blend| {
-            device.create_graphics_pipeline(&GraphicsPipelineDesc {
-                depth_format: Some(DEPTH_FORMAT),
-                stencil: Some(tested(StencilCompare::Equal)),
-                attachment_blends: &[Blend::Additive, specular],
-                layout_from: Some(layout),
-                ..GraphicsPipelineDesc::fullscreen(
-                    ShaderId::FullscreenVert,
-                    shader,
-                    &[EMISSIVE_FORMAT, SPECULAR_FORMAT],
-                )
-            })
-        };
-        let lighting = |shader| model_tested(shader, Blend::None);
-        // Unmasked, a model's pixels, added onto the ambient draws. Masked,
-        // only those the mark left at one, each taken back to zero as a local
-        // light's are.
-        let sun = |masked: usize| {
-            move |shader| {
-                if masked == 1 {
-                    local(shader)
-                } else {
-                    model_tested(shader, Blend::Additive)
-                }
-            }
-        };
+        let one = pipelines(device, forward, layout, &ONE_SAMPLE);
         let mask = |shader, compare, blend| {
             device.create_graphics_pipeline(&GraphicsPipelineDesc {
                 depth_format: Some(DEPTH_FORMAT),
@@ -519,57 +767,11 @@ impl DeferredPass {
                 Blend::Additive,
             ),
         ];
-        // Any surface's pixel the shader keeps, its count set to one.
-        let sun_mark = device.create_graphics_pipeline(&GraphicsPipelineDesc {
-            depth_format: Some(DEPTH_FORMAT),
-            stencil: Some(StencilTest::both(
-                StencilFace {
-                    compare: StencilCompare::NotEqual,
-                    pass: StencilOp::Replace,
-                    fail: StencilOp::Keep,
-                    depth_fail: StencilOp::Keep,
-                },
-                MODEL_MASK,
-                VOLUME_MASK,
-            )),
-            color_writes: ColorWrites::None,
-            layout_from: Some(layout),
-            ..GraphicsPipelineDesc::fullscreen(
-                ShaderId::FullscreenVert,
-                ShaderId::DeferredLightFragSunMark,
-                &[EMISSIVE_FORMAT, SPECULAR_FORMAT],
-            )
-        });
-        // Depth-fail counting: a face behind the surface at a pixel adds one
-        // seen from inside and takes one away seen from outside, so a surface
-        // inside the volume ends at one and any other at zero, wherever the
-        // camera is. Never the sky's pixels, whose model is zero.
-        let counted = |depth_fail| StencilFace {
-            compare: StencilCompare::NotEqual,
-            pass: StencilOp::Keep,
-            fail: StencilOp::Keep,
-            depth_fail,
-        };
-        let volume = |fragment| {
+        let diffused_local = |shader| {
             device.create_graphics_pipeline(&GraphicsPipelineDesc {
-                depth_format: Some(DEPTH_FORMAT),
-                depth_test: Some(DepthTest {
-                    write: false,
-                    compare: crate::gfx::depth::NEARER,
-                }),
-                stencil: Some(StencilTest {
-                    front: counted(StencilOp::DecrementWrap),
-                    back: counted(StencilOp::IncrementWrap),
-                    compare_mask: MODEL_MASK,
-                    write_mask: VOLUME_MASK,
-                }),
-                vertex_streams: &[VOLUME_STREAM],
-                color_writes: ColorWrites::None,
-                ..GraphicsPipelineDesc::fullscreen(
-                    ShaderId::LightVolumeVert,
-                    fragment,
-                    &[EMISSIVE_FORMAT, SPECULAR_FORMAT],
-                )
+                layout_from: Some(layout),
+                layout_prefix_from: None,
+                ..local_desc(forward, shader, SampleCount::Sample1)
             })
         };
         let meshes = light_volumes::meshes();
@@ -582,57 +784,102 @@ impl DeferredPass {
             },
             bytes,
         );
-        let composite = device
-            .create_graphics_pipeline(&composite_desc(forward, ShaderId::DeferredCompositeFrag));
-        let sky = device.create_graphics_pipeline(&GraphicsPipelineDesc {
-            depth_format: Some(DEPTH_FORMAT),
-            stencil: Some(tested(StencilCompare::Equal)),
-            ..environment::skybox_desc(&[HDR_FORMAT])
-        });
-        let lines = device.create_graphics_pipeline(&line::line_desc(&[HDR_FORMAT], DEPTH_FORMAT));
         Self {
-            stencil,
             layout,
-            lighting: LIGHTING.map(lighting),
+            one,
             shadow_mask,
-            sun: [0, 1].map(|masked| SUN_LIGHTING[masked].map(sun(masked))),
-            sun_subsurface_diffused: [0, 1]
-                .map(|masked| sun(masked)(SUN_SUBSURFACE_DIFFUSED[masked])),
-            sun_mark,
-            volume: volume(ShaderId::LightVolumeFrag),
-            volume_channels: volume(ShaderId::LightVolumeFragChannels),
-            local: LOCAL_LIGHTING.map(|models| models.map(local)),
-            local_subsurface_diffused: LOCAL_SUBSURFACE_DIFFUSED.map(local),
+            // The sun's masked draws are a local light's, as in `pipelines`;
+            // its unmasked one is tested to the model alone.
+            sun_subsurface_diffused: [
+                device.create_graphics_pipeline(&GraphicsPipelineDesc {
+                    depth_format: Some(DEPTH_FORMAT),
+                    stencil: Some(tested(StencilCompare::Equal)),
+                    attachment_blends: &[Blend::Additive, Blend::Additive],
+                    layout_from: Some(layout),
+                    ..GraphicsPipelineDesc::fullscreen(
+                        ShaderId::FullscreenVert,
+                        SUN_SUBSURFACE_DIFFUSED[0],
+                        &[EMISSIVE_FORMAT, SPECULAR_FORMAT],
+                    )
+                }),
+                diffused_local(SUN_SUBSURFACE_DIFFUSED[1]),
+            ],
+            local_subsurface_diffused: LOCAL_SUBSURFACE_DIFFUSED.map(diffused_local),
+            two: None,
             volume_vertices,
             sphere: meshes.sphere,
             cone: meshes.cone,
-            composite,
-            composite_edges: None,
-            sky,
-            lines,
         }
     }
 
-    /// Build the composite's edge view, if no frame has yet.
-    pub(super) fn build_edges_view(&mut self, device: &Device, forward: &ForwardPass) {
-        if self.composite_edges.is_none() {
-            self.composite_edges = Some(device.create_graphics_pipeline(&composite_desc(
+    /// Build what a frame drawn at two samples draws, if no frame has yet.
+    pub(super) fn build_msaa(&mut self, device: &Device, forward: &ForwardPass) {
+        if self.two.is_some() {
+            return;
+        }
+        let layout = self.layout;
+        self.two = Some(TwoSamples {
+            pipelines: pipelines(device, forward, layout, &TWO_SAMPLES),
+            // Every pixel, written whatever is there: no stencil test at one
+            // sample says which are surfaces.
+            shadow_mask: device.create_graphics_pipeline(&GraphicsPipelineDesc {
+                layout_from: Some(layout),
+                ..GraphicsPipelineDesc::fullscreen(
+                    ShaderId::FullscreenVert,
+                    ShaderId::DeferredLightFragShadowMaskMsaa,
+                    &[SHADOW_MASK_FORMAT],
+                )
+            }),
+            composite_edges: device.create_graphics_pipeline(&composite_desc(
                 forward,
-                ShaderId::DeferredCompositeFragEdges,
-            )));
+                &TWO_SAMPLES,
+                ShaderId::DeferredCompositeFragMsaaEdges,
+            )),
+            sample_depth: device.create_graphics_pipeline(&GraphicsPipelineDesc {
+                depth_format: Some(DEPTH_FORMAT),
+                depth_test: Some(DepthTest {
+                    write: true,
+                    compare: DepthCompare::Always,
+                }),
+                samples: MSAA_SAMPLES,
+                ..GraphicsPipelineDesc::fullscreen(
+                    ShaderId::FullscreenVert,
+                    ShaderId::DeferredSampleDepthFrag,
+                    &[],
+                )
+            }),
+            lit_resolve: device.create_graphics_pipeline(&GraphicsPipelineDesc::fullscreen(
+                ShaderId::FullscreenVert,
+                ShaderId::DeferredLitResolveFrag,
+                &[HDR_FORMAT],
+            )),
+        });
+    }
+
+    fn two(&self) -> &TwoSamples {
+        self.two
+            .as_ref()
+            .expect("a frame drawn at two samples builds its pipelines")
+    }
+
+    fn pipelines(&self, msaa: bool) -> &Pipelines {
+        if msaa {
+            &self.two().pipelines
+        } else {
+            &self.one
         }
     }
 
     /// The skybox over the pixels whose model is zero, for
     /// `EnvironmentPass::record_skybox` once the stencil reference is the
     /// sky's ([`Self::begin_sky`]).
-    pub(super) fn sky_pipeline(&self) -> PipelineId {
-        self.sky
+    pub(super) fn sky_pipeline(&self, msaa: bool) -> PipelineId {
+        self.pipelines(msaa).sky
     }
 
     /// The debug lines against the G-buffer's depth, for `LinePass::record`.
-    pub(super) fn line_pipeline(&self) -> PipelineId {
-        self.lines
+    pub(super) fn line_pipeline(&self, msaa: bool) -> PipelineId {
+        self.pipelines(msaa).lines
     }
 
     /// The sky's model as the stencil reference: the skybox's recording binds
@@ -641,16 +888,43 @@ impl DeferredPass {
         encoder.set_stencil_reference(model_reference(0));
     }
 
-    /// Each model's reference into the stencil over that model's pixels.
+    /// The two-sample basepass's `depth` into the depth-stencil attached,
+    /// sample by sample.
+    pub(super) fn record_sample_depth(
+        &self,
+        device: &Device,
+        encoder: &mut Encoder,
+        extent: [u32; 2],
+        depth: TextureViewId,
+    ) {
+        let pipeline = self.two().sample_depth;
+        let group = device.create_bind_group(
+            pipeline,
+            0,
+            &[Binding {
+                binding: 0,
+                resource: BindingResource::Texture(depth),
+            }],
+        );
+        set_viewport(encoder, extent);
+        encoder.bind_pipeline(pipeline);
+        encoder.bind_group(0, group);
+        encoder.draw(3, 1, 0, 0);
+    }
+
+    /// Each model's reference into the stencil over that model's pixels, or
+    /// at two samples over its samples.
     pub(super) fn record_stencil(
         &self,
         device: &Device,
         encoder: &mut Encoder,
         extent: [u32; 2],
         surface: TextureViewId,
+        msaa: bool,
     ) {
+        let pipeline = self.pipelines(msaa).stencil;
         let group = device.create_bind_group(
-            self.stencil,
+            pipeline,
             0,
             &[Binding {
                 binding: 0,
@@ -658,7 +932,7 @@ impl DeferredPass {
             }],
         );
         set_viewport(encoder, extent);
-        encoder.bind_pipeline(self.stencil);
+        encoder.bind_pipeline(pipeline);
         encoder.bind_group(0, group);
         for model in 1..=MODELS {
             encoder.set_stencil_reference(model_reference(model));
@@ -698,9 +972,14 @@ impl DeferredPass {
         )
     }
 
-    /// The sun's shadow mask, over the pixels the stencil says are a surface.
-    /// `gbuffer` has no mask, since this is what writes it; the rest is what
+    /// The sun's shadow mask, over the pixels the stencil says are a surface,
+    /// or at two samples over every pixel in one draw. `gbuffer` has no mask,
+    /// since this is what writes it; the rest is what
     /// [`Self::record_lighting`] takes.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "a pass records from the frame's bindings; a params struct only renames the list"
+    )]
     pub(super) fn record_shadow_mask(
         &self,
         device: &Device,
@@ -709,16 +988,26 @@ impl DeferredPass {
         sets: &ForwardSets,
         frame: BufferId,
         gbuffer: GbufferViews,
+        msaa: bool,
     ) {
         let group = self.gbuffer_group(device, frame, &gbuffer);
         set_viewport(encoder, extent);
+        let bind_sets = |encoder: &mut Encoder| {
+            for (set, forward) in sets.groups().iter().enumerate() {
+                encoder.bind_group(set as u32, *forward);
+            }
+            encoder.bind_group(GBUFFER_SET, group);
+        };
+        if msaa {
+            encoder.bind_pipeline(self.two().shadow_mask);
+            bind_sets(encoder);
+            encoder.draw(3, 1, 0, 0);
+            return;
+        }
         for (index, &pipeline) in self.shadow_mask.iter().enumerate() {
             encoder.bind_pipeline(pipeline);
             if index == 0 {
-                for (set, forward) in sets.groups().iter().enumerate() {
-                    encoder.bind_group(set as u32, *forward);
-                }
-                encoder.bind_group(GBUFFER_SET, group);
+                bind_sets(encoder);
                 encoder.set_stencil_reference(model_reference(0));
             } else {
                 encoder.set_stencil_reference(model_reference(SUBSURFACE));
@@ -731,9 +1020,10 @@ impl DeferredPass {
     /// ambient light, then the sun as `sun` says, then each of `volumes`
     /// through its stencil volume. `sets` are the forward pass's, whose first
     /// five sets this layout lifts, `frame` the prepass's camera block,
-    /// `view_proj` the jittered matrix the basepass was drawn with, and
+    /// `view_proj` the jittered matrix the basepass was drawn with,
     /// `diffused` whether the subsurface diffusion runs over the emissive
-    /// target after this.
+    /// target after this, and `msaa` whether the frame is drawn at two
+    /// samples, which it never diffuses.
     #[allow(
         clippy::too_many_arguments,
         reason = "a pass records from the frame's bindings; a params struct only renames the list"
@@ -747,6 +1037,7 @@ impl DeferredPass {
         frame: BufferId,
         gbuffer: GbufferViews,
         diffused: bool,
+        msaa: bool,
         sun: SunDraw,
         volumes: &[LightVolume],
         view_proj: Mat4,
@@ -756,6 +1047,8 @@ impl DeferredPass {
             resource: BindingResource::Texture(view),
         };
         debug_assert_eq!(sun == SunDraw::Masked, gbuffer.shadow_mask.is_some());
+        debug_assert!(!(diffused && msaa));
+        let pipelines = self.pipelines(msaa);
         let group = self.gbuffer_group(device, frame, &gbuffer);
         // Only a channel-tested volume, binding a set of its own, makes these
         // be bound again.
@@ -774,7 +1067,7 @@ impl DeferredPass {
                 models
             };
         set_viewport(encoder, extent);
-        for (index, &pipeline) in self.lighting.iter().enumerate() {
+        for (index, &pipeline) in pipelines.lighting.iter().enumerate() {
             encoder.bind_pipeline(pipeline);
             if index == 0 {
                 bind_sets(encoder);
@@ -786,17 +1079,17 @@ impl DeferredPass {
         if sun != SunDraw::None {
             let masked = sun == SunDraw::Masked;
             if masked {
-                encoder.bind_pipeline(self.sun_mark);
+                encoder.bind_pipeline(pipelines.sun_mark);
                 encoder.set_stencil_reference(1);
                 encoder.draw(3, 1, 0, 0);
             }
             // Every model's draw, for the reason a light's are.
-            let pipelines = models(
-                &self.sun,
+            let row = models(
+                &pipelines.sun,
                 &self.sun_subsurface_diffused,
                 usize::from(masked),
             );
-            for (index, &pipeline) in pipelines.iter().enumerate() {
+            for (index, &pipeline) in row.iter().enumerate() {
                 encoder.bind_pipeline(pipeline);
                 encoder.set_stencil_reference(model_reference(index + 1) | u8::from(masked));
                 encoder.draw(3, 1, 0, 0);
@@ -807,14 +1100,14 @@ impl DeferredPass {
             return;
         }
         let local: [[PipelineId; MODELS]; 2] = std::array::from_fn(|shadowed| {
-            models(&self.local, &self.local_subsurface_diffused, shadowed)
+            models(&pipelines.local, &self.local_subsurface_diffused, shadowed)
         });
         let channels_group = volumes
             .iter()
             .any(|volume| volume.channels != light_volumes::KEPT_CHANNELS)
             .then(|| {
                 device.create_transient_bind_group(
-                    self.volume_channels,
+                    pipelines.volume_channels,
                     0,
                     &[texture(0, gbuffer.normal)],
                 )
@@ -829,7 +1122,7 @@ impl DeferredPass {
             let matrix = matrix_words(view_proj * volume.model);
             match channels_group {
                 Some(channels) if volume.channels != light_volumes::KEPT_CHANNELS => {
-                    encoder.bind_pipeline(self.volume_channels);
+                    encoder.bind_pipeline(pipelines.volume_channels);
                     encoder.bind_group(0, channels);
                     let mut words = [0; 17];
                     words[..16].copy_from_slice(&matrix);
@@ -838,14 +1131,14 @@ impl DeferredPass {
                     sets_bound = false;
                 }
                 _ => {
-                    encoder.bind_pipeline(self.volume);
+                    encoder.bind_pipeline(pipelines.volume);
                     encoder.push_constants(&matrix);
                 }
             }
             encoder.set_stencil_reference(0);
             let vertices = match volume.shape {
-                Shape::Sphere => &self.sphere,
-                Shape::Cone => &self.cone,
+                VolumeShape::Sphere => &self.sphere,
+                VolumeShape::Cone => &self.cone,
             };
             encoder.draw(vertices.end - vertices.start, 1, vertices.start, 0);
             // Every model's draw, whether or not the frame has a pixel of it:
@@ -866,9 +1159,9 @@ impl DeferredPass {
         }
     }
 
-    /// The diffuse and specular light summed into the frame's colour and
-    /// fogged. `sets` and `frame` are what [`Self::record_lighting`] takes,
-    /// `depth` the basepass's, and `edges` a two-sample frame's, to paint.
+    /// The diffuse and specular light summed into the lit frame and fogged.
+    /// `sets` and `frame` are what [`Self::record_lighting`] takes, `depth`
+    /// the basepass's, and `edges` a two-sample frame's, to paint.
     #[allow(
         clippy::too_many_arguments,
         reason = "a pass records from the frame's bindings; a params struct only renames the list"
@@ -883,6 +1176,7 @@ impl DeferredPass {
         depth: TextureViewId,
         diffuse: TextureViewId,
         specular: TextureViewId,
+        msaa: bool,
         edges: Option<TextureViewId>,
     ) {
         let texture = |binding, view| Binding {
@@ -890,10 +1184,8 @@ impl DeferredPass {
             resource: BindingResource::Texture(view),
         };
         let pipeline = match edges {
-            Some(_) => self
-                .composite_edges
-                .expect("a two-sample frame builds the edge view"),
-            None => self.composite,
+            Some(_) => self.two().composite_edges,
+            None => self.pipelines(msaa).composite,
         };
         let bindings = [
             Binding {
@@ -916,11 +1208,38 @@ impl DeferredPass {
         encoder.set_stencil_reference(model_reference(0));
         encoder.draw(3, 1, 0, 0);
     }
+
+    /// The two-sample `lit` frame averaged into the frame's colour.
+    pub(super) fn record_lit_resolve(
+        &self,
+        device: &Device,
+        encoder: &mut Encoder,
+        extent: [u32; 2],
+        lit: TextureViewId,
+    ) {
+        let pipeline = self.two().lit_resolve;
+        let group = device.create_bind_group(
+            pipeline,
+            0,
+            &[Binding {
+                binding: 0,
+                resource: BindingResource::Texture(lit),
+            }],
+        );
+        set_viewport(encoder, extent);
+        encoder.bind_pipeline(pipeline);
+        encoder.bind_group(0, group);
+        encoder.draw(3, 1, 0, 0);
+    }
 }
 
-/// The composite or its edge view: the sum over every surface pixel, with the
-/// forward layout's sets lifted.
-fn composite_desc(forward: &ForwardPass, fragment: ShaderId) -> GraphicsPipelineDesc<'static> {
+/// The composite or its edge view: the sum over every surface pixel, at
+/// `shape`'s samples, with the forward layout's sets lifted.
+fn composite_desc(
+    forward: &ForwardPass,
+    shape: &'static Shape,
+    fragment: ShaderId,
+) -> GraphicsPipelineDesc<'static> {
     GraphicsPipelineDesc {
         depth_format: Some(DEPTH_FORMAT),
         stencil: Some(StencilTest::both(
@@ -934,7 +1253,8 @@ fn composite_desc(forward: &ForwardPass, fragment: ShaderId) -> GraphicsPipeline
             0,
         )),
         layout_prefix_from: Some((forward.layout_source(), FORWARD_SETS)),
-        ..GraphicsPipelineDesc::fullscreen(ShaderId::FullscreenVert, fragment, &[HDR_FORMAT])
+        samples: shape.samples,
+        ..GraphicsPipelineDesc::fullscreen(ShaderId::FullscreenVert, fragment, &shape.lit)
     }
 }
 

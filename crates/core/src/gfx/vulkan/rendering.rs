@@ -287,8 +287,9 @@ pub(super) fn rendering_info(
         // one that does blurs it across the silhouette and masks its taps by
         // the zero radius the sky clears to.
         //
-        // At two samples these are the two-sample targets, cleared alike, and
-        // the multisampled resolve copies the sky's clears on.
+        // At two samples these are the two-sample targets, cleared alike:
+        // the multisampled resolve copies the velocity's and the normal's
+        // clears on, and the stencil reads the surface's sample by sample.
         // Depth alone, cleared to far, for the basepass to draw over.
         PassBody::DeferredPrepass => RenderTargets {
             colors: Vec::new(),
@@ -358,29 +359,34 @@ pub(super) fn rendering_info(
         // One triangle over every target and the depth, which
         // `deferred_msaa_resolve.frag` writes on every path.
         PassBody::DeferredMsaaResolve => {
+            let prepass = ids.prepass.expect("a resolve without the prepass");
             let gbuffer = ids.gbuffer.expect("a resolve without its G-buffer");
             let edges = gbuffer
                 .msaa
                 .expect("the multisampled resolve without its samples")
                 .edges;
-            let colors = [
-                gbuffer.velocity,
-                gbuffer.normal,
-                gbuffer.albedo,
-                gbuffer.surface,
-                gbuffer.emissive,
-                gbuffer.dual_normal,
-                edges,
-            ]
-            .map(|target| overwritten(images.texture(target)))
-            .to_vec();
+            let colors = [gbuffer.velocity, gbuffer.normal, prepass.material, edges]
+                .into_iter()
+                .chain(gbuffer.detail_depth)
+                .map(|target| overwritten(images.texture(target)))
+                .collect();
             RenderTargets {
                 colors,
-                depth: Some(depth_overwritten(
-                    images.texture(ids.prepass.expect("a resolve without the prepass").depth),
-                )),
+                depth: Some(depth_overwritten(images.texture(prepass.depth))),
             }
         }
+        // Every sample's depth written by the copy, and the stencil cleared
+        // beside it, as the resolve leaves them at one sample.
+        PassBody::DeferredSampleDepth => RenderTargets {
+            colors: Vec::new(),
+            depth: Some(depth_stencil_written(
+                images.texture(
+                    ids.gbuffer
+                        .expect("the sample depth without its G-buffer")
+                        .depth,
+                ),
+            )),
+        },
         // One triangle over both targets, which `deferred_resolve.frag` writes
         // on every path.
         PassBody::DeferredResolve => {
@@ -409,17 +415,20 @@ pub(super) fn rendering_info(
         // Not cleared: the first draw writes both channels of every surface
         // pixel, unblended, and the mark and the sun's draws that read it are
         // stencil-tested to those. The stencil is attached as the lighting's
-        // is, which is how the graph declares it.
+        // is, which is how the graph declares it. At two samples there is no
+        // stencil at the mask's one, and its one draw writes every pixel.
         PassBody::DeferredShadowMask => {
             let gbuffer = ids.gbuffer.expect("the shadow mask without its G-buffer");
-            RenderTargets {
-                colors: vec![written_where_read(
-                    images.texture(
-                        ids.shadow_mask
-                            .expect("a shadow mask pass without its mask"),
-                    ),
-                )],
-                depth: Some(depth_stencil_marked(images.texture(gbuffer.depth))),
+            let mask = images.texture(
+                ids.shadow_mask
+                    .expect("a shadow mask pass without its mask"),
+            );
+            match gbuffer.msaa {
+                Some(_) => color_only(overwritten(mask)),
+                None => RenderTargets {
+                    colors: vec![written_where_read(mask)],
+                    depth: Some(depth_stencil_marked(images.texture(gbuffer.depth))),
+                },
             }
         }
         // The diffuse light onto the emissive the basepass left. The specular
@@ -444,10 +453,11 @@ pub(super) fn rendering_info(
         // a frame with no sky to draw shows there: the stencil keeps the sum
         // off those pixels. Not cleared when the skybox draws, since its
         // triangle then writes every pixel the stencil keeps the sum off,
-        // and the two leave none between them.
+        // and the two leave none between them. Sample by sample, in a frame
+        // drawn at two.
         PassBody::DeferredComposite => {
             let gbuffer = ids.gbuffer.expect("the composite without its G-buffer");
-            let color = images.texture(ids.hdr_color);
+            let color = images.texture(gbuffer.msaa.map_or(ids.hdr_color, |msaa| msaa.lit));
             RenderTargets {
                 colors: vec![if skybox {
                     overwritten(color)
@@ -460,11 +470,14 @@ pub(super) fn rendering_info(
         // Over the composite, which the stencil keeps the sky off.
         PassBody::DeferredSky => {
             let gbuffer = ids.gbuffer.expect("the sky without its G-buffer");
+            let color = gbuffer.msaa.map_or(ids.hdr_color, |msaa| msaa.lit);
             RenderTargets {
-                colors: vec![drawn_over(images.texture(ids.hdr_color))],
+                colors: vec![drawn_over(images.texture(color))],
                 depth: Some(depth_stencil_borrowed(images.texture(gbuffer.depth))),
             }
         }
+        // Every pixel written by the one triangle that averages the samples.
+        PassBody::DeferredLitResolve => color_only(overwritten(images.texture(ids.hdr_color))),
         // Not cleared: each of these three is one triangle over its whole
         // target, drawn by a fragment shader that writes its output before
         // every `return` and never discards, so a clear is traffic the draw
@@ -724,6 +737,7 @@ mod tests {
             ShaderId::SsaoBlurFrag,
             ShaderId::ContactShadowsFrag,
             ShaderId::DeferredMsaaResolveFrag,
+            ShaderId::DeferredMsaaResolveFragDetail,
             ShaderId::DeferredResolveFrag,
             ShaderId::DeferredResolveFragDetail,
             ShaderId::DeferredLightFrag,
@@ -731,9 +745,17 @@ mod tests {
             ShaderId::DeferredLightFragSheen,
             ShaderId::DeferredLightFragAnisotropy,
             ShaderId::DeferredLightFragSubsurface,
+            ShaderId::DeferredLightFragMsaa,
+            ShaderId::DeferredLightFragClearCoatMsaa,
+            ShaderId::DeferredLightFragSheenMsaa,
+            ShaderId::DeferredLightFragAnisotropyMsaa,
+            ShaderId::DeferredLightFragSubsurfaceMsaa,
             ShaderId::DeferredLightFragShadowMask,
+            ShaderId::DeferredLightFragShadowMaskMsaa,
             ShaderId::DeferredCompositeFrag,
-            ShaderId::DeferredCompositeFragEdges,
+            ShaderId::DeferredCompositeFragMsaa,
+            ShaderId::DeferredCompositeFragMsaaEdges,
+            ShaderId::DeferredLitResolveFrag,
             ShaderId::SkyboxFrag,
         ] {
             let blob = shader.blob();

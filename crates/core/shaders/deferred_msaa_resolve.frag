@@ -1,10 +1,11 @@
 #version 460
 #extension GL_EXT_samplerless_texture_functions : require
 
-// The two-sample G-buffer handed to everything after it as the single-sample
-// one it was written against (`gfx/vulkan/gbuffer.rs`): every target copied
-// from sample 0, the pixels whose two samples are different surfaces marked
-// in the edges, and the prepass's depth.
+// What the single-sample passes after the two-sample G-buffer read of it
+// (`gfx/vulkan/gbuffer.rs`): the normal and the motion the screen-space passes
+// take, copied from sample 0; the prepass's material target, derived from
+// sample 0 as `deferred_resolve.frag` derives it; the pixels whose two samples
+// are different surfaces, marked in the edges; and the prepass's depth.
 //
 // Both samples of a pixel one fragment covered hold the same values, shaded
 // at the pixel's centre, so away from an edge sample 0 is what the
@@ -13,6 +14,9 @@
 // locations straddle the centre, so where the samples are one surface their
 // mean is the centre's depth; at an edge it is sample 0's, as the rest is.
 //
+// An `ORRIN_DETAIL_DEPTH` variant also writes the detail depth, from the
+// depth written here and sample 0's bias.
+//
 // Every pixel is written on every path, sky included.
 
 layout(set = 0, binding = 0) uniform texture2DMS u_depth;
@@ -20,18 +24,24 @@ layout(set = 0, binding = 1) uniform texture2DMS u_velocity;
 layout(set = 0, binding = 2) uniform texture2DMS u_normal;
 layout(set = 0, binding = 3) uniform texture2DMS u_albedo;
 layout(set = 0, binding = 4) uniform texture2DMS u_surface;
-layout(set = 0, binding = 5) uniform texture2DMS u_emissive;
-layout(set = 0, binding = 6) uniform texture2DMS u_dual_normal;
 
 layout(location = 0) out vec4 f_velocity;
 layout(location = 1) out vec4 f_normal;
-layout(location = 2) out vec4 f_albedo;
-layout(location = 3) out uvec4 f_surface;
-layout(location = 4) out vec4 f_emissive;
-layout(location = 5) out vec4 f_dual_normal;
-layout(location = 6) out float f_edge;
+layout(location = 2) out vec4 f_material;
+layout(location = 3) out float f_edge;
 
-#include "depth.glsl"
+#ifdef ORRIN_DETAIL_DEPTH
+// The prepass's camera block, whose jittered projection the depth was
+// rasterised with.
+layout(set = 1, binding = 0) uniform Frame {
+    mat4 view;
+    mat4 proj;
+    mat4 inv_proj;
+} frame;
+
+layout(location = 4) out float f_detail_depth;
+#endif
+
 #include "gbuffer.glsl"
 
 // Two samples of one surface lie a fraction of a pixel apart, so their
@@ -65,10 +75,20 @@ void main() {
 
     f_velocity = texelFetch(u_velocity, pixel, 0);
     f_normal = texelFetch(u_normal, pixel, 0);
-    f_albedo = texelFetch(u_albedo, pixel, 0);
-    f_surface = surface;
-    f_emissive = texelFetch(u_emissive, pixel, 0);
-    f_dual_normal = texelFetch(u_dual_normal, pixel, 0);
+    vec4 albedo = texelFetch(u_albedo, pixel, 0);
+    GbufferSurface s = gbuffer_decode_surface(texelFetch(u_surface, pixel, 0));
+    vec3 f0 = mix(vec3(0.16 * s.reflectance * s.reflectance), albedo.rgb, s.metallic);
+    f_material = vec4(f0, albedo.a);
     f_edge = edge ? 1.0 : 0.0;
-    gl_FragDepth = edge ? depth : 0.5 * (depth + other_depth);
+    float resolved = edge ? depth : 0.5 * (depth + other_depth);
+    gl_FragDepth = resolved;
+#ifdef ORRIN_DETAIL_DEPTH
+    f_detail_depth = gbuffer_detail_depth(
+        resolved,
+        s.depth_bias,
+        gl_FragCoord.xy / vec2(textureSize(u_depth)),
+        frame.proj,
+        frame.inv_proj
+    );
+#endif
 }

@@ -12,8 +12,11 @@
 // this pipeline lifts the forward layout's first five sets as the lighting
 // does; set 5 is the composite's own.
 //
-// The `ORRIN_EDGES` variant is a debug view of a two-sample frame: it paints
-// the pixels the multisampled resolve marked as edges a flat magenta at the
+// An `ORRIN_MSAA` variant composites a two-sample frame's light into its
+// two-sample lit frame, a sample at a time: it reads its inputs at
+// `gl_SampleID`, which is what runs it once a sample, at the sample's own
+// position. The `ORRIN_EDGES` variant of it is a debug view: it paints the
+// pixels the multisampled resolve marked as edges a flat magenta at the
 // ambient's luminance, as the shadow atlas's picture is scaled.
 
 #define ORRIN_LIGHTS_SET 0
@@ -51,9 +54,17 @@ layout(set = 5, binding = 0) uniform Frame {
     mat4 prev_view_proj;
     vec4 jitter;
 } frame;
+#ifdef ORRIN_MSAA
+layout(set = 5, binding = 1) uniform texture2DMS u_depth;
+layout(set = 5, binding = 2) uniform texture2DMS u_diffuse;
+layout(set = 5, binding = 3) uniform texture2DMS u_specular;
+#define LIGHT_FETCH(image, pixel) texelFetch(image, pixel, gl_SampleID)
+#else
 layout(set = 5, binding = 1) uniform texture2D u_depth;
 layout(set = 5, binding = 2) uniform texture2D u_diffuse;
 layout(set = 5, binding = 3) uniform texture2D u_specular;
+#define LIGHT_FETCH(image, pixel) texelFetch(image, pixel, 0)
+#endif
 #ifdef ORRIN_EDGES
 layout(set = 5, binding = 4) uniform texture2D u_edges;
 #endif
@@ -65,7 +76,7 @@ layout(location = 0) out vec4 f_color;
 
 void main() {
     ivec2 pixel = ivec2(gl_FragCoord.xy);
-    vec3 specular = texelFetch(u_specular, pixel, 0).rgb;
+    vec3 specular = LIGHT_FETCH(u_specular, pixel).rgb;
     // The irradiance alone, which the lighting writes to the specular target
     // so the emissive under the diffuse stays out of it; unfogged, as the
     // forward pass shows it.
@@ -73,10 +84,10 @@ void main() {
         f_color = vec4(specular, 1.0);
         return;
     }
-    vec3 color = texelFetch(u_diffuse, pixel, 0).rgb + specular;
+    vec3 color = LIGHT_FETCH(u_diffuse, pixel).rgb + specular;
 
     vec2 uv = gl_FragCoord.xy * lighting.viewport.zw;
-    vec3 P = gbuffer_world_position(uv, texelFetch(u_depth, pixel, 0).r);
+    vec3 P = gbuffer_world_position(uv, LIGHT_FETCH(u_depth, pixel).r);
     FogTerm fog = fog_term(u_fog.f.fog, u_fog_volume, P, uv);
     color = color * fog.transmittance + fog.inscatter;
 

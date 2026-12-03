@@ -165,6 +165,32 @@ fn restricted_lamp(render_path: RenderPath) -> CaptureSettings {
     }
 }
 
+/// `deferred-zoom-shadow-edges`.
+fn zoom_shadow_edges() -> CaptureSettings {
+    CaptureSettings {
+        shadows: true,
+        punctual_shadows: true,
+        render_path: RenderPath::Deferred,
+        camera: Some(Camera {
+            position: Vec3::new(-4.0, 1.6, 5.2),
+            target: Vec3::new(-4.0, -0.5, 3.9),
+            ..Camera::default()
+        }),
+        ..CaptureSettings::default()
+    }
+}
+
+/// `settings` with the deferred path's G-buffer at two samples.
+fn two_samples(settings: CaptureSettings) -> CaptureSettings {
+    CaptureSettings {
+        deferred: orrin_core::scene::DeferredSettings {
+            msaa: true,
+            ..settings.deferred
+        },
+        ..settings
+    }
+}
+
 /// Close on the parallax wall and nearly face on, under a sun turned to travel
 /// almost along it, down and across: about 72 degrees off its normal, so a
 /// block's upper and side edges would shadow the joints below and beside them.
@@ -260,10 +286,10 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
                 ..CaptureSettings::default()
             },
         ),
-        // The same at two samples, lit once a pixel from the first: against
-        // `deferred.png` the inside of every surface should match to a bit or
-        // two, and a silhouette is the first sample's coverage, as aliased as
-        // one sample's and moved by under a pixel. No edge is antialiased yet.
+        // The same at two samples, every sample lit and the two averaged:
+        // against `deferred.png` the inside of every surface should match to
+        // a bit or two, and a silhouette steps through three levels where one
+        // sample has two.
         (
             "deferred-msaa",
             CaptureSettings {
@@ -298,8 +324,8 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
             },
         ),
         // `deferred-msaa-taa-off` with every pixel whose two samples are
-        // different surfaces painted magenta: where the lighting will shade
-        // both samples, and nowhere else.
+        // different surfaces painted magenta: the pixels whose two samples
+        // need lighting apart, and no others.
         (
             "deferred-msaa-edges",
             CaptureSettings {
@@ -552,19 +578,17 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
         // pixels, so a reconstructed position or plane that is off shows as an
         // edge that moved or widened. No sky is in frame, so the exposure is
         // the floor's in both.
+        ("deferred-zoom-shadow-edges", zoom_shadow_edges()),
+        // The same at two samples, against `deferred-zoom-shadow-edges.png`:
+        // the same penumbrae, every lamp's shadow looked up per sample, and
+        // each cube's silhouette over the floor smooth. The sun's mask stays at
+        // one sample, so an edge whose two samples lie on either side of a sun
+        // shadow's boundary takes one sample's shadow for both; few edges here
+        // do, and `deferred-msaa-taa-off.png` shows that fringe better, as a
+        // lit line of floor along the top of the cube right of centre.
         (
-            "deferred-zoom-shadow-edges",
-            CaptureSettings {
-                shadows: true,
-                punctual_shadows: true,
-                render_path: RenderPath::Deferred,
-                camera: Some(Camera {
-                    position: Vec3::new(-4.0, 1.6, 5.2),
-                    target: Vec3::new(-4.0, -0.5, 3.9),
-                    ..Camera::default()
-                }),
-                ..CaptureSettings::default()
-            },
+            "deferred-msaa-zoom-shadow-edges",
+            two_samples(zoom_shadow_edges()),
         ),
         // The lobe row from a few metres, through each path: left to right the
         // clear coat, the velvet's sheen, the brushed metal's stretched
@@ -575,6 +599,14 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
         // lighting to drop. The glass draws after both paths' opaque light.
         ("zoom-lobes", lobe_row(RenderPath::ForwardPlus)),
         ("deferred-zoom-lobes", lobe_row(RenderPath::Deferred)),
+        // At two samples, each sphere lit a sample at a time by its own model:
+        // against `deferred-zoom-lobes.png` the same inside and smoother
+        // round, the scattering ones by the wrap alone since the diffusion
+        // does not run at two samples yet.
+        (
+            "deferred-msaa-zoom-lobes",
+            two_samples(lobe_row(RenderPath::Deferred)),
+        ),
         // Each lamp through a stencil volume of its own in the deferred one,
         // held against the forward one, which it should match: the camera
         // stands inside the blue lamp's reach, so that lamp's volume is cut by
@@ -590,6 +622,15 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
             "deferred-light-volumes",
             light_volumes(RenderPath::Deferred),
         ),
+        // The volumes counted a sample at a time, against
+        // `deferred-light-volumes.png`: the same pools, and a cube's edge in
+        // one smooth where a sample in front and one behind it are counted
+        // apart. A dark or bright seam along an edge is a sample the stencil
+        // counted as the other's.
+        (
+            "deferred-msaa-light-volumes",
+            two_samples(light_volumes(RenderPath::Deferred)),
+        ),
         // The red lamp lighting only the objects in its one channel: the floor
         // and every other cube in its pool take its light, and the cubes
         // between them only the other lamps', the sun's and the sky's, with
@@ -601,6 +642,13 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
         (
             "deferred-restricted-lamp",
             restricted_lamp(RenderPath::Deferred),
+        ),
+        // The channel read per sample by the lamp's volume, against
+        // `deferred-restricted-lamp.png`: a cube outside the lamp's channel
+        // against the red floor keeps no red on its own sample of an edge.
+        (
+            "deferred-msaa-restricted-lamp",
+            two_samples(restricted_lamp(RenderPath::Deferred)),
         ),
         // And the sun in the lamp's channel too, so the cubes in the other
         // take only the sky and the other lamps, and cast no sun shadow. The

@@ -1158,7 +1158,7 @@ impl VulkanRenderer {
                 self.deferred
                     .as_mut()
                     .expect("built above")
-                    .build_edges_view(&self.device, &self.forward);
+                    .build_msaa(&self.device, &self.forward);
             }
         } else if !self.backend.is_stale(self.extents()) {
             return;
@@ -5195,6 +5195,7 @@ impl FrameRecord<'_> {
                     .and_then(|gbuffer| gbuffer.msaa)
                     .expect("the graph scheduled the multisampled resolve with no samples");
                 let texture = |id| self.table.texture(id);
+                let gbuffer_ids = self.frame.ids.gbuffer.expect("checked above");
                 self.gbuffer
                     .expect("a deferred frame builds its basepass")
                     .record_msaa_resolve(
@@ -5205,11 +5206,29 @@ impl FrameRecord<'_> {
                             depth: texture(ids.depth),
                             velocity: texture(ids.velocity),
                             normal: texture(ids.normal),
-                            albedo: texture(ids.albedo),
-                            surface: texture(ids.surface),
-                            emissive: texture(ids.emissive),
-                            dual_normal: texture(ids.dual_normal),
+                            albedo: texture(gbuffer_ids.albedo),
+                            surface: texture(gbuffer_ids.surface),
                         },
+                        gbuffer_ids.detail_depth.map(|_| {
+                            self.frame_uniforms
+                                .expect("a deferred frame uploads the prepass's camera")
+                        }),
+                    );
+            }
+            PassBody::DeferredSampleDepth => {
+                let ids = self
+                    .frame
+                    .ids
+                    .gbuffer
+                    .and_then(|gbuffer| gbuffer.msaa)
+                    .expect("the graph scheduled the sample depth with no samples");
+                self.deferred
+                    .expect("a deferred frame builds its lighting")
+                    .record_sample_depth(
+                        self.device,
+                        encoder,
+                        self.render_extent,
+                        self.table.texture(ids.depth),
                     );
             }
             PassBody::DeferredResolve => {
@@ -5317,19 +5336,15 @@ impl FrameRecord<'_> {
                         encoder,
                         self.render_extent,
                         self.table.texture(ids.surface),
+                        ids.msaa.is_some(),
                     );
             }
             PassBody::DeferredShadowMask => {
                 let ids = self
                     .frame
                     .ids
-                    .gbuffer
+                    .lit_gbuffer()
                     .expect("the graph scheduled the shadow mask with no G-buffer");
-                let prepass = self
-                    .frame
-                    .ids
-                    .prepass
-                    .expect("a deferred frame has the basepass's depth");
                 self.deferred
                     .expect("a deferred frame builds its lighting")
                     .record_shadow_mask(
@@ -5340,26 +5355,25 @@ impl FrameRecord<'_> {
                         self.frame_uniforms
                             .expect("a deferred frame uploads the prepass's camera"),
                         deferred::GbufferViews {
-                            depth: self.table.texture(prepass.depth),
+                            depth: self.table.texture(ids.depth),
                             normal: self.table.texture(ids.normal),
                             albedo: self.table.texture(ids.albedo),
                             surface: self.table.texture(ids.surface),
                             dual_normal: self.table.texture(ids.dual_normal),
                             shadow_mask: None,
                         },
+                        self.frame
+                            .ids
+                            .gbuffer
+                            .is_some_and(|gbuffer| gbuffer.msaa.is_some()),
                     );
             }
             PassBody::DeferredLighting => {
                 let ids = self
                     .frame
                     .ids
-                    .gbuffer
+                    .lit_gbuffer()
                     .expect("the graph scheduled the lighting with no G-buffer");
-                let prepass = self
-                    .frame
-                    .ids
-                    .prepass
-                    .expect("a deferred frame has the basepass's depth");
                 self.deferred
                     .expect("a deferred frame builds its lighting")
                     .record_lighting(
@@ -5370,7 +5384,7 @@ impl FrameRecord<'_> {
                         self.frame_uniforms
                             .expect("a deferred frame uploads the prepass's camera"),
                         deferred::GbufferViews {
-                            depth: self.table.texture(prepass.depth),
+                            depth: self.table.texture(ids.depth),
                             normal: self.table.texture(ids.normal),
                             albedo: self.table.texture(ids.albedo),
                             surface: self.table.texture(ids.surface),
@@ -5382,6 +5396,10 @@ impl FrameRecord<'_> {
                                 .map(|id| self.table.texture(id)),
                         },
                         self.frame.ids.subsurface.is_some(),
+                        self.frame
+                            .ids
+                            .gbuffer
+                            .is_some_and(|gbuffer| gbuffer.msaa.is_some()),
                         self.deferred_sun,
                         self.light_volumes,
                         self.view.view_proj,
@@ -5398,10 +5416,10 @@ impl FrameRecord<'_> {
                     .ids
                     .deferred_specular
                     .expect("the composite without the specular light");
-                let prepass = self
+                let lit = self
                     .frame
                     .ids
-                    .prepass
+                    .lit_gbuffer()
                     .expect("a deferred frame has the basepass's depth");
                 self.deferred
                     .expect("a deferred frame builds its lighting")
@@ -5412,7 +5430,7 @@ impl FrameRecord<'_> {
                         &self.forward_sets,
                         self.frame_uniforms
                             .expect("a deferred frame uploads the prepass's camera"),
-                        self.table.texture(prepass.depth),
+                        self.table.texture(lit.depth),
                         // What `declare` gave the composite as the diffuse
                         // light: the diffusion's, where it ran.
                         self.table.texture(
@@ -5422,6 +5440,7 @@ impl FrameRecord<'_> {
                                 .map_or(ids.emissive, |sss| sss.blurred_y),
                         ),
                         self.table.texture(specular),
+                        ids.msaa.is_some(),
                         ids.msaa
                             .filter(|_| self.deferred_edges_view)
                             .map(|msaa| self.table.texture(msaa.edges)),
@@ -5431,10 +5450,15 @@ impl FrameRecord<'_> {
             PassBody::DeferredSky => {
                 let deferred = self.deferred.expect("a deferred frame builds its lighting");
                 deferred.begin_sky(encoder);
+                let msaa = self
+                    .frame
+                    .ids
+                    .gbuffer
+                    .is_some_and(|gbuffer| gbuffer.msaa.is_some());
                 self.environment.record_skybox(
                     self.device,
                     encoder,
-                    deferred.sky_pipeline(),
+                    deferred.sky_pipeline(msaa),
                     &self.view,
                     self.render_extent,
                     self.env,
@@ -5447,11 +5471,28 @@ impl FrameRecord<'_> {
                 self.line.record(
                     self.device,
                     encoder,
-                    deferred.line_pipeline(),
+                    deferred.line_pipeline(msaa),
                     self.debug_lines,
                     &self.view,
                     self.render_extent,
                 );
+            }
+            PassBody::DeferredLitResolve => {
+                let lit = self
+                    .frame
+                    .ids
+                    .gbuffer
+                    .and_then(|gbuffer| gbuffer.msaa)
+                    .expect("the graph scheduled the lit frame's resolve with no samples")
+                    .lit;
+                self.deferred
+                    .expect("a deferred frame builds its lighting")
+                    .record_lit_resolve(
+                        self.device,
+                        encoder,
+                        self.render_extent,
+                        self.table.texture(lit),
+                    );
             }
             PassBody::Forward => {
                 // One question, asked once: the graph decided which render

@@ -15,8 +15,6 @@
 // depth moved back along each pixel's ray by the depth bias the basepass
 // stored, and to the bit the basepass's own wherever that bias is zero.
 
-#include "depth.glsl"
-
 layout(set = 0, binding = 0) uniform texture2D u_depth;
 layout(set = 0, binding = 1) uniform texture2D u_albedo;
 layout(set = 0, binding = 2) uniform utexture2D u_surface;
@@ -51,18 +49,12 @@ void main() {
     f_material = vec4(f0, albedo.a);
 
 #ifdef ORRIN_DETAIL_DEPTH
-    float detail = depth;
-    if (s.depth_bias != 0u) {
-        vec2 uv = gl_FragCoord.xy / vec2(textureSize(u_depth, 0));
-        vec4 view = frame.inv_proj * vec4(uv * 2.0 - 1.0, depth, 1.0);
-        vec3 P = view.xyz / view.w;
-        P *= 1.0 + gbuffer_decode_depth_bias(s.depth_bias) / length(P);
-        vec4 clip = frame.proj * vec4(P, 1.0);
-        // Never nearer than the geometry, and never past the far plane, where
-        // it would read as sky.
-        float moved = min(clip.z / clip.w, depth);
-        detail = moved > DEPTH_FAR ? moved : depth;
-    }
-    f_detail_depth = detail;
+    f_detail_depth = gbuffer_detail_depth(
+        depth,
+        s.depth_bias,
+        gl_FragCoord.xy / vec2(textureSize(u_depth, 0)),
+        frame.proj,
+        frame.inv_proj
+    );
 #endif
 }
