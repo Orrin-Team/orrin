@@ -74,11 +74,12 @@ void main() {
     mat3 TBN = mat3(normalize(v_view_tangent), normalize(v_view_bitangent), normalize(v_view_normal));
 
     vec2 uv = v_uv;
+    float below = 0.0;
     if ((m.tex_flags.y & MATERIAL_PARALLAX) != 0u) {
         vec3 V = normalize(-v_view_pos);
         vec2 dx = dFdx(v_uv);
         vec2 dy = dFdy(v_uv);
-        uv = parallax_occlusion(
+        uv = parallax_occlusion_below(
             m.tex_flags.w,
             uv,
             normalize(vec3(dot(V, TBN[0]), dot(V, TBN[1]), dot(V, TBN[2]))),
@@ -89,7 +90,8 @@ void main() {
             m.parallax.y,
             m.parallax.z,
             dx,
-            dy
+            dy,
+            below
         );
     }
 
@@ -145,7 +147,7 @@ void main() {
 
     GbufferSurface packed;
     packed.brdf = v_material;
-    packed.depth_bias = 0u;
+    packed.depth_bias = gbuffer_encode_depth_bias(below);
     packed.shading_model = model;
     packed.metallic = o.metallic;
     packed.reflectance = m.params.z;

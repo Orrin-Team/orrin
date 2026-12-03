@@ -33,10 +33,20 @@ pub struct DeferredSettings {
     /// large: zero draws every unmasked surface into the prepass, and `inf`
     /// none but the marked ones, which with none marked declares no prepass.
     pub prepass_size: f32,
+    /// Whether the contact shadows and the ambient occlusion read the depth
+    /// with a parallax-mapped surface's relief imprinted into it, so the
+    /// grooves the march draws shadow and occlude as grooves, rather than the
+    /// flat depth its geometry rasterised. Off is the forward path's picture
+    /// of those surfaces.
+    #[reflect(default = true)]
+    pub detail_depth: bool,
 }
 
 impl Default for DeferredSettings {
     fn default() -> Self {
-        Self { prepass_size: 0.05 }
+        Self {
+            prepass_size: 0.05,
+            detail_depth: true,
+        }
     }
 }

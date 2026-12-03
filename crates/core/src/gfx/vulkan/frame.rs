@@ -290,6 +290,11 @@ pub struct FrameConfig {
     /// under an equal test (see `vulkan::gbuffer`). Ignored by a forward
     /// frame.
     pub deferred_prepass: bool,
+    /// Whether a deferred frame's resolve writes the detail depth, the
+    /// basepass's with the parallax relief imprinted, for the contact shadows
+    /// and the ambient occlusion to read in its place (see `vulkan::gbuffer`).
+    /// Ignored by a forward frame, and by one with neither of those readers.
+    pub detail_depth: bool,
 }
 
 /// What a screenshot shows.
@@ -588,6 +593,20 @@ pub struct FrameIds {
     pub skin: Option<SkinIds>,
 }
 
+impl FrameIds {
+    /// The depth the contact shadows and the ambient occlusion read: the
+    /// G-buffer's detail depth where the resolve writes one, and the
+    /// prepass's otherwise.
+    pub fn detail_depth(&self) -> Option<ResourceId> {
+        let prepass = self.prepass?;
+        Some(
+            self.gbuffer
+                .and_then(|gbuffer| gbuffer.detail_depth)
+                .unwrap_or(prepass.depth),
+        )
+    }
+}
+
 /// What the skin pass writes: the arena's two vertex streams, each one
 /// resource for every span in it, and last frame's pose.
 #[derive(Clone, Copy, Debug)]
@@ -833,6 +852,10 @@ pub struct GbufferIds {
     pub surface: ResourceId,
     pub emissive: ResourceId,
     pub dual_normal: ResourceId,
+    /// What the resolve writes beside its copy of the depth when the frame
+    /// imprints the depth bias: the basepass's depth moved back by it, read
+    /// by the contact shadows and the ambient occlusion alone.
+    pub detail_depth: Option<ResourceId>,
 }
 
 /// The froxel fog's two volumes.
@@ -1554,11 +1577,17 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
         // What the wireframe hides covered edges with.
         || (config.overlay && config.wireframe == Some(super::wireframe::Wireframe::OverShaded));
 
+    // In a deferred frame only the sun's mask and the blended queues read the
+    // contact shadows, and a node no pass reads is culled with its image.
+    let contact_read =
+        !config.deferred || config.sun_shadow_mask || config.transparency || config.refraction;
+
     // In a deferred frame the prepass is the G-buffer's, except for the two
     // images every pass after it would read in other formats: see
     // `vulkan::gbuffer`.
     let gbuffer = (wants_prepass && config.deferred).then(|| {
         use super::gbuffer as g;
+        let detail_depth_read = config.ssao || (config.contact_shadows && contact_read);
         GbufferIds {
             depth: builder.create_image("gbuffer_depth", ImageDesc::new(g::DEPTH_FORMAT)),
             velocity: builder.create_image("gbuffer_velocity", ImageDesc::new(g::VELOCITY_FORMAT)),
@@ -1568,6 +1597,12 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
             emissive: builder.create_image("gbuffer_emissive", ImageDesc::new(g::EMISSIVE_FORMAT)),
             dual_normal: builder
                 .create_image("gbuffer_dual_normal", ImageDesc::new(g::DUAL_NORMAL_FORMAT)),
+            detail_depth: (config.detail_depth && detail_depth_read).then(|| {
+                builder.create_image(
+                    "deferred_detail_depth",
+                    ImageDesc::new(g::DETAIL_DEPTH_FORMAT),
+                )
+            }),
         }
     });
     let prepass = wants_prepass.then(|| match gbuffer {
@@ -1699,14 +1734,17 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
                 record(id, PassBody::DeferredDecalIds, &mut bodies);
             }
 
-            let id = builder
+            let mut resolve = builder
                 .pass("deferred_resolve", PassKind::Inline)
                 .access(prepass.depth, Access::Sampled)
                 .access(gbuffer.albedo, Access::Sampled)
                 .access(gbuffer.surface, Access::Sampled)
                 .access(prepass.material, Access::ColorAttachment)
-                .access(gbuffer.depth, Access::DepthAttachment)
-                .build();
+                .access(gbuffer.depth, Access::DepthAttachment);
+            if let Some(detail) = gbuffer.detail_depth {
+                resolve = resolve.access(detail, Access::ColorAttachment);
+            }
+            let id = resolve.build();
             record(id, PassBody::DeferredResolve, &mut bodies);
         }
         (None, _) => {}
@@ -1731,11 +1769,21 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
         record(id, PassBody::OcclusionHiz, &mut bodies);
     }
 
+    // The depth the screen-space shadows and occlusion march: the detail
+    // depth where the resolve writes one, which nothing after them writes,
+    // and the flat one otherwise.
+    let detail_depth = prepass.map(|prepass| {
+        gbuffer
+            .and_then(|gbuffer| gbuffer.detail_depth)
+            .unwrap_or(prepass.depth)
+    });
+
     if let Some(ssao) = ssao {
         let prepass = prepass.expect("SSAO reads the geometry prepass");
+        let depth = detail_depth.expect("declared with the prepass");
         let id = builder
             .pass("ssao_resolve", PassKind::Inline)
-            .access(prepass.depth, Access::Sampled)
+            .access(depth, Access::Sampled)
             .access(prepass.normal, Access::Sampled)
             .access(ssao.raw_ao, Access::ColorAttachment)
             .build();
@@ -1746,7 +1794,7 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
         let id = builder
             .pass("ssao_blur", PassKind::Inline)
             .access(ssao.raw_ao, Access::Sampled)
-            .access(prepass.depth, Access::Sampled)
+            .access(depth, Access::Sampled)
             .access(ssao.ao, Access::ColorAttachment)
             .build();
         record(id, PassBody::SsaoBlur, &mut bodies);
@@ -1758,18 +1806,14 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
     // a hard visibility term whose noise is a dithered ray origin, and a spatial
     // filter would smear the contact it exists to sharpen. The temporal resolve
     // is what averages it.
-    //
-    // In a deferred frame only the sun's mask and the blended queues read it,
-    // and a node no pass reads is culled with its image.
-    let contact_read =
-        !config.deferred || config.sun_shadow_mask || config.transparency || config.refraction;
     let contact_shadows = (config.contact_shadows && contact_read).then(|| {
         let prepass = prepass.expect("contact shadows read the geometry prepass");
+        let depth = detail_depth.expect("declared with the prepass");
         let mask = builder.create_image("contact_shadow_mask", ImageDesc::new(MASK_FORMAT));
 
         let id = builder
             .pass("contact_shadows", PassKind::Inline)
-            .access(prepass.depth, Access::Sampled)
+            .access(depth, Access::Sampled)
             .access(prepass.normal, Access::Sampled)
             .access(mask, Access::ColorAttachment)
             .build();

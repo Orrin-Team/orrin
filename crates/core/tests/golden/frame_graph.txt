@@ -6332,30 +6332,33 @@
   ! gbuffer_surface ColorAttachmentOptimal->ShaderReadOnlyOptimal src ColorAttachmentOutput/ColorAttachmentRead|ColorAttachmentWrite dst VertexShader|FragmentShader|ComputeShader/ShaderSampledRead
   ! prepass_material Undefined->ColorAttachmentOptimal src TopOfPipe/- dst ColorAttachmentOutput/ColorAttachmentRead|ColorAttachmentWrite
   ! gbuffer_depth Undefined->DepthStencilAttachmentOptimal src TopOfPipe/- dst EarlyFragmentTests|LateFragmentTests/DepthStencilAttachmentRead|DepthStencilAttachmentWrite
+  ! deferred_detail_depth Undefined->ColorAttachmentOptimal src TopOfPipe/- dst ColorAttachmentOutput/ColorAttachmentRead|ColorAttachmentWrite
      prepass_depth Sampled
      gbuffer_albedo Sampled
      gbuffer_surface Sampled
      prepass_material ColorAttachment
      gbuffer_depth DepthAttachment
+     deferred_detail_depth ColorAttachment
 09 pass occlusion_hiz [Compute]
   ! occlusion_hiz Undefined->General src TopOfPipe/- dst VertexShader|FragmentShader|ComputeShader/ShaderStorageRead|ShaderStorageWrite
      prepass_depth Sampled
      occlusion_hiz StorageWrite
 10 pass ssao_resolve [Inline]
+  ! deferred_detail_depth ColorAttachmentOptimal->ShaderReadOnlyOptimal src ColorAttachmentOutput/ColorAttachmentRead|ColorAttachmentWrite dst VertexShader|FragmentShader|ComputeShader/ShaderSampledRead
   ! gbuffer_normal ColorAttachmentOptimal->ShaderReadOnlyOptimal src ColorAttachmentOutput/ColorAttachmentRead|ColorAttachmentWrite dst VertexShader|FragmentShader|ComputeShader/ShaderSampledRead
   ! ssao_raw_ao Undefined->ColorAttachmentOptimal src TopOfPipe/- dst ColorAttachmentOutput/ColorAttachmentRead|ColorAttachmentWrite
-     prepass_depth Sampled
+     deferred_detail_depth Sampled
      gbuffer_normal Sampled
      ssao_raw_ao ColorAttachment
 11 pass ssao_blur [Inline]
   ! ssao_raw_ao ColorAttachmentOptimal->ShaderReadOnlyOptimal src ColorAttachmentOutput/ColorAttachmentRead|ColorAttachmentWrite dst VertexShader|FragmentShader|ComputeShader/ShaderSampledRead
   ! ssao_ao Undefined->ColorAttachmentOptimal src TopOfPipe/- dst ColorAttachmentOutput/ColorAttachmentRead|ColorAttachmentWrite
      ssao_raw_ao Sampled
-     prepass_depth Sampled
+     deferred_detail_depth Sampled
      ssao_ao ColorAttachment
 12 pass contact_shadows [Inline]
   ! contact_shadow_mask Undefined->ColorAttachmentOptimal src VertexShader|FragmentShader|ColorAttachmentOutput|ComputeShader/ColorAttachmentRead|ColorAttachmentWrite dst ColorAttachmentOutput/ColorAttachmentRead|ColorAttachmentWrite
-     prepass_depth Sampled
+     deferred_detail_depth Sampled
      gbuffer_normal Sampled
      contact_shadow_mask ColorAttachment
 13 pass deferred_stencil [Inline]

@@ -946,6 +946,7 @@ impl VulkanRenderer {
             decals: false,
             decal_materials: false,
             deferred_prepass: false,
+            detail_depth: false,
         };
         let frame = frame::declare(config).expect("the engine's frame must compile");
         let slots = image_slots(&frame.graph);
@@ -2478,6 +2479,7 @@ impl VulkanRenderer {
                     .take(crate::gfx::MAX_DECALS)
                     .any(|decal| decal.material.is_some()),
             deferred_prepass: self.camera_split != CameraSplit::Whole,
+            detail_depth: deferred && self.deferred_settings.detail_depth,
         });
 
         self.follow_texture_bias();
@@ -5130,6 +5132,10 @@ impl FrameRecord<'_> {
                         self.table.texture(prepass.depth),
                         self.table.texture(ids.albedo),
                         self.table.texture(ids.surface),
+                        ids.detail_depth.map(|_| {
+                            self.frame_uniforms
+                                .expect("a deferred frame uploads the prepass's camera")
+                        }),
                     );
             }
             // Both AO passes take their viewport from the target they draw
@@ -5141,7 +5147,7 @@ impl FrameRecord<'_> {
             PassBody::SsaoResolve => {
                 let prepass = self.frame.ids.prepass.unwrap();
                 let ids = self.frame.ids.ssao.unwrap();
-                let depth = self.table.texture(prepass.depth);
+                let depth = self.table.texture(self.frame.ids.detail_depth().unwrap());
                 let normal = self.table.texture(prepass.normal);
 
                 self.ssao.record_ao(
@@ -5155,9 +5161,8 @@ impl FrameRecord<'_> {
             }
             PassBody::SsaoBlur => {
                 let ids = self.frame.ids.ssao.unwrap();
-                let prepass = self.frame.ids.prepass.unwrap();
                 let raw_ao = self.table.texture(ids.raw_ao);
-                let depth = self.table.texture(prepass.depth);
+                let depth = self.table.texture(self.frame.ids.detail_depth().unwrap());
 
                 self.ssao.record_blur(
                     self.device,
@@ -5185,7 +5190,7 @@ impl FrameRecord<'_> {
                     .ids
                     .prepass
                     .expect("the graph scheduled contact shadows with no prepass");
-                let depth = self.table.texture(ids.depth);
+                let depth = self.table.texture(self.frame.ids.detail_depth().unwrap());
                 let normal = self.table.texture(ids.normal);
 
                 self.contact_shadows.record(

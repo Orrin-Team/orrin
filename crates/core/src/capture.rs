@@ -190,6 +190,8 @@ pub struct CaptureSettings {
     /// reflection no tint of the ground could give, for the deferred path to
     /// cut in where the decal lands.
     pub decal_material: bool,
+    /// The way the sun's light travels, or `None` for the scene's own.
+    pub sun_direction: Option<glam::Vec3>,
 }
 
 /// A reflective finish for the rig's ground, all metal so the reflection is
@@ -245,6 +247,7 @@ impl Default for CaptureSettings {
             restricted_lamp: false,
             restricted_sun: false,
             decal_material: false,
+            sun_direction: None,
         }
     }
 }
@@ -351,6 +354,9 @@ pub fn prepare(world: &mut World, renderer: &mut VulkanRenderer, settings: &Capt
     }
     if settings.decal_material {
         coat_decals(world, renderer);
+    }
+    if let Some(direction) = settings.sun_direction {
+        turn_sun(world, direction);
     }
     if let Some(camera) = settings.camera {
         world.insert_resource(camera);
@@ -475,6 +481,24 @@ fn restrict_sun(world: &mut World) {
         if let Light::Directional { channels, .. } = &mut *world.get_mut::<Light>(entity).unwrap() {
             *channels = 0b10;
         }
+    }
+}
+
+fn turn_sun(world: &mut World, direction: glam::Vec3) {
+    use crate::scene::{Light, LocalTransform};
+    let suns: Vec<_> = world
+        .entities()
+        .filter(|&entity| {
+            matches!(
+                world.get::<Light>(entity).as_deref(),
+                Some(Light::Directional { .. })
+            )
+        })
+        .collect();
+    assert!(!suns.is_empty(), "the scene has a sun");
+    let rotation = glam::Quat::from_rotation_arc(glam::Vec3::NEG_Z, direction.normalize());
+    for entity in suns {
+        world.get_mut::<LocalTransform>(entity).unwrap().0.rotation = rotation;
     }
 }
 

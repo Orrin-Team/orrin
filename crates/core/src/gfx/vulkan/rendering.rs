@@ -353,8 +353,12 @@ pub(super) fn rendering_info(
                 .prepass
                 .expect("a resolve without the prepass it writes");
             let gbuffer = ids.gbuffer.expect("a resolve without its G-buffer");
+            let mut colors = vec![overwritten(images.texture(prepass.material))];
+            if let Some(detail) = gbuffer.detail_depth {
+                colors.push(overwritten(images.texture(detail)));
+            }
             RenderTargets {
-                colors: vec![overwritten(images.texture(prepass.material))],
+                colors,
                 depth: Some(depth_stencil_written(images.texture(gbuffer.depth))),
             }
         }
@@ -685,6 +689,7 @@ mod tests {
             ShaderId::SsaoBlurFrag,
             ShaderId::ContactShadowsFrag,
             ShaderId::DeferredResolveFrag,
+            ShaderId::DeferredResolveFragDetail,
             ShaderId::DeferredLightFrag,
             ShaderId::DeferredLightFragClearCoat,
             ShaderId::DeferredLightFragSheen,

@@ -149,7 +149,8 @@ impl ContactShadowPass {
     }
 
     /// `depth_view` and `normal_view` are the prepass's graph outputs, declared
-    /// as this pass's `Sampled` inputs.
+    /// as this pass's `Sampled` inputs; the depth is the detail depth where a
+    /// deferred frame imprints one (`vulkan::gbuffer`).
     pub(super) fn record(
         &self,
         device: &Device,

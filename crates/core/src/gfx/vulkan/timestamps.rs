@@ -512,6 +512,7 @@ mod tests {
             decals: false,
             decal_materials: false,
             deferred_prepass: false,
+            detail_depth: false,
         };
         let frame = declare(config).expect("the busiest frame must compile");
 

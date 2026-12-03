@@ -21,7 +21,9 @@
 //! apart because the draft keeps them apart — what reads diffuse light alone,
 //! a subsurface diffusion, must not spread a highlight with it. The depth the
 //! lighting reconstructs positions from is the basepass's own, the prepass's
-//! image, since the G-buffer's copy is attached for the stencil test.
+//! image, since the G-buffer's copy is attached for the stencil test; and the
+//! flat one rather than the detail depth (`vulkan::gbuffer`), since the shadow
+//! maps hold the flat geometry.
 //!
 //! **The sun** follows, as the draft lights its directional light: its shadow
 //! projected first into a screen-space mask at the frame's resolution

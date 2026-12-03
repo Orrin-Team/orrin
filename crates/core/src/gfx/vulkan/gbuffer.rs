@@ -13,9 +13,10 @@
 //! | `gbuffer_velocity` | RGBA16 float | `rg` the prepass's UV-space motion, `ba` reserved |
 //! | `gbuffer_normal` | RGB10A2 | `rgb` the view-space normal in the prepass's own encoding, shorter than unit where a decal tilted it, `a` the object's first two light channels |
 //! | `gbuffer_albedo` | RGBA8 sRGB | `rgb` albedo after decals, `a` perceptual roughness |
-//! | `gbuffer_surface` | RGBA16 uint | `r` the BRDF id, `g` a 12-bit depth bias under the 4-bit shading model, `b` metallic over reflectance at 8 bits each, `a` what specular antialiasing widens the squared roughness by, over its ceiling |
+//! | `gbuffer_surface` | RGBA16 uint | `r` the BRDF id, `g` the parallax march's 12-bit depth bias under the 4-bit shading model, `b` metallic over reflectance at 8 bits each, `a` what specular antialiasing widens the squared roughness by, over its ceiling |
 //! | `gbuffer_emissive` | RGBA16 float | `rgb` emitted radiance in the units the forward pass adds it in, `a` the subsurface radius in metres |
 //! | `gbuffer_dual_normal` | RGB10A2 | `rgb` the model's second view-space direction in the normal's encoding — the clear coat's own normal, or the tangent an anisotropic highlight stretches along — and the zero vector for the other models; `a` the subsurface mask |
+//! | `deferred_detail_depth` | R32 float | the resolve's copy of the depth again, each pixel moved back along its ray by its depth bias, for the contact shadows and the ambient occlusion alone; declared where the bias is imprinted and one of those runs |
 //!
 //! The formats are the draft's except the surface target's, which it leaves
 //! open: unsigned integers, because every field in it is an index or a packed
@@ -129,7 +130,7 @@
 //! `deferred_decal_ids`, draws each such box again and writes what the
 //! stencil, the resolve and the lighting take with the id and so must agree
 //! with it: the integer target's id, shading model, metallic and reflectance
-//! (the depth bias as zero, as the basepass writes it), the second normal and
+//! (the depth bias as zero, so no imprint where it cuts), the second normal and
 //! its subsurface mask, and the subsurface radius. It is a **cutout** where
 //! the coverage reaches a half, by design: an id blended is some other row's
 //! id, so blending is off, as Vulkan requires of an integer target anyway, and
@@ -176,10 +177,44 @@
 //! the render graph orders every read of an image after every write to it: a
 //! depth the resolve sampled could take no stencil written later.
 //!
+//! **The depth bias** is the draft's detail-biased depth: a surface the
+//! basepass parallax-maps is shaded at a point behind its geometry, and the
+//! basepass stores how far behind, along the view ray, in the surface
+//! target's twelve bits (`gbuffer.glsl` has the step and the range). It is
+//! exactly zero on every surface that does not march and where the march
+//! stays at the top of the field, so those pixels' depth is never touched. The
+//! resolve imprints it into a depth of its own, `deferred_detail_depth`,
+//! moving each biased pixel back along its ray, and copies the rest to the
+//! bit; the contact shadows and the ambient occlusion read that instead of
+//! the basepass's, so the joints of a brick wall shadow and occlude as joints.
+//!
+//! Its own image, an R32 float target of the resolve's, rather than the draft's
+//! transfer back into the depth the frame tests, for two reasons. The
+//! G-buffer's depth-stencil cannot be it: its stencil is written by the light
+//! volumes after the contact shadows and the occlusion run, the graph orders
+//! every read of an image after every write, and the contact shadows feed the
+//! sun's mask that writes it too; and a pass may not sample the depth it
+//! stencil-tests. The basepass's depth cannot either: the blended queues and
+//! the prepassed surfaces' equal test need it as rasterised. What it costs is
+//! four bytes a pixel and one more target written by a draw that runs anyway.
+//!
+//! The rest of the frame keeps the flat depth, on purpose. The sun's mask and
+//! the lighting reconstruct positions for shadow lookups into maps drawn
+//! from the flat geometry, where a point moved behind it would shadow itself,
+//! and the plane they derive from neighbouring depths would follow the bricks'
+//! edges; the light volumes' depth test must agree with those positions; the
+//! decals run before the resolve; and the reflections, the motion, the lens
+//! and the fog gain nothing from centimetres. A material decal zeroes the bias
+//! where it cuts, and the shadow maps and the forward path never see it, so a
+//! parallax surface differs from forward exactly by its contact shadows and
+//! occlusion. [`DeferredSettings::detail_depth`] turns it off, which is that
+//! forward picture.
+//!
 //! Built on the first frame that asks for the deferred path, so a session that
 //! never does compiles none of it.
 //!
 //! [`DeferredSettings::prepass_size`]: crate::scene::DeferredSettings::prepass_size
+//! [`DeferredSettings::detail_depth`]: crate::scene::DeferredSettings::detail_depth
 
 use glam::{Mat4, Vec3};
 
@@ -204,6 +239,9 @@ pub(super) const ALBEDO_FORMAT: Format = Format::Rgba8Srgb;
 pub(super) const SURFACE_FORMAT: Format = Format::Rgba16Uint;
 pub(super) const EMISSIVE_FORMAT: Format = Format::Rgba16Float;
 pub(super) const DUAL_NORMAL_FORMAT: Format = Format::Rgb10A2Unorm;
+/// The detail depth: a colour target, since the resolve's one depth
+/// attachment is the copy, and the depth's own 32-bit float.
+pub(super) const DETAIL_DEPTH_FORMAT: Format = Format::R32Float;
 
 /// In the order `gbuffer.frag` declares its outputs.
 const COLOR_FORMATS: [Format; 6] = [
@@ -302,6 +340,8 @@ pub(super) struct GbufferPass {
     /// The draw that cuts a decal's material in, in a node of its own.
     decal_id: PipelineId,
     resolve: PipelineId,
+    /// The resolve that also writes the detail depth.
+    resolve_detail: PipelineId,
 }
 
 impl GbufferPass {
@@ -312,18 +352,22 @@ impl GbufferPass {
                 ..pipeline_desc(fragment.into(), cull)
             })
         };
-        let resolve = device.create_graphics_pipeline(&GraphicsPipelineDesc {
+        let resolve_desc = |fragment, formats| GraphicsPipelineDesc {
             depth_format: Some(DEPTH_FORMAT),
             depth_test: Some(DepthTest {
                 write: true,
                 compare: DepthCompare::Always,
             }),
-            ..GraphicsPipelineDesc::fullscreen(
-                ShaderId::FullscreenVert,
-                ShaderId::DeferredResolveFrag,
-                &[MATERIAL_FORMAT],
-            )
-        });
+            ..GraphicsPipelineDesc::fullscreen(ShaderId::FullscreenVert, fragment, formats)
+        };
+        let resolve = device.create_graphics_pipeline(&resolve_desc(
+            ShaderId::DeferredResolveFrag,
+            &[MATERIAL_FORMAT],
+        ));
+        let resolve_detail = device.create_graphics_pipeline(&resolve_desc(
+            ShaderId::DeferredResolveFragDetail,
+            &[MATERIAL_FORMAT, DETAIL_DEPTH_FORMAT],
+        ));
         // Front faces culled, no depth: the box's back faces reach every pixel
         // it holds a surface at, and the shader tests the depth it samples,
         // since a pass may not both sample an image and attach it.
@@ -395,6 +439,7 @@ impl GbufferPass {
                 ..decal_id_desc
             }),
             resolve,
+            resolve_detail,
         }
     }
 
@@ -713,7 +758,12 @@ impl GbufferPass {
     }
 
     /// The full-screen draw that writes the prepass's material target from the
-    /// G-buffer and the G-buffer's depth from `depth`, the basepass's.
+    /// G-buffer and the G-buffer's depth from `depth`, the basepass's; and,
+    /// given the prepass's camera `frame`, the detail depth beside them.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "a pass records from the frame's bindings; a params struct only renames the list"
+    )]
     pub(super) fn record_resolve(
         &self,
         device: &Device,
@@ -722,9 +772,15 @@ impl GbufferPass {
         depth: TextureViewId,
         albedo: TextureViewId,
         surface: TextureViewId,
+        frame: Option<BufferId>,
     ) {
+        let pipeline = if frame.is_some() {
+            self.resolve_detail
+        } else {
+            self.resolve
+        };
         let group = device.create_bind_group(
-            self.resolve,
+            pipeline,
             0,
             &[
                 Binding {
@@ -746,8 +802,19 @@ impl GbufferPass {
             extent: [extent[0] as f32, extent[1] as f32],
             depth_range: [0.0, 1.0],
         });
-        encoder.bind_pipeline(self.resolve);
+        encoder.bind_pipeline(pipeline);
         encoder.bind_group(0, group);
+        if let Some(frame) = frame {
+            let frame_set = device.create_transient_bind_group(
+                pipeline,
+                1,
+                &[Binding {
+                    binding: 0,
+                    resource: BindingResource::UniformBuffer(frame),
+                }],
+            );
+            encoder.bind_group(1, frame_set);
+        }
         encoder.draw(3, 1, 0, 0);
     }
 }

@@ -165,6 +165,29 @@ fn restricted_lamp(render_path: RenderPath) -> CaptureSettings {
     }
 }
 
+/// Close on the parallax wall and nearly face on, under a sun turned to travel
+/// almost along it, down and across: about 72 degrees off its normal, so a
+/// block's upper and side edges would shadow the joints below and beside them.
+/// The wall's decal is taken off as `zoom-parallax` takes it off.
+fn parallax_raking(render_path: RenderPath, detail_depth: bool) -> CaptureSettings {
+    CaptureSettings {
+        shadows: true,
+        decals: false,
+        render_path,
+        deferred: orrin_core::scene::DeferredSettings {
+            detail_depth,
+            ..Default::default()
+        },
+        sun_direction: Some(Vec3::new(-0.64, -0.77, -0.04)),
+        camera: Some(Camera {
+            position: Vec3::new(1.04, 0.85, -11.72),
+            target: Vec3::new(0.0, 0.6, -13.0),
+            ..Camera::default()
+        }),
+        ..CaptureSettings::default()
+    }
+}
+
 /// Into the rooms scene's closed room, toward the thin wall, and into the
 /// room lit by its panel, from a corner; and down onto the red block on its
 /// white sheet in the courtyard, from the sunlit side.
@@ -855,6 +878,26 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
                 }),
                 ..CaptureSettings::default()
             },
+        ),
+        // The parallax wall under a raking sun, forward and deferred, and
+        // deferred again with the detail depth off. Forward and the last
+        // should match; the first deferred one is the difference: the joints
+        // shadowed under the blocks' lit edges by the contact shadows, and
+        // darkened a little by the occlusion, where the other two shade them
+        // as lit as the faces. An edge of shadow that crawls across a block's
+        // face, or a fringe where the wall meets the ground, is the imprint
+        // misplaced.
+        (
+            "parallax-raking",
+            parallax_raking(RenderPath::ForwardPlus, true),
+        ),
+        (
+            "deferred-parallax-raking",
+            parallax_raking(RenderPath::Deferred, true),
+        ),
+        (
+            "deferred-parallax-raking-flat",
+            parallax_raking(RenderPath::Deferred, false),
         ),
         // The froxel fog, and the same medium integrated analytically — the pair
         // is the capture, not either file. Both carry identical density,

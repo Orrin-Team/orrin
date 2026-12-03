@@ -69,7 +69,9 @@ struct GbufferSurface {
     // The material's row in the material table, so lighting reads every
     // per-material constant from there rather than from the G-buffer.
     uint brdf;
-    // Twelve bits, written as zero.
+    // How far behind the geometry, along the view ray, the parallax march put
+    // the shaded point, in steps of `GBUFFER_DEPTH_BIAS_STEP`: twelve bits,
+    // zero on every surface that does not march.
     uint depth_bias;
     uint shading_model;
     float metallic;
@@ -83,6 +85,19 @@ struct GbufferSurface {
 
 uint gbuffer_unorm(float value, float scale) {
     return uint(round(clamp(value, 0.0, 1.0) * scale));
+}
+
+// A tenth of a millimetre, so the twelve bits reach 409.5 mm: a 5 cm groove
+// seen as steeply as the march's fade allows is 17 cm along the ray. A deeper
+// one saturates there, shallower than it is shaded.
+const float GBUFFER_DEPTH_BIAS_STEP = 1e-4;
+
+uint gbuffer_encode_depth_bias(float metres) {
+    return uint(round(clamp(metres / GBUFFER_DEPTH_BIAS_STEP, 0.0, 4095.0)));
+}
+
+float gbuffer_decode_depth_bias(uint bias) {
+    return float(bias) * GBUFFER_DEPTH_BIAS_STEP;
 }
 
 uvec4 gbuffer_encode_surface(GbufferSurface s) {
