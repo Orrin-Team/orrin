@@ -465,7 +465,6 @@ fn blend_factors(blend: Blend) -> Option<Factors> {
             dst_alpha: F::OneMinusSourceAlpha,
             op: Op::Add,
         }),
-        Blend::Subtract => Some(same(F::One, F::One, Op::ReverseSubtract)),
     }
 }
 

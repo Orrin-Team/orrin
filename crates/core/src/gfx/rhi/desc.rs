@@ -148,9 +148,6 @@ pub enum Blend {
     /// share onto. One draw cannot do both, since its alpha would have to be
     /// the weight and the value at once.
     Coverage,
-    /// The destination less the source: the negative half of a signed sum
-    /// into an unsigned target, whose source cannot go below zero.
-    Subtract,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

@@ -1457,11 +1457,6 @@ fn attachment_blend(blend: Blend) -> Option<AttachmentBlend> {
             dst_alpha_blend_factor: BlendFactor::OneMinusSrcAlpha,
             alpha_blend_op: BlendOp::Add,
         }),
-        Blend::Subtract => Some(factors(
-            BlendFactor::One,
-            BlendFactor::One,
-            BlendOp::ReverseSubtract,
-        )),
     }
 }
 

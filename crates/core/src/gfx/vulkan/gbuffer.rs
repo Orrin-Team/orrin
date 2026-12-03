@@ -11,7 +11,7 @@
 //! |---|---|---|
 //! | `gbuffer_depth` | D32 float + S8 | the resolve's copy of the basepass's reversed depth (`gfx::depth`), for the passes that test the stencil beside it; the stencil is cleared to zero there, carries the shading model in its high nibble once `deferred_stencil` has run, and in its low one the sun's mark and then a light volume's count while `deferred_lighting` draws |
 //! | `gbuffer_velocity` | RGBA16 float | `rg` the prepass's UV-space motion, `ba` reserved |
-//! | `gbuffer_normal` | RGB10A2 | `rgb` the view-space normal in the prepass's own encoding, `a` the object's first two light channels |
+//! | `gbuffer_normal` | RGB10A2 | `rgb` the view-space normal in the prepass's own encoding, shorter than unit where a decal tilted it, `a` the object's first two light channels |
 //! | `gbuffer_albedo` | RGBA8 sRGB | `rgb` albedo after decals, `a` perceptual roughness |
 //! | `gbuffer_surface` | RGBA16 uint | `r` the BRDF id, `g` a 12-bit depth bias under the 4-bit shading model, `b` metallic over reflectance at 8 bits each, `a` what specular antialiasing widens the squared roughness by, over its ceiling |
 //! | `gbuffer_emissive` | RGBA16 float | `rgb` emitted radiance in the units the forward pass adds it in, `a` the subsurface radius in metres |
@@ -67,14 +67,22 @@
 //! that authors one draws twice: the first draw fades the alpha by one less
 //! the coverage, and the second adds the decal's roughness times it, which
 //! together are forward's mix. The normal target holds `n/2 + 1/2`, and
-//! forward adds the decal's tilt to `n` and normalises; adding half the tilt
-//! to the target is that sum, which every reader normalises, with no `n` to
-//! read. A target's source cannot go below zero, so the first draw adds the
-//! tilt's positive half and the second takes its negative half away, under a
-//! mask that leaves the light channels in the alpha alone. That is exact for
-//! one decal. It departs from forward where `n + tilt` leaves the unit cube
-//! and a component clamps, and where decals overlap, as one sum normalised
-//! once rather than once a decal.
+//! forward adds the decal's tilt `t` to `n` and normalises. Every reader
+//! normalises what it decodes, so only the direction of `n + t` has to land,
+//! not its length: the first draw blends the target over by `a = m / (1 + m)`
+//! toward the encoding of `t / m`, `m` the tilt's largest component, which
+//! decodes to `(n + t) / (1 + m)`, forward's direction with every component
+//! inside the target's range, under a mask that leaves the light channels in
+//! the alpha alone. Not an addition of the tilt in the encoding, which clamps
+//! wherever `n + t` leaves the unit cube: on ground seen from above that is
+//! the encoded `y` over most of a crater, and the highlight across it goes
+//! narrow and dim. The price is length: under a tilt of `m` the stored vector
+//! is `1 / (1 + m)` of a unit one at best, so its direction is resolved
+//! about `1 + m` times as coarsely, a quarter of a degree at `m = 1`. That is
+//! exact for one decal. Where decals overlap, the later tilt is weighed
+//! against the earlier result's shortened length rather than forward's unit
+//! one: `(1 + m) / |n + t|` times forward's weight, from about one to the
+//! root of two for a tilt across the surface at a strength of at most one.
 //!
 //! **A decal's material** is the draft's flag for a decal that writes a new
 //! BRDF id: one that names a material makes the surface that material where
@@ -110,9 +118,9 @@
 //! not widen the highlight across it as forward's does. That is the lesser
 //! gap, and not carried: a kernel of the tilt added into the velocity target's
 //! reserved alpha moves a few dozen pixels a capture and costs a read in every
-//! lighting draw. The narrower, dimmer highlight on a strongly tilted decal is
-//! the clamp above, which on ground seen from above saturates the encoded
-//! normal's `y` over most of a crater.
+//! lighting draw. Of the three the plane is the one that shows: with it, the
+//! bevels of a normal-mapped brick under a decal keep the stamp where forward
+//! fades it off them, and their highlights with it.
 //!
 //! **The resolve** exists because the rest of the frame was written against the
 //! prepass, and it is cheaper to hand that over than to teach every reader a
@@ -226,7 +234,7 @@ pub(super) struct GbufferPass {
     /// A decal's first draw, indexed by whether it authors a roughness: the
     /// albedo target's alpha is then faded under it rather than kept.
     decal_first: [PipelineId; 2],
-    /// A decal's second draw, for one with a roughness or a normal map.
+    /// A decal's second draw, for one with a roughness.
     decal_second: PipelineId,
     /// The draw that cuts a decal's material in, in a node of its own.
     decal_id: PipelineId,
@@ -277,7 +285,7 @@ impl GbufferPass {
                 ColorWrites::Masked(&[ColorMask::Rgb, ColorMask::All, ColorMask::Alpha]),
             )
         };
-        const FIRST: &[Blend] = &[Blend::Coverage, Blend::Additive];
+        const FIRST: &[Blend] = &[Blend::Coverage, Blend::Alpha];
         let decal_first = device.create_graphics_pipeline(&GraphicsPipelineDesc {
             layout_prefix_from: Some((prepass.layout_source(), PREPASS_SETS)),
             ..decal_desc(
@@ -302,8 +310,8 @@ impl GbufferPass {
                 ),
             ],
             decal_second: decal_layout(
-                &[Blend::Additive, Blend::Subtract],
-                ColorWrites::Masked(&[ColorMask::Alpha, ColorMask::Rgb]),
+                &[Blend::Additive, Blend::None],
+                ColorWrites::Masked(&[ColorMask::Alpha, ColorMask::None]),
             ),
             decal_id: device.create_graphics_pipeline(&GraphicsPipelineDesc {
                 layout_from: Some(decal_first),
@@ -448,7 +456,7 @@ impl GbufferPass {
             encoder.bind_pipeline(self.decal_first[usize::from(surface)]);
             encoder.push_constants(&words);
             encoder.draw(36, 1, 0, 0);
-            if surface || decal.normal.is_some() {
+            if surface {
                 words[17] = 1;
                 encoder.bind_pipeline(self.decal_second);
                 encoder.push_constants(&words);

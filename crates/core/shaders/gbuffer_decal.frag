@@ -7,12 +7,11 @@
 // this one decal, mirrored line for line where it can be. What it cannot be,
 // and how each target is blended, is `gfx/vulkan/gbuffer.rs`.
 //
-// Two draws a decal, told apart by `second`, since the roughness and the
-// normal's signed tilt each need a blend the other draw's cannot give. The
-// first lays the colour by its coverage, fades the roughness under it in a
-// decal that authors one, and adds the tilt's positive half to the encoded
-// normal; the second adds the decal's roughness times its coverage and takes
-// the tilt's negative half away.
+// One draw a decal, and a second, told apart by `second`, for one that
+// authors a roughness, since fading the roughness and adding the decal's need
+// two blends. The first lays the colour by its coverage, fades the roughness
+// under it, and blends the encoded normal toward the tilt; the second adds the
+// decal's roughness times its coverage.
 //
 // The `ORRIN_DECAL_ID` variant is the third draw of a decal that names a
 // material: that material cut into the integer target and the two it must
@@ -180,19 +179,25 @@ void main() {
         discard;
     }
 
-    // In view space and halved, as the target encodes a normal: added to
-    // `n / 2 + 1/2` it decodes to `normalize(N + tilt)`, the forward pass's
-    // sum, with no need to read the `N` under it.
-    vec3 tilt = vec3(0.0);
+    // Forward's tilt `t`, in view space as the target is, blended over the
+    // encoded `N` with `a = m / (1 + m)` toward the encoding of `t / m`, where
+    // `m` is its largest component: that decodes to `(N + t) / (1 + m)`,
+    // forward's direction, with every component inside the target's range.
+    // A zero alpha leaves the normal as it was.
+    vec4 normal = vec4(0.5, 0.5, 0.5, 0.0);
     if ((d.tex.w & DECAL_NORMAL) != 0u) {
         vec2 tangent_xy = decal_sample(d.tex.y, uv, duv_dx, duv_dy).xy * 2.0 - 1.0;
         vec3 world_tilt = d.axis_u.xyz * tangent_xy.x - d.axis_v.xyz * tangent_xy.y;
-        tilt = mat3(frame.view) * world_tilt * (coverage * d.params.z * 0.5);
+        vec3 tilt = mat3(frame.view) * world_tilt * (coverage * d.params.z);
+        float m = max(max(abs(tilt.x), abs(tilt.y)), abs(tilt.z));
+        if (m > 1e-6) {
+            normal = vec4(tilt / m * 0.5 + 0.5, m / (1.0 + m));
+        }
     }
 
     if (push.second == 0u) {
         f_albedo = vec4(d.base_color.rgb * albedo_tex.rgb, coverage);
-        f_normal = vec4(max(tilt, vec3(0.0)), 0.0);
+        f_normal = normal;
     } else {
         float roughness = 0.0;
         if ((d.tex.w & DECAL_SURFACE) != 0u) {
@@ -200,7 +205,7 @@ void main() {
             roughness = clamp(d.params.y * mr.g, 0.04, 1.0);
         }
         f_albedo = vec4(0.0, 0.0, 0.0, roughness * coverage);
-        f_normal = vec4(max(-tilt, vec3(0.0)), 0.0);
+        f_normal = vec4(0.0);
     }
 #endif
 }
