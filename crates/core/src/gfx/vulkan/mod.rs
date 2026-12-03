@@ -4299,6 +4299,7 @@ impl FrameRecord<'_> {
             self.swapchain_id,
             body,
             self.env.background,
+            self.environment.draws_skybox(self.env),
         )
         .expect("the executor reached a graphics pass with nothing to render into");
         Encoder::Vulkan(VkEncoder::new(builder, self.device.vulkan())).begin_pass(&rendering);
@@ -4350,6 +4351,7 @@ impl FrameRecord<'_> {
                         swapchain,
                         body,
                         self.env.background,
+                        self.environment.draws_skybox(self.env),
                     )
                     .expect("the executor reached a graphics pass with nothing to render into");
                     encoder.begin_pass(&targets);

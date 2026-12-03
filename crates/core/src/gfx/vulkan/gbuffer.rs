@@ -27,6 +27,14 @@
 //! than a factor so deferred lighting can add diffuse light into it in place,
 //! and its alpha is the radius the subsurface diffusion masks by.
 //!
+//! **The sky** is what the basepass's clears leave, and only the targets read
+//! there are cleared: the velocity, normal, albedo and surface, which
+//! screen-space passes, the resolve and the stencil read at every pixel, and
+//! the emissive in a frame whose diffusion blurs across the silhouette. The
+//! second normal, and the emissive in a frame without diffusion, keep
+//! whatever the image held, since only draws stencil-tested to the surfaces
+//! read them.
+//!
 //! **The second normal** is the draft's "dual normal and skin mask". It is
 //! where a per-pixel *direction* reaches lighting: the basepass reads the
 //! coat's normal map, or the anisotropy direction map, exactly as

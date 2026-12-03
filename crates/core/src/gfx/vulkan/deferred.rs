@@ -35,9 +35,10 @@
 //! draft's several draws. Eight bits a channel are the draft's, and enough: a
 //! penumbra is a ramp the tonemapped frame crosses in a few dozen steps, and a
 //! sixteen-bit mask was measured to give the same picture. The mask is zero
-//! wherever the sun adds nothing: off the surfaces, on a face turned from it,
+//! on every surface the sun adds nothing to: on a face turned from it,
 //! whose lobes it leaves dark whatever the mask says, and where its channels
-//! miss. The mask's node attaches the stencil as one that writes it, though
+//! miss. Off the surfaces it is not cleared and holds nothing defined, since
+//! every draw that reads it is stencil-tested to them. The mask's node attaches the stencil as one that writes it, though
 //! it only tests: the graph orders an image's reads after all of its writes,
 //! and the light volumes write it after.
 //!
@@ -147,7 +148,7 @@
 //!
 //! **The composite** (`deferred_composite`) sums the two into the lit frame,
 //! stencil-tested off the sky, which it clears to the background the forward
-//! pass clears to. The frame's colour stays the packed `HDR_FORMAT` the forward
+//! pass clears to when no skybox will draw there. The frame's colour stays the packed `HDR_FORMAT` the forward
 //! pass writes: the light was summed at sixteen bits in the two targets, and
 //! what the frame carries on from here is one sum per pixel, as it was.
 //!
@@ -168,6 +169,14 @@
 //! against the prepass's, which holds the same values. The draft also writes a
 //! new stencil value for the sky; nothing after this node reads the stencil,
 //! and the sky's is the zero the resolve cleared to, so none is written.
+//!
+//! **Clears** are the draft's: only what a later pass reads where no draw
+//! wrote it. The specular target and the sun's mask are written over every
+//! surface pixel by an unblended full-screen draw before anything adds to
+//! them and are read only through the stencil, so neither is cleared and
+//! the sky's pixels in both are undefined; the frame's colour is cleared only
+//! for a sky with no skybox. `vulkan::rendering` gives each attachment's
+//! reason.
 //!
 //! Built with the basepass, on the first frame that asks for the deferred path.
 

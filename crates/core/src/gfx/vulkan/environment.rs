@@ -335,6 +335,12 @@ impl EnvironmentPass {
         self.skybox_pipelines[msaa as usize][subsurface as usize]
     }
 
+    /// Whether [`Self::record_skybox`] draws this frame, which is what lets the
+    /// deferred composite leave the sky's pixels uncleared for it.
+    pub fn draws_skybox(&self, settings: &EnvironmentSettings) -> bool {
+        self.cube.is_some() && settings.show_skybox
+    }
+
     /// Record the skybox with `pipeline`: one of [`Self::skybox_pipeline`],
     /// drawn after the geometry so the depth test rejects it everywhere
     /// something was drawn, or the deferred frame's, which a stencil test keeps
@@ -355,12 +361,9 @@ impl EnvironmentPass {
         fog_volume: TextureViewId,
         fog_sampler: SamplerId,
     ) {
-        let Some(cube) = self.cube else {
+        let Some(cube) = self.cube.filter(|_| self.draws_skybox(settings)) else {
             return;
         };
-        if !settings.show_skybox {
-            return;
-        }
 
         let set = device.create_transient_bind_group(
             pipeline,

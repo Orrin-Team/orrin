@@ -76,6 +76,14 @@ fn overwritten(target: TextureViewId) -> ColorAttachment {
     }
 }
 
+/// A deferred target whose draws write every pixel a later pass reads, and
+/// no other: the sky's are left undefined, and every reader of this target
+/// is stencil-tested off them. `overwritten`'s ops, kept apart because what
+/// makes them safe is the stencil and not the shader.
+fn written_where_read(target: TextureViewId) -> ColorAttachment {
+    overwritten(target)
+}
+
 /// A colour attachment drawn over what an earlier pass left in it.
 fn drawn_over(target: TextureViewId) -> ColorAttachment {
     ColorAttachment {
@@ -225,6 +233,7 @@ pub(super) fn rendering_info(
     swapchain: TextureViewId,
     body: PassBody,
     background: Vec3,
+    skybox: bool,
 ) -> Option<RenderTargets> {
     let color_only = |attachment: ColorAttachment| RenderTargets {
         colors: vec![attachment],
@@ -257,18 +266,31 @@ pub(super) fn rendering_info(
         // The prepass's clears for the two targets it shares, and zero for the
         // rest: zero is the sky in every field of the albedo, surface and
         // emissive targets, and the resolve decodes it to the black `f0` at
-        // zero roughness the prepass clears its material to. The second
-        // normal clears to the zero vector, unmasked.
+        // zero roughness the prepass clears its material to. Those four are
+        // read on the sky's pixels: the velocity and the normal by every
+        // screen-space pass, the albedo and the surface by the resolve and the
+        // stencil, which is what makes them the sky's.
+        //
+        // The second normal is not cleared: the basepass writes it wherever it
+        // writes the surface target, and only the lighting reads it, stencil
+        // tested to those pixels. Nor is the emissive in a frame that does not
+        // diffuse, for the same reason with the composite as a reader too;
+        // one that does blurs it across the silhouette and masks its taps by
+        // the zero radius the sky clears to.
         PassBody::Basepass => {
             let gbuffer = ids.gbuffer.expect("a basepass without its G-buffer");
+            let emissive = images.texture(gbuffer.emissive);
             RenderTargets {
                 colors: vec![
                     cleared(images.texture(gbuffer.velocity), [0.0; 4]),
                     cleared(images.texture(gbuffer.normal), [0.5, 0.5, 1.0, 0.0]),
                     cleared(images.texture(gbuffer.albedo), [0.0; 4]),
                     cleared(images.texture(gbuffer.surface), [0.0; 4]),
-                    cleared(images.texture(gbuffer.emissive), [0.0; 4]),
-                    cleared(images.texture(gbuffer.dual_normal), [0.5, 0.5, 0.5, 0.0]),
+                    match ids.subsurface {
+                        Some(_) => cleared(emissive, [0.0; 4]),
+                        None => written_where_read(emissive),
+                    },
+                    written_where_read(images.texture(gbuffer.dual_normal)),
                 ],
                 depth: Some(depth_written(
                     images.texture(
@@ -326,26 +348,27 @@ pub(super) fn rendering_info(
                 depth: Some(depth_stencil_marked(images.texture(gbuffer.depth))),
             }
         }
-        // Cleared, since no draw reaches the sky's pixels, to the zero that
-        // is no sun there. The stencil is attached as the lighting's is, which
-        // is how the graph declares it.
+        // Not cleared: the first draw writes both channels of every surface
+        // pixel, unblended, and the mark and the sun's draws that read it are
+        // stencil-tested to those. The stencil is attached as the lighting's
+        // is, which is how the graph declares it.
         PassBody::DeferredShadowMask => {
             let gbuffer = ids.gbuffer.expect("the shadow mask without its G-buffer");
             RenderTargets {
-                colors: vec![cleared(
+                colors: vec![written_where_read(
                     images.texture(
                         ids.shadow_mask
                             .expect("a shadow mask pass without its mask"),
                     ),
-                    [0.0; 4],
                 )],
                 depth: Some(depth_stencil_marked(images.texture(gbuffer.depth))),
             }
         }
-        // The diffuse light onto the emissive the basepass left, and the
-        // specular onto zero, so a pixel no model's draw reaches holds none.
-        // The light volumes count into the stencil and leave it as they found
-        // it.
+        // The diffuse light onto the emissive the basepass left. The specular
+        // is not cleared: each model's ambient draw writes it unblended over
+        // that model's pixels, every frame, before anything adds to it, and
+        // the composite reads it only where the stencil has a model. The
+        // light volumes count into the stencil and leave it as they found it.
         PassBody::DeferredLighting => {
             let gbuffer = ids.gbuffer.expect("the lighting without its G-buffer");
             let specular = ids
@@ -354,21 +377,25 @@ pub(super) fn rendering_info(
             RenderTargets {
                 colors: vec![
                     drawn_over(images.texture(gbuffer.emissive)),
-                    cleared(images.texture(specular), [0.0; 4]),
+                    written_where_read(images.texture(specular)),
                 ],
                 depth: Some(depth_stencil_marked(images.texture(gbuffer.depth))),
             }
         }
         // Cleared to the background the forward pass clears to, which is what
         // a frame with no sky to draw shows there: the stencil keeps the sum
-        // off those pixels.
+        // off those pixels. Not cleared when the skybox draws, since its
+        // triangle then writes every pixel the stencil keeps the sum off,
+        // and the two leave none between them.
         PassBody::DeferredComposite => {
             let gbuffer = ids.gbuffer.expect("the composite without its G-buffer");
+            let color = images.texture(ids.hdr_color);
             RenderTargets {
-                colors: vec![cleared(
-                    images.texture(ids.hdr_color),
-                    [background.x, background.y, background.z, 1.0],
-                )],
+                colors: vec![if skybox {
+                    overwritten(color)
+                } else {
+                    cleared(color, [background.x, background.y, background.z, 1.0])
+                }],
                 depth: Some(depth_stencil_borrowed(images.texture(gbuffer.depth))),
             }
         }
@@ -639,6 +666,14 @@ mod tests {
             ShaderId::SsaoBlurFrag,
             ShaderId::ContactShadowsFrag,
             ShaderId::DeferredResolveFrag,
+            ShaderId::DeferredLightFrag,
+            ShaderId::DeferredLightFragClearCoat,
+            ShaderId::DeferredLightFragSheen,
+            ShaderId::DeferredLightFragAnisotropy,
+            ShaderId::DeferredLightFragSubsurface,
+            ShaderId::DeferredLightFragShadowMask,
+            ShaderId::DeferredCompositeFrag,
+            ShaderId::SkyboxFrag,
         ] {
             let blob = shader.blob();
             assert_eq!(
