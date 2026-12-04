@@ -286,7 +286,8 @@ mod tests {
     /// to be drawn forward+ as it was then; nor any deferred prepass size,
     /// and takes the default. One saved with the prepass size but before the
     /// detail depth could be turned off has it on, as it ships; one saved
-    /// before the G-buffer could be multisampled draws it at one sample.
+    /// before the G-buffer could be multisampled draws it at one sample, and
+    /// one saved before the display curve could be chosen keeps ACES.
     #[test]
     fn settings_saved_before_their_newer_fields_existed_still_load() {
         let mut registry = Registry::new();
@@ -297,6 +298,7 @@ mod tests {
         let saved = crate::scene::save(&mut world, &registry);
         assert!(saved.contains("render_path"), "{saved}");
         assert!(saved.contains("prepass_size"), "{saved}");
+        assert!(saved.contains("curve = Aces"), "{saved}");
         let older: String = saved
             .lines()
             .filter(|line| {
@@ -304,6 +306,7 @@ mod tests {
                     && !line.contains("sharpness")
                     && !line.contains("render_path")
                     && !line.contains("prepass_size")
+                    && !line.contains("curve")
                     && line.trim() != "deferred"
             })
             .map(|line| format!("{line}\n"))

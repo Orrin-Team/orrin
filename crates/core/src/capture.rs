@@ -203,6 +203,12 @@ pub struct CaptureSettings {
     pub decal_material: bool,
     /// The way the sun's light travels, or `None` for the scene's own.
     pub sun_direction: Option<glam::Vec3>,
+    /// The display curve, or `None` for the scene's own.
+    pub tone_curve: Option<crate::scene::ToneCurve>,
+    /// Stops added to the scene's exposure compensation: a bright pair of
+    /// captures takes its lights up the curves' shoulders without the scene
+    /// changing.
+    pub exposure_compensation: f32,
 }
 
 /// The camera moved by `step`, in world units, before each of the last
@@ -271,6 +277,8 @@ impl Default for CaptureSettings {
             restricted_sun: false,
             decal_material: false,
             sun_direction: None,
+            tone_curve: None,
+            exposure_compensation: 0.0,
         }
     }
 }
@@ -383,6 +391,13 @@ pub fn prepare(world: &mut World, renderer: &mut VulkanRenderer, settings: &Capt
     }
     if let Some(camera) = settings.camera {
         world.insert_resource(camera);
+    }
+    {
+        let mut hdr = world.resource_mut::<HdrSettings>();
+        if let Some(curve) = settings.tone_curve {
+            hdr.curve = curve;
+        }
+        hdr.exposure_compensation += settings.exposure_compensation;
     }
 
     world.insert_resource(SsaoSettings {

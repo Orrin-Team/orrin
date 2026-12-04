@@ -33,6 +33,28 @@ pub struct HdrSettings {
     /// Brightening is the faster of the two because eyes are.
     pub adaptation_brighten: f32,
     pub adaptation_darken: f32,
+    /// The curve the exposed frame is displayed through.
+    #[reflect(default)]
+    pub curve: ToneCurve,
+}
+
+/// How exposed radiance is compressed into the display's range.
+///
+/// Exposure comes first and is the same for both, so switching curve moves the
+/// picture by what the curves differ in: mid-grey 0.18 displays at about 0.27
+/// under ACES and 0.18 under Gran Turismo, about 0.6 of a stop darker, which is
+/// the compensation dial's to put back, not the curve's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Reflect)]
+pub enum ToneCurve {
+    /// Narkowicz's fit of the ACES filmic curve, per channel (`shaders/aces.glsl`).
+    #[default]
+    Aces,
+    /// Uchimura's Gran Turismo curve, the Threat Interactive draft's: a
+    /// contrast toe, linear midtones, and a shoulder taken on the peak channel
+    /// with the others kept in ratio to it, mixed with the per-channel result,
+    /// so a coloured light keeps its hue further up before rolling to white
+    /// (`shaders/gran_turismo.glsl`).
+    GranTurismo,
 }
 
 impl Default for HdrSettings {
@@ -60,6 +82,7 @@ impl Default for HdrSettings {
             max_log_luminance: 17.0,
             adaptation_brighten: 0.4,
             adaptation_darken: 1.2,
+            curve: ToneCurve::Aces,
         }
     }
 }

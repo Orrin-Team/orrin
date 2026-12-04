@@ -39,9 +39,10 @@
 //! which was never lit there, is not read.
 //!
 //! **The display transform** is the tonemap's own, `shaders/tonemap.glsl`, so
-//! the frame's exposure, bloom and curve are applied here once and the tonemap
-//! node only decodes (`tonemap.frag`'s `ORRIN_ENCODED` variant) what SMAA
-//! resolved. Each image is RGB10A2 holding the square root of the display
+//! the frame's exposure, bloom and curve are applied here once, through the
+//! separation's variant for the curve the tonemap would have used, and the
+//! tonemap node only decodes (`tonemap.frag`'s `ORRIN_ENCODED` variant, which
+//! has no curve to vary) what SMAA resolved. Each image is RGB10A2 holding the square root of the display
 //! colour: gamma 2 spends the ten bits where a difference is seen, which is
 //! where SMAA's edge detection, written for gamma-encoded colour, looks, at
 //! half the bytes of a sixteen-bit float. Not a storage format Vulkan
@@ -156,6 +157,7 @@ use crate::gfx::rhi::{
     PipelineId, SamplerDesc, SamplerId, TextureDesc, TextureDimension, TextureViewId, Viewport,
 };
 use crate::gfx::shaders::ShaderId;
+use crate::scene::ToneCurve;
 
 use super::taa::FrameView;
 
@@ -257,15 +259,19 @@ pub(super) struct ResolveInputs {
     pub refraction: Option<TextureViewId>,
 }
 
-/// The tonemap's three values, which the separation applies in its place.
+/// The tonemap's values, which the separation applies in its place.
 pub(super) struct Display {
     pub manual_exposure: f32,
     pub auto_exposure: bool,
     pub bloom_strength: f32,
+    pub curve: ToneCurve,
 }
 
 pub struct SmaaPass {
     separate: PipelineId,
+    /// The separation through [`ToneCurve::GranTurismo`], built on the first
+    /// frame that asks for it, as the tonemap's is.
+    separate_gran_turismo: Option<PipelineId>,
     edges: PipelineId,
     weights: PipelineId,
     blend: PipelineId,
@@ -343,6 +349,7 @@ impl SmaaPass {
         };
         Self {
             separate: compute(ShaderId::DeferredSeparateComp),
+            separate_gran_turismo: None,
             edges: compute(ShaderId::SmaaEdgesComp),
             weights: compute(ShaderId::SmaaWeightsComp),
             blend: compute(ShaderId::SmaaBlendComp),
@@ -356,6 +363,16 @@ impl SmaaPass {
             flip: 0,
             reset: AtomicBool::new(true),
             reset_now: true,
+        }
+    }
+
+    /// Builds the separation through `curve` if it is not yet built.
+    pub(super) fn build_curve(&mut self, device: &Device, curve: ToneCurve) {
+        if curve == ToneCurve::GranTurismo && self.separate_gran_turismo.is_none() {
+            self.separate_gran_turismo =
+                Some(device.create_compute_pipeline(&ComputePipelineDesc {
+                    shader: ShaderId::DeferredSeparateCompGt.into(),
+                }));
         }
     }
 
@@ -450,8 +467,14 @@ impl SmaaPass {
             binding,
             resource: BindingResource::StorageTexture(view),
         };
+        let separate = match display.curve {
+            ToneCurve::Aces => self.separate,
+            ToneCurve::GranTurismo => self
+                .separate_gran_turismo
+                .expect("build_curve builds the curve's separation"),
+        };
         let set = device.create_bind_group(
-            self.separate,
+            separate,
             0,
             &[
                 texture(0, inputs.frame),
@@ -498,7 +521,7 @@ impl SmaaPass {
         let [coc_scale, focus_distance, near, far] =
             inputs.dof.as_ref().map_or([0; 4], |dof| dof.constants);
 
-        encoder.bind_pipeline(self.separate);
+        encoder.bind_pipeline(separate);
         encoder.bind_group(0, set);
         encoder.push_constants(&[
             display.manual_exposure.to_bits(),

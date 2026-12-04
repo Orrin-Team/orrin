@@ -6,7 +6,7 @@ use orrin_core::capture::{CameraMotion, CaptureSettings, Floor};
 use orrin_core::scene::entities::SceneChoice;
 use orrin_core::scene::{
     Camera, FogSettings, GiDebugView, GiGatherResolution, RayDebugView, RenderPath,
-    ShadowDebugView, Upscaling,
+    ShadowDebugView, ToneCurve, Upscaling,
 };
 
 /// The warm-up of every capture the irradiance volumes light, of the half of
@@ -230,6 +230,24 @@ fn separated(settings: CaptureSettings) -> CaptureSettings {
 
 /// `settings` resolved by SMAA 4x: S2x over a two-phase jitter, each frame
 /// blended with the last.
+/// `settings` displayed through the Gran Turismo curve in place of ACES.
+fn gran_turismo(settings: CaptureSettings) -> CaptureSettings {
+    CaptureSettings {
+        tone_curve: Some(ToneCurve::GranTurismo),
+        ..settings
+    }
+}
+
+/// `restricted-lamp` two stops brighter, so the red lamp's pool and the sky
+/// reach the curves' shoulders.
+fn bright_lamp(curve: ToneCurve) -> CaptureSettings {
+    CaptureSettings {
+        tone_curve: Some(curve),
+        exposure_compensation: 2.0,
+        ..restricted_lamp(RenderPath::ForwardPlus)
+    }
+}
+
 fn four_x(settings: CaptureSettings) -> CaptureSettings {
     let settings = separated(settings);
     CaptureSettings {
@@ -364,6 +382,12 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
     #[cfg_attr(not(any(feature = "fsr", feature = "dlss")), allow(unused_mut))]
     let mut captures = vec![
         ("scene", CaptureSettings::default()),
+        // Through the Gran Turismo curve, held against `scene.png` from the
+        // same build at the same exposure: darker through the midtones, about
+        // 0.6 of a stop at mid-grey, which is the two curves and not a fault,
+        // with the specular highlights and the white cubes clipping much as
+        // they did.
+        ("scene-gt", gran_turismo(CaptureSettings::default())),
         // The scene through the deferred path, held against `scene.png`: lit
         // from the G-buffer a shading model at a time, composited with the
         // forward pass's fog, and the sky drawn after it over the pixels no
@@ -472,6 +496,17 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
         // everywhere else, 4x's edges.
         ("deferred-smaa-4x-moving", four_x(turning())),
         ("deferred-smaa-s2x-moving", separated(turning())),
+        // `deferred-smaa-4x` through the Gran Turismo curve, which the
+        // separation applies to each sample: the same edges as that, and the
+        // same tonal shift as `scene-gt` against `scene`. An edge that steps
+        // as it did before the separation is a sample displayed through ACES.
+        (
+            "deferred-smaa-4x-gt",
+            gran_turismo(four_x(CaptureSettings {
+                render_path: RenderPath::Deferred,
+                ..CaptureSettings::default()
+            })),
+        ),
         // Its first sample's edges, red on a pixel's left and green on its
         // top, over its colour dimmed: every silhouette outlined, the bright
         // sky's and the shadowed ground's alike, and the textures' insides
@@ -919,6 +954,16 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
         (
             "deferred-msaa-restricted-lamp",
             two_samples(restricted_lamp(RenderPath::Deferred)),
+        ),
+        // `restricted-lamp` two stops over, through each curve: ACES's
+        // per-channel shoulder bleaches the green floor and the red lamp's
+        // pool on it to cream and the sky to grey-white, and pales the red
+        // checks; the Gran Turismo curve's hue preservation keeps the floor
+        // green, the pool yellow and the sky blue.
+        ("restricted-lamp-bright", bright_lamp(ToneCurve::Aces)),
+        (
+            "restricted-lamp-bright-gt",
+            bright_lamp(ToneCurve::GranTurismo),
         ),
         // And the sun in the lamp's channel too, so the cubes in the other
         // take only the sky and the other lamps, and cast no sun shadow. The

@@ -2785,6 +2785,10 @@ impl VulkanRenderer {
         self.ssao.power = ssao.power;
         self.hdr.manual_exposure = hdr.manual_exposure();
         self.hdr.auto_exposure = hdr.auto_exposure;
+        self.hdr.set_curve(&self.device, hdr.curve);
+        if let Some(smaa) = &mut self.smaa {
+            smaa.build_curve(&self.device, hdr.curve);
+        }
         self.exposure.begin_frame(hdr, dt);
         self.bloom.begin_frame(bloom, hdr);
         // The scene's passes are sized to `render`, and those after the
@@ -4925,6 +4929,7 @@ impl FrameRecord<'_> {
                     manual_exposure: self.hdr.manual_exposure,
                     auto_exposure: self.hdr.auto_exposure,
                     bloom_strength: self.hdr.bloom_strength,
+                    curve: self.hdr.curve(),
                 };
                 self.smaa
                     .expect("a frame that separates its samples builds the pass")
