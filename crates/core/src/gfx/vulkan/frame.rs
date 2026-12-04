@@ -33,7 +33,7 @@ use super::contact_shadows::MASK_FORMAT;
 use super::dof::COC_TILE_SHIFT;
 use super::fog::{FOG_FORMAT, FROXEL_SHIFT, FROXEL_SLICES, LIGHT_SHIFT, LIGHT_STATE_FORMAT};
 use super::hdr::{HDR_FORMAT, HDR_WIDE_FORMAT};
-use super::motion_blur::{SHARP_FORMAT, TILE_SHIFT};
+use super::motion_blur::{PACKED_FORMAT, TILE_SHIFT};
 use super::occlusion::{OCCLUSION_FORMAT, OCCLUSION_LEVELS};
 use super::oit::{ACCUM_FORMAT, REVEAL_FORMAT};
 use super::outline::OUTLINE_MASK_FORMAT;
@@ -463,6 +463,14 @@ pub enum PassBody {
     MotionBlurNeighbourMax,
     /// Reconstructs the exposure by walking the dominant blur vector.
     MotionBlurGather,
+    /// Each pixel's blur vector after the depth rule and its distance, and the
+    /// longest of those vectors in each tile, in a frame that blurs after its
+    /// antialiasing.
+    MotionBlurPack,
+    /// The gather over the resolved display colour.
+    MotionBlurDisplayGather,
+    /// That gather again over its own output, across one tap spacing.
+    MotionBlurSmooth,
     LuminanceHistogram,
     LuminanceAverage,
     /// The exposure the tonemap applies, for a vendor's upscaler to read next
@@ -873,7 +881,7 @@ pub struct SmaaIds {
     pub edges: ResourceId,
     /// Each sample's blending weights.
     pub weights: [ResourceId; 2],
-    /// The two blended and averaged, gamma-2 encoded: what the tonemap decodes.
+    /// The two blended and averaged, gamma-2 encoded.
     pub color: ResourceId,
     /// The reference's two lookup tables, which the renderer owns and never
     /// writes: imported so the dispatch that samples them names them.
@@ -881,14 +889,37 @@ pub struct SmaaIds {
     pub search: ResourceId,
     /// SMAA 4x's images, in a frame that resolves over time.
     pub temporal: Option<TemporalSmaaIds>,
+    /// The motion blur over the resolved frame, in a frame with a shutter.
+    pub motion_blur: Option<DisplayMotionBlurIds>,
 }
 
 impl SmaaIds {
-    /// What the tonemap decodes: SMAA 4x's result where the frame has one,
-    /// and the S2x otherwise.
-    pub fn display(&self) -> ResourceId {
+    /// What SMAA resolved: SMAA 4x's result where the frame has one, and the
+    /// S2x otherwise.
+    pub fn resolved(&self) -> ResourceId {
         self.temporal.map_or(self.color, |temporal| temporal.output)
     }
+
+    /// What the tonemap decodes: the resolved frame, blurred where the frame
+    /// has a shutter.
+    pub fn display(&self) -> ResourceId {
+        self.motion_blur
+            .map_or(self.resolved(), |motion_blur| motion_blur.smoothed)
+    }
+}
+
+/// Motion blur after the antialiasing (`vulkan::motion_blur`).
+#[derive(Clone, Copy, Debug)]
+pub struct DisplayMotionBlurIds {
+    /// Each pixel's blur vector and distance.
+    pub packed: ResourceId,
+    /// The longest packed vector per tile, and that dilated by one ring.
+    pub tile: ResourceId,
+    pub neighbour: ResourceId,
+    /// The gather over the resolved frame, and the smoothing over that, both
+    /// gamma-2 encoded.
+    pub blurred: ResourceId,
+    pub smoothed: ResourceId,
 }
 
 /// SMAA 4x's history and result. `SmaaIds::color` is then **imported**, one
@@ -1267,9 +1298,6 @@ pub struct MotionBlurIds {
     pub tile: ResourceId,
     pub neighbour: ResourceId,
     pub output: ResourceId,
-    /// The share of each pixel of `output` that is its own colour, in a frame
-    /// that separates its samples (`vulkan::smaa`).
-    pub sharp: Option<ResourceId>,
 }
 
 pub struct Frame {
@@ -3177,7 +3205,9 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
         scene_color = dof.output;
     }
 
-    let motion_blur = config.motion_blur.then(|| {
+    // A frame that separates its samples blurs after the antialiasing
+    // instead, below.
+    let motion_blur = (config.motion_blur && !config.smaa).then(|| {
         let prepass = prepass.expect("motion blur reads the geometry prepass");
         let source = scene_color;
 
@@ -3225,32 +3255,21 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
             .build();
         record(id, PassBody::MotionBlurNeighbourMax, &mut bodies);
 
-        // Read back where the frame separates its samples, so a sample's
-        // departure from the pixel is smeared as the pixel was.
-        let sharp = config.smaa.then(|| {
-            builder.create_image(
-                "motion_blur_sharp",
-                ImageDesc::new(SHARP_FORMAT).extent(Extent::Output),
-            )
-        });
-        let mut gather = builder
+        let id = builder
             .pass("motion_blur_gather", PassKind::Compute)
             .access(source, Access::Sampled)
             .access(prepass.velocity, Access::Sampled)
             .access(prepass.depth, Access::Sampled)
             .access(neighbour, Access::Sampled)
-            .access(output, Access::StorageWrite);
-        if let Some(sharp) = sharp {
-            gather = gather.access(sharp, Access::StorageWrite);
-        }
-        record(gather.build(), PassBody::MotionBlurGather, &mut bodies);
+            .access(output, Access::StorageWrite)
+            .build();
+        record(id, PassBody::MotionBlurGather, &mut bodies);
 
         MotionBlurIds {
             source,
             tile,
             neighbour,
             output,
-            sharp,
         }
     });
     if let Some(motion_blur) = motion_blur {
@@ -3401,9 +3420,9 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
 
     // After the metering and the bloom, which read the single-sample frame,
     // and with them and its own samples rebuilds each sample's displayed
-    // colour (`vulkan::smaa`). What the blended queues, the lens and the
-    // shutter let through of the opaque frame is the share of a sample's
-    // difference that reaches the picture, so it reads what they mixed by.
+    // colour (`vulkan::smaa`). What the blended queues and the lens let
+    // through of the opaque frame is the share of a sample's difference that
+    // reaches the picture, so it reads what they mixed by.
     let smaa = config.smaa.then(|| {
         let msaa = gbuffer
             .and_then(|gbuffer| gbuffer.msaa)
@@ -3429,7 +3448,7 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
         if let Some(refraction) = refraction {
             pass = pass.access(refraction.accum, Access::Sampled);
         }
-        // What the lens and the shutter kept of the pixel's own colour.
+        // What the lens kept of the pixel's own colour.
         if let Some(dof) = dof {
             pass = pass
                 .access(dof.near, Access::Sampled)
@@ -3439,9 +3458,6 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
             && let Some(prepass) = prepass
         {
             pass = pass.access(prepass.depth, Access::Sampled);
-        }
-        if let Some(sharp) = motion_blur.and_then(|ids| ids.sharp) {
-            pass = pass.access(sharp, Access::Sampled);
         }
         for image in separated {
             pass = pass.access(image, Access::StorageWrite);
@@ -3579,6 +3595,70 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
             }
         });
 
+        let resolved = temporal.map_or(color, |temporal| temporal.output);
+        let motion_blur = config.motion_blur.then(|| {
+            let prepass = prepass.expect("motion blur reads the geometry prepass");
+            let tile = builder.create_image(
+                "motion_blur_tile",
+                ImageDesc::new(HDR_WIDE_FORMAT).extent(Extent::OutputDiv(TILE_SHIFT)),
+            );
+            let neighbour = builder.create_image(
+                "motion_blur_neighbour",
+                ImageDesc::new(HDR_WIDE_FORMAT).extent(Extent::OutputDiv(TILE_SHIFT)),
+            );
+            let packed = image(&mut builder, "motion_blur_packed", PACKED_FORMAT);
+            let blurred = image(&mut builder, "motion_blur_blurred", SEPARATED_FORMAT);
+            let smoothed = image(&mut builder, "motion_blur_smoothed", SEPARATED_FORMAT);
+
+            let id = builder
+                .pass("motion_blur_pack", PassKind::Compute)
+                .access(prepass.velocity, Access::Sampled)
+                .access(prepass.depth, Access::Sampled)
+                .access(packed, Access::StorageWrite)
+                .access(tile, Access::StorageWrite)
+                .build();
+            record(id, PassBody::MotionBlurPack, &mut bodies);
+
+            let id = builder
+                .pass("motion_blur_neighbour_max", PassKind::Compute)
+                .access(tile, Access::Sampled)
+                .access(neighbour, Access::StorageWrite)
+                .build();
+            record(id, PassBody::MotionBlurNeighbourMax, &mut bodies);
+
+            for (name, source, target, body) in [
+                (
+                    "motion_blur_gather",
+                    resolved,
+                    blurred,
+                    PassBody::MotionBlurDisplayGather,
+                ),
+                (
+                    "motion_blur_smooth",
+                    blurred,
+                    smoothed,
+                    PassBody::MotionBlurSmooth,
+                ),
+            ] {
+                let id = builder
+                    .pass(name, PassKind::Compute)
+                    .access(source, Access::Sampled)
+                    .access(packed, Access::Sampled)
+                    .access(neighbour, Access::Sampled)
+                    .access(target, Access::StorageWrite)
+                    .build();
+                record(id, body, &mut bodies);
+            }
+
+            DisplayMotionBlurIds {
+                packed,
+                tile,
+                neighbour,
+                blurred,
+                smoothed,
+            }
+        });
+
         SmaaIds {
             separated,
             edges,
@@ -3587,6 +3667,7 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
             area,
             search,
             temporal,
+            motion_blur,
         }
     });
 

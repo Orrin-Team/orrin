@@ -1184,7 +1184,7 @@ impl VulkanRenderer {
                 self.smaa = Some(smaa::SmaaPass::new(&self.device, config.color_format));
             }
             if config.smaa && config.motion_blur {
-                self.motion_blur.build_sharp(&self.device);
+                self.motion_blur.build_display(&self.device);
             }
         } else if !self.backend.is_stale(self.extents()) {
             return;
@@ -4420,6 +4420,14 @@ impl FrameRecord<'_> {
         driver.vk_view(id)
     }
 
+    fn display_motion_blur(&self) -> frame::DisplayMotionBlurIds {
+        self.frame
+            .ids
+            .smaa
+            .and_then(|smaa| smaa.motion_blur)
+            .expect("the graph scheduled motion blur without its images")
+    }
+
     fn texture_of(&self, id: ResourceId) -> TextureViewId {
         if let Some(fog) = self.frame.ids.fog
             && id == fog.scatter
@@ -4918,12 +4926,6 @@ impl FrameRecord<'_> {
                         far: self.table.texture(ids.far),
                         constants: self.dof.composite_constants(),
                     }),
-                    shutter: self
-                        .frame
-                        .ids
-                        .motion_blur
-                        .and_then(|ids| ids.sharp)
-                        .map(|sharp| self.table.texture(sharp)),
                 };
                 let display = smaa::Display {
                     manual_exposure: self.hdr.manual_exposure,
@@ -5195,13 +5197,15 @@ impl FrameRecord<'_> {
                 );
             }
             PassBody::MotionBlurNeighbourMax => {
-                let ids = self
-                    .frame
-                    .ids
-                    .motion_blur
-                    .expect("motion blur without its images");
-                let tiles = self.table.texture(ids.tile);
-                let target = self.table.texture(ids.neighbour);
+                let (tile, neighbour) = match self.frame.ids.motion_blur {
+                    Some(ids) => (ids.tile, ids.neighbour),
+                    None => {
+                        let ids = self.display_motion_blur();
+                        (ids.tile, ids.neighbour)
+                    }
+                };
+                let tiles = self.table.texture(tile);
+                let target = self.table.texture(neighbour);
 
                 self.motion_blur
                     .record_neighbour_max(self.device, encoder, tiles, target);
@@ -5222,7 +5226,6 @@ impl FrameRecord<'_> {
                 let depth = self.table.texture(prepass.depth);
                 let neighbour = self.table.texture(ids.neighbour);
                 let target = self.table.texture(ids.output);
-                let sharp = ids.sharp.map(|sharp| self.table.texture(sharp));
 
                 self.motion_blur.record_gather(
                     self.device,
@@ -5233,7 +5236,42 @@ impl FrameRecord<'_> {
                     depth,
                     neighbour,
                     target,
-                    sharp,
+                );
+            }
+            PassBody::MotionBlurPack => {
+                let ids = self.display_motion_blur();
+                let prepass = self
+                    .frame
+                    .ids
+                    .prepass
+                    .expect("the graph scheduled motion blur with no prepass");
+                self.motion_blur.record_pack(
+                    self.device,
+                    encoder,
+                    &self.view,
+                    self.table.texture(prepass.velocity),
+                    self.table.texture(prepass.depth),
+                    self.table.texture(ids.packed),
+                    self.table.texture(ids.tile),
+                );
+            }
+            PassBody::MotionBlurDisplayGather | PassBody::MotionBlurSmooth => {
+                let ids = self.display_motion_blur();
+                let smoothing = body == PassBody::MotionBlurSmooth;
+                let (source, target) = if smoothing {
+                    (ids.blurred, ids.smoothed)
+                } else {
+                    let smaa = self.frame.ids.smaa.expect("checked by display_motion_blur");
+                    (smaa.resolved(), ids.blurred)
+                };
+                self.motion_blur.record_display(
+                    self.device,
+                    encoder,
+                    self.table.texture(source),
+                    self.table.texture(ids.packed),
+                    self.table.texture(ids.neighbour),
+                    self.table.texture(target),
+                    smoothing,
                 );
             }
             PassBody::CullReset => {
@@ -5978,6 +6016,9 @@ impl FrameRecord<'_> {
             | PassBody::MotionBlurTileMax
             | PassBody::MotionBlurNeighbourMax
             | PassBody::MotionBlurGather
+            | PassBody::MotionBlurPack
+            | PassBody::MotionBlurDisplayGather
+            | PassBody::MotionBlurSmooth
             | PassBody::LuminanceHistogram
             | PassBody::LuminanceAverage
             | PassBody::UpscalerExposure

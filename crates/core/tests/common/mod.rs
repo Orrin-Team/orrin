@@ -42,6 +42,19 @@ fn turning() -> CaptureSettings {
     }
 }
 
+/// [`turning`] four times as fast, so what is near the camera travels tens of
+/// pixels a frame and a 180° shutter streaks it ten and more.
+fn sweeping(motion_blur: bool) -> CaptureSettings {
+    CaptureSettings {
+        camera_motion: Some(CameraMotion {
+            step: Vec3::new(2.0, 0.0, 0.0),
+            frames: 4,
+        }),
+        motion_blur,
+        ..turning()
+    }
+}
+
 /// Where both fog captures stand, shared so the pair differs in one field.
 ///
 /// Low, and looking *along* the sun rather than across it: the demo's sun points
@@ -558,6 +571,23 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
                 motion_blur: true,
                 ..CaptureSettings::default()
             }),
+        ),
+        // The shutter on the last frame of a fast turn, after SMAA 4x, held
+        // against the same turn with it closed: near surfaces streaked along
+        // the turn with no grain, what lies past the shutter's depth limit and
+        // the sky as sharp as in the second, and a streaked silhouette
+        // smearing over what is sharp behind it.
+        (
+            "deferred-smaa-4x-motion-blur-moving",
+            four_x(sweeping(true)),
+        ),
+        ("deferred-smaa-4x-sweeping", four_x(sweeping(false))),
+        // The same turn through the averaged frame and the temporal resolve,
+        // where the shutter is the HDR chain's gather: every surface and the
+        // sky streaked, dithered along each streak.
+        (
+            "deferred-msaa-motion-blur-moving",
+            two_samples(sweeping(true)),
         ),
         // Silhouettes seen through blended glass, averaged and resolved by
         // SMAA: the second's edges under the pane step as much less as the

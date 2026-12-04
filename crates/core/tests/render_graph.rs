@@ -2729,46 +2729,113 @@ fn a_frame_that_separates_its_samples_tonemaps_only_what_smaa_resolved() {
         }
     }
 
-    // With the lens and the shutter, what each kept of the pixel's own
-    // colour: the composite's fields and the depth it mixed by, and the
-    // gather's sharp share, which it writes only here.
+    // With the lens, what it kept of the pixel's own colour: the composite's
+    // fields and the depth it mixed by. The shutter is not in the HDR chain
+    // at all but after the resolve, over the display colour: packed, dilated,
+    // gathered and smoothed, the tonemap decoding the smoothed image and the
+    // metering and the bloom reading the frame unblurred.
     let blurred = FrameConfig {
         dof: true,
         motion_blur: true,
         ..averaged
     };
-    let frame = declare(FrameConfig {
-        smaa: true,
-        ..blurred
-    })
-    .unwrap();
-    let graph = &frame.graph;
-    assert!(graph.culled().is_empty(), "{graph}");
-    let order: Vec<&str> = graph
-        .order()
-        .iter()
-        .map(|&pass| graph.pass_name(pass))
-        .collect();
-    let accesses = |name: &str| {
-        let slot = order.iter().position(|&pass| pass == name).unwrap();
-        graph.accesses(graph.order()[slot]).to_vec()
-    };
-    let dof = frame.ids.dof.unwrap();
-    let sharp = frame.ids.motion_blur.unwrap().sharp.unwrap();
-    for resource in [dof.near, dof.far, frame.ids.prepass.unwrap().depth, sharp] {
+    for temporal in [false, true] {
+        let frame = declare(FrameConfig {
+            smaa: true,
+            smaa_temporal: temporal,
+            ..blurred
+        })
+        .unwrap();
+        let graph = &frame.graph;
+        assert!(graph.culled().is_empty(), "{graph}");
+        let order: Vec<&str> = graph
+            .order()
+            .iter()
+            .map(|&pass| graph.pass_name(pass))
+            .collect();
+        let at = |name: &str| order.iter().position(|&pass| pass == name);
+        let accesses = |name: &str| graph.accesses(graph.order()[at(name).unwrap()]).to_vec();
+        let dof = frame.ids.dof.unwrap();
+        for resource in [dof.near, dof.far, frame.ids.prepass.unwrap().depth] {
+            assert!(
+                accesses("deferred_separate").contains(&(resource, Access::Sampled)),
+                "{}",
+                graph.resource_name(resource)
+            );
+        }
+        assert!(frame.ids.motion_blur.is_none());
+        assert!(at("motion_blur_tile_max").is_none(), "{order:?}");
+        assert_eq!(frame.ids.scene_color, dof.output);
+
+        let smaa = frame.ids.smaa.unwrap();
+        let blur = smaa.motion_blur.unwrap();
+        let resolve = if temporal {
+            "tssmaa_resolve"
+        } else {
+            "smaa_blend"
+        };
         assert!(
-            accesses("deferred_separate").contains(&(resource, Access::Sampled)),
-            "{}",
-            graph.resource_name(resource)
+            at(resolve).unwrap() < at("motion_blur_gather").unwrap(),
+            "{order:?}"
         );
+        assert!(
+            at("motion_blur_pack").unwrap() < at("motion_blur_neighbour_max").unwrap(),
+            "{order:?}"
+        );
+        assert!(
+            at("motion_blur_neighbour_max").unwrap() < at("motion_blur_gather").unwrap(),
+            "{order:?}"
+        );
+        assert!(
+            at("motion_blur_gather").unwrap() < at("motion_blur_smooth").unwrap(),
+            "{order:?}"
+        );
+        assert!(
+            at("motion_blur_smooth").unwrap() < at("tonemap").unwrap(),
+            "{order:?}"
+        );
+        assert!(accesses("motion_blur_pack").contains(&(blur.packed, Access::StorageWrite)));
+        assert!(accesses("motion_blur_pack").contains(&(blur.tile, Access::StorageWrite)));
+        assert!(accesses("motion_blur_gather").contains(&(smaa.resolved(), Access::Sampled)));
+        assert!(accesses("motion_blur_gather").contains(&(blur.blurred, Access::StorageWrite)));
+        assert!(accesses("motion_blur_smooth").contains(&(blur.blurred, Access::Sampled)));
+        assert!(accesses("motion_blur_smooth").contains(&(blur.smoothed, Access::StorageWrite)));
+        assert_eq!(smaa.display(), blur.smoothed);
+        assert!(accesses("tonemap").contains(&(blur.smoothed, Access::Sampled)));
+        // SMAA 4x's history is written once, by the blend, and never by the
+        // shutter.
+        for (slot, &pass) in graph.order().iter().enumerate() {
+            if order[slot] != "smaa_blend" {
+                assert!(
+                    !graph
+                        .accesses(pass)
+                        .contains(&(smaa.color, Access::StorageWrite)),
+                    "{}",
+                    order[slot]
+                );
+            }
+        }
+        assert_eq!(
+            image_desc(graph, "motion_blur_packed").unwrap().format,
+            Format::Rgba16Float
+        );
+        for metering in ["luminance_histogram", "bloom_prefilter"] {
+            if at(metering).is_some() {
+                assert!(
+                    accesses(metering).contains(&(dof.output, Access::Sampled)),
+                    "{metering}"
+                );
+            }
+        }
     }
-    assert!(accesses("motion_blur_gather").contains(&(sharp, Access::StorageWrite)));
-    assert_eq!(
-        image_desc(graph, "motion_blur_sharp").unwrap().format,
-        Format::R32Float
-    );
+    // A frame that does not separate keeps the shutter in the HDR chain.
     let unseparated = declare(blurred).unwrap();
-    assert!(unseparated.ids.motion_blur.unwrap().sharp.is_none());
+    let chain = unseparated.ids.motion_blur.unwrap();
+    assert_eq!(unseparated.ids.scene_color, chain.output);
+    assert!(unseparated.ids.smaa.is_none());
+    assert!(unseparated.graph.order().iter().all(|&pass| {
+        !["motion_blur_pack", "motion_blur_smooth"].contains(&unseparated.graph.pass_name(pass))
+    }));
 
     let plain = declare(averaged).unwrap();
     assert!(plain.ids.smaa.is_none());

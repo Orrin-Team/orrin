@@ -123,6 +123,7 @@ entity b9ca7a25-bcea-49bd-85eb-6af6357f70ec "Render Settings"
       reflections = true
       spacing = 1.0
     motion_blur
+      depth_limit = 25.0
       enabled = false
       shutter_angle = 180.0
     ray_tracing

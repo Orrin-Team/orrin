@@ -134,9 +134,10 @@ light_volume_vert vertex light_volume.vert
 luminance_average_comp compute luminance_average.comp
 luminance_histogram_comp compute luminance_histogram.comp
 material_preview_frag fragment material_preview.frag
+motion_blur_display_comp compute motion_blur_display.comp
 motion_blur_gather_comp compute motion_blur_gather.comp
-motion_blur_gather_comp_sharp compute motion_blur_gather.comp ORRIN_SHARP_SHARE=1
 motion_blur_neighbour_max_comp compute motion_blur_neighbour_max.comp
+motion_blur_pack_comp compute motion_blur_pack.comp
 motion_blur_tile_max_comp compute motion_blur_tile_max.comp
 oit_frag fragment oit.frag
 oit_composite_comp compute oit_composite.comp

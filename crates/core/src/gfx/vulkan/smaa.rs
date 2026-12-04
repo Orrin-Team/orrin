@@ -12,8 +12,8 @@
 //!
 //! **What stays at one sample.** Everything after `deferred_lit_resolve` reads
 //! the single-sample frame as before — the reflections, the blended queues,
-//! the refraction, the lens and the shutter, the metering and the bloom — since
-//! each needs one radiance per pixel to sample, march or meter. So the samples
+//! the refraction, the lens, the metering and the bloom — since each needs one
+//! radiance per pixel to sample, march or meter. So the samples
 //! are rebuilt at the end rather than carried through: `deferred_separate`,
 //! after the bloom, takes the finished frame `F` and, where `deferred_edges`
 //! marks a pixel, moves it by each sample's share of the difference between
@@ -24,19 +24,22 @@
 //! Every stage after the lit resolve is affine in the opaque colour at a
 //! pixel — a reflection adds what it found elsewhere, the blended queue mixes
 //! by its transmittance, the refraction puts its coverage over, the lens mixes
-//! its two fields over the sharp frame, the shutter averages taps along a
-//! streak — so `T`, the share of the pixel's own opaque colour that reaches
-//! `F`, makes that exact: the transparency's revealage, times what the
-//! refraction left uncovered, times what the depth-of-field composite kept of
-//! the sharp frame, times the motion-blur gather's weight on the pixel's own
-//! tap; one for each pass the frame does not run. The composite's share is
-//! recomputed from what it mixed by (`shaders/dof_weights.glsl`); the gather's
-//! depends on every tap, so the gather writes it beside its result
-//! (`ORRIN_SHARP_SHARE`) in a frame that separates. A sample's colour does reach
-//! its neighbours' fields and taps too; that light is blurred, and a sharp
-//! difference blurred away is what the factor stands for. Where the edges leave
-//! a pixel clear, both samples are `F`, and the lit frame's second sample,
-//! which was never lit there, is not read.
+//! its two fields over the sharp frame — so `T`, the share of the pixel's own
+//! opaque colour that reaches `F`, makes that exact: the transparency's
+//! revealage, times what the refraction left uncovered, times what the
+//! depth-of-field composite kept of the sharp frame, recomputed from what it
+//! mixed by (`shaders/dof_weights.glsl`); one for each pass the frame does not
+//! run. A sample's colour does reach its neighbours' fields too; that light is
+//! blurred, and a sharp difference blurred away is what the factor stands for.
+//! Where the edges leave a pixel clear, both samples are `F`, and the lit
+//! frame's second sample, which was never lit there, is not read.
+//!
+//! **The shutter** is not among those stages. In a frame that separates, the
+//! motion blur runs after the resolve, the draft's order, over the resolved
+//! display colour rather than over radiance (`vulkan::motion_blur` has the
+//! passes and the trade), and the tonemap decodes its smoothed output in
+//! place of the resolve's. It writes images of its own: the S2x it would
+//! otherwise overwrite is SMAA 4x's next history.
 //!
 //! **The display transform** is the tonemap's own, `shaders/tonemap.glsl`, so
 //! the frame's exposure, bloom and curve are applied here once, through the
@@ -220,7 +223,6 @@ pub enum SmaaView {
 const BLENDED: u32 = 1;
 const REFRACTED: u32 = 2;
 const FOCUSED: u32 = 4;
-const SHUTTERED: u32 = 8;
 
 /// What `deferred_separate` reads, as `declare` said it would.
 pub(super) struct SeparateInputs {
@@ -232,8 +234,6 @@ pub(super) struct SeparateInputs {
     pub reveal: Option<TextureViewId>,
     pub refraction: Option<TextureViewId>,
     pub dof: Option<DofInputs>,
-    /// The motion-blur gather's sharp share.
-    pub shutter: Option<TextureViewId>,
 }
 
 /// What the depth-of-field composite mixed by: the depth, its two fields and
@@ -506,14 +506,12 @@ impl SmaaPass {
                     inputs.dof.as_ref().map_or(inputs.edges, |dof| dof.far),
                     true,
                 ),
-                texture(12, inputs.shutter.unwrap_or(inputs.edges)),
             ],
         );
         let queues = [
             (inputs.reveal.is_some(), BLENDED),
             (inputs.refraction.is_some(), REFRACTED),
             (inputs.dof.is_some(), FOCUSED),
-            (inputs.shutter.is_some(), SHUTTERED),
         ]
         .into_iter()
         .filter(|(ran, _)| *ran)

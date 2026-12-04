@@ -7,7 +7,7 @@
 // finished frame's colour; there the second sample of the lit frame was never
 // lit and is not read. Where they mark it, each sample moves the finished
 // colour by its own share of the samples' difference, as much of it as the
-// blended queues, the lens and the shutter let through.
+// blended queues and the lens let through.
 
 layout(local_size_x = 8, local_size_y = 8) in;
 
@@ -30,19 +30,15 @@ layout(set = 0, binding = 6) uniform texture2D u_refraction;
 layout(set = 0, binding = 7, rgb10_a2) uniform writeonly image2D u_first;
 layout(set = 0, binding = 8, rgb10_a2) uniform writeonly image2D u_second;
 // What the depth-of-field composite mixed its fields by: the prepass depth,
-// and the two fields sampled as it samples them. Then the share of the
-// motion-blur gather's result that is the pixel's own colour, which the
-// gather wrote beside it. Each bound to something else and unread where the
-// frame has no such pass.
+// and the two fields sampled as it samples them. Each bound to something else
+// and unread where the frame has no lens.
 layout(set = 0, binding = 9) uniform texture2D u_depth;
 layout(set = 0, binding = 10) uniform sampler2D u_dof_near;
 layout(set = 0, binding = 11) uniform sampler2D u_dof_far;
-layout(set = 0, binding = 12) uniform texture2D u_shutter;
 
 const uint BLENDED = 1u;
 const uint REFRACTED = 2u;
 const uint FOCUSED = 4u;
-const uint SHUTTERED = 8u;
 
 layout(push_constant) uniform Push {
     float manual_exposure;
@@ -98,9 +94,6 @@ void main() {
             float coc = DOF_COC(depth, push.coc_scale, push.focus_distance);
             transmittance *= (1.0 - DOF_FAR_WEIGHT(textureLod(u_dof_far, uv, 0.0).a, coc))
                            * (1.0 - DOF_NEAR_WEIGHT(textureLod(u_dof_near, uv, 0.0).a));
-        }
-        if ((push.queues & SHUTTERED) != 0u) {
-            transmittance *= texelFetch(u_shutter, pixel, 0).r;
         }
         vec3 half_difference =
             0.5 * transmittance * (texelFetch(u_lit, pixel, 0).rgb - texelFetch(u_lit, pixel, 1).rgb);

@@ -12,7 +12,47 @@
 //! They cost almost nothing: the first pass reads each velocity texel once
 //! across the whole frame, and the second runs over an image a two-hundred-and-
 //! fifty-sixth the size.
+//!
+//! **Where it runs.** In every frame but one kind, the three passes sit in the
+//! HDR chain after the lens and before the metering and the bloom, and blur
+//! radiance. A deferred frame that separates its samples (`vulkan::smaa`)
+//! follows the Threat Interactive draft instead, and blurs after the
+//! antialiasing, over the resolved display colour:
+//!
+//! - `motion_blur_pack` computes each pixel's blur vector as the tile pass
+//!   does, applies the draft's depth rule, and writes it with the pixel's
+//!   distance into one RGBA16F image while it takes the tile maxima of the
+//!   same vectors, so the gathers never follow a tile vector no pixel holds.
+//!   The rule: a pixel whose motion is within half a pixel of what the camera
+//!   alone gives its depth is not moving on its own, and is blurred less the
+//!   farther it is, fully to half [`MotionBlurSettings::depth_limit`] and not
+//!   at all past it, the sky never. RGBA16F rather than the draft's
+//!   R11G11B10: those floats have no sign, so a vector would need a bias that
+//!   costs the short ones their direction, and a ten-bit float steps a
+//!   distance by 3% of it, a third of a metre at ten, where the gathers tell
+//!   foreground from background over a tenth. It is also the storage format
+//!   every device has, where RG16F is optional.
+//! - `motion_blur_neighbour_max`, as everywhere.
+//! - `motion_blur_gather` walks the dominant vector in four mirrored pairs of
+//!   uniform taps with no noise, the draft's "noiseless sampling", weighed by
+//!   Jimenez's improved sample contribution (`motion_blur_display.comp`), and
+//!   `motion_blur_smooth` runs it again over that output across one of its
+//!   tap spacings, so the two sample a streak at sixty-four positions. Both
+//!   decode the square-root colour, blend in linear display light and encode
+//!   again; a pixel with nothing near it moving half a pixel copies its texel,
+//!   so a frame at rest is the frame SMAA resolved. Each writes an image of
+//!   its own, where the draft overwrites the S2x, because SMAA 4x reads that
+//!   as the next frame's history.
+//!
+//! The trade is the draft's. Blurred after the curve, a streaked highlight is
+//! spread as the display shows it, already compressed, and comes out dimmer
+//! than a streak of radiance would before the curve, and the metering and the
+//! bloom see the frame unblurred. What it buys is that the samples are
+//! separated, displayed and resolved from a sharp frame, so SMAA finds every
+//! edge before the shutter softens it, and no sample's difference has to be
+//! carried through a gather of radiance.
 
+use crate::gfx::format::Format;
 use crate::gfx::rhi::{
     Binding, BindingResource, BufferId, ComputePipelineDesc, Device, Encoder, PipelineId,
     SamplerDesc, SamplerId, TextureViewId,
@@ -46,23 +86,28 @@ const MAX_BLUR_PIXELS: f32 = (2 << TILE_SHIFT) as f32;
 
 /// The uniforms both the tile pass and the gather bind, as the words of their
 /// std140 block: `inv_view_proj`, `prev_view_proj`, then `params` — x = shutter
-/// fraction, y = max blur radius in pixels, z = near, w = far. A buffer rather
-/// than push constants because two mat4s alone fill the guaranteed 128-byte push
-/// range.
+/// fraction, y = max blur radius in pixels, z = near, w = far — and the output
+/// extent and the depth limit. A buffer rather than push constants because two
+/// mat4s alone fill the guaranteed 128-byte push range.
 const UBO_WORDS: usize = 40;
 
-/// The share of each pixel's result that is its own colour, written by the
-/// gather's `ORRIN_SHARP_SHARE` variant: a fraction, and a storage format
-/// every device has.
-pub(super) const SHARP_FORMAT: crate::gfx::format::Format = crate::gfx::format::Format::R32Float;
+/// Each pixel's blur vector in pixels and its distance in metres, in a frame
+/// that blurs after its antialiasing.
+pub(super) const PACKED_FORMAT: Format = Format::Rgba16Float;
+
+#[derive(Clone, Copy)]
+struct DisplayPipelines {
+    pack: PipelineId,
+    gather: PipelineId,
+}
 
 pub struct MotionBlurPass {
     tile_max_pipeline: PipelineId,
     neighbour_max_pipeline: PipelineId,
     gather_pipeline: PipelineId,
-    /// The gather that also writes the sharp share, built on the first frame
-    /// that separates its samples (`vulkan::smaa`).
-    sharp_pipeline: Option<PipelineId>,
+    /// The packing pass and the gather over display colour, built on the
+    /// first frame that blurs after its antialiasing.
+    display: Option<DisplayPipelines>,
     /// Nearest throughout. Velocity and depth interpolated across a silhouette
     /// describe a surface that is not there, and a tile maximum averaged with
     /// its neighbour is no longer a maximum.
@@ -98,7 +143,7 @@ impl MotionBlurPass {
             tile_max_pipeline,
             neighbour_max_pipeline,
             gather_pipeline,
-            sharp_pipeline: None,
+            display: None,
             nearest_clamp,
             settings: MotionBlurSettings::default(),
             near: 0.1,
@@ -141,7 +186,8 @@ impl MotionBlurPass {
             self.far,
             self.extent[0] as f32,
             self.extent[1] as f32,
-            0.0,
+            // Above zero, which `smoothstep` cannot take as both its edges.
+            self.settings.depth_limit.clamp(0.01, f32::MAX),
             0.0,
         ];
         let mut words = [0u32; UBO_WORDS];
@@ -225,18 +271,26 @@ impl MotionBlurPass {
         dispatch_over(device, builder, target);
     }
 
-    #[allow(clippy::too_many_arguments)]
-    /// Builds the gather that writes the sharp share, once.
-    pub(super) fn build_sharp(&mut self, device: &Device) {
-        if self.sharp_pipeline.is_none() {
-            self.sharp_pipeline = Some(device.create_compute_pipeline(&ComputePipelineDesc {
-                shader: ShaderId::MotionBlurGatherCompSharp.into(),
-            }));
+    /// Builds the passes that blur after the antialiasing, once.
+    pub(super) fn build_display(&mut self, device: &Device) {
+        if self.display.is_none() {
+            let pipeline = |shader: ShaderId| {
+                device.create_compute_pipeline(&ComputePipelineDesc {
+                    shader: shader.into(),
+                })
+            };
+            self.display = Some(DisplayPipelines {
+                pack: pipeline(ShaderId::MotionBlurPackComp),
+                gather: pipeline(ShaderId::MotionBlurDisplayComp),
+            });
         }
     }
 
-    /// The gather into `target`, and where `sharp` is given, the share of
-    /// each pixel that is its own colour into it.
+    fn display_pipelines(&self) -> DisplayPipelines {
+        self.display
+            .expect("a frame that blurs after its antialiasing builds its passes")
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn record_gather(
         &self,
@@ -248,14 +302,7 @@ impl MotionBlurPass {
         depth: TextureViewId,
         neighbour: TextureViewId,
         target: TextureViewId,
-        sharp: Option<TextureViewId>,
     ) {
-        let pipeline = match sharp {
-            Some(_) => self
-                .sharp_pipeline
-                .expect("a frame that separates its samples builds the sharp gather"),
-            None => self.gather_pipeline,
-        };
         let sampled = |binding, view| Binding {
             binding,
             resource: BindingResource::SampledTexture {
@@ -263,30 +310,113 @@ impl MotionBlurPass {
                 sampler: self.nearest_clamp,
             },
         };
-        let mut bindings = vec![
-            sampled(0, color),
-            sampled(1, velocity),
-            sampled(2, depth),
-            sampled(3, neighbour),
-            Binding {
-                binding: 4,
-                resource: BindingResource::StorageTexture(target),
+        let set = device.create_transient_bind_group(
+            self.gather_pipeline,
+            0,
+            &[
+                sampled(0, color),
+                sampled(1, velocity),
+                sampled(2, depth),
+                sampled(3, neighbour),
+                Binding {
+                    binding: 4,
+                    resource: BindingResource::StorageTexture(target),
+                },
+                Binding {
+                    binding: 5,
+                    resource: BindingResource::UniformBuffer(self.uniforms(device, view)),
+                },
+            ],
+        );
+
+        builder.bind_pipeline(self.gather_pipeline);
+        builder.bind_group(0, set);
+        dispatch_over(device, builder, target);
+    }
+
+    /// Each pixel's vector and distance into `packed`, and the tile maxima of
+    /// those vectors into `tiles`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn record_pack(
+        &self,
+        device: &Device,
+        builder: &mut Encoder,
+        view: &FrameView,
+        velocity: TextureViewId,
+        depth: TextureViewId,
+        packed: TextureViewId,
+        tiles: TextureViewId,
+    ) {
+        let pipeline = self.display_pipelines().pack;
+        let sampled = |binding, view| Binding {
+            binding,
+            resource: BindingResource::SampledTexture {
+                view,
+                sampler: self.nearest_clamp,
             },
-            Binding {
-                binding: 5,
-                resource: BindingResource::UniformBuffer(self.uniforms(device, view)),
-            },
-        ];
-        if let Some(sharp) = sharp {
-            bindings.push(Binding {
-                binding: 6,
-                resource: BindingResource::StorageTexture(sharp),
-            });
-        }
-        let set = device.create_transient_bind_group(pipeline, 0, &bindings);
+        };
+        let set = device.create_transient_bind_group(
+            pipeline,
+            0,
+            &[
+                sampled(0, velocity),
+                sampled(1, depth),
+                Binding {
+                    binding: 2,
+                    resource: BindingResource::StorageTexture(tiles),
+                },
+                Binding {
+                    binding: 3,
+                    resource: BindingResource::UniformBuffer(self.uniforms(device, view)),
+                },
+                Binding {
+                    binding: 4,
+                    resource: BindingResource::StorageTexture(packed),
+                },
+            ],
+        );
 
         builder.bind_pipeline(pipeline);
         builder.bind_group(0, set);
+        let tiles = device.view_extent(tiles);
+        builder.dispatch([tiles[0], tiles[1], 1]);
+    }
+
+    /// The gather over the resolved display colour `color` into `target`, or
+    /// with `smoothing`, the pass over the gather's output.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn record_display(
+        &self,
+        device: &Device,
+        builder: &mut Encoder,
+        color: TextureViewId,
+        packed: TextureViewId,
+        neighbour: TextureViewId,
+        target: TextureViewId,
+        smoothing: bool,
+    ) {
+        let pipeline = self.display_pipelines().gather;
+        let texture = |binding, view| Binding {
+            binding,
+            resource: BindingResource::Texture(view),
+        };
+        let set = device.create_transient_bind_group(
+            pipeline,
+            0,
+            &[
+                texture(0, color),
+                texture(1, packed),
+                texture(2, neighbour),
+                Binding {
+                    binding: 3,
+                    resource: BindingResource::StorageTexture(target),
+                },
+            ],
+        );
+
+        builder.bind_pipeline(pipeline);
+        builder.bind_group(0, set);
+        builder.push_constants(&[smoothing as u32]);
         dispatch_over(device, builder, target);
     }
 }

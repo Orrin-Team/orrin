@@ -1,0 +1,120 @@
+#version 460
+
+#include "depth.glsl"
+
+// Motion blur after antialiasing, step one: each pixel's blur vector and
+// distance packed for the gathers, and the longest vector in each 16x16 tile
+// (`gfx/vulkan/motion_blur.rs`). The tile maximum is taken over the packed
+// vectors, after the depth rule below, so the gathers never follow a tile
+// vector that no pixel holds.
+//
+// The depth rule is the draft's: a pixel whose motion is only the camera's is
+// blurred less the farther it is, to none at the depth limit, so a turn
+// streaks what is near and leaves the distance readable. What moves on its own
+// keeps its whole vector at any distance.
+
+// One workgroup per tile, reduced in shared memory as the tile pass is.
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(set = 0, binding = 0) uniform sampler2D u_velocity;
+layout(set = 0, binding = 1) uniform sampler2D u_depth;
+layout(set = 0, binding = 2, rgba16f) uniform writeonly image2D u_target;
+layout(set = 0, binding = 3) uniform Params {
+    mat4 inv_view_proj;
+    mat4 prev_view_proj;
+    // x = shutter fraction, y = max blur radius in pixels, z = near, w = far.
+    vec4 params;
+    // xy = the output extent, z = the depth limit in metres.
+    vec4 extent;
+} mb;
+// xy = the blur vector in pixels, z = the distance along the view axis in
+// metres, the sky's the farthest half precision holds.
+layout(set = 0, binding = 4, rgba16f) uniform writeonly image2D u_packed;
+
+const int TILE = 16;
+
+const float SKY_METRES = 65504.0;
+
+// How far, in pixels of this frame's travel, a pixel's motion may stray from
+// the camera's before it counts as moving on its own: the reprojection of a
+// depth through two matrices is not exact, and half a pixel is under what a
+// blur would show.
+const float ANIMATED_PIXELS = 0.5;
+
+// Where a surface was last frame, in this frame's UV, had only the camera
+// moved: its depth through this frame's inverse and the last frame's view. The
+// prepass's own mark for a point that was behind the last camera, so such a
+// point compares equal to the prepass's motion there.
+vec2 camera_velocity(vec2 uv, float depth) {
+    vec4 world = mb.inv_view_proj * vec4(uv * 2.0 - 1.0, depth, 1.0);
+    vec4 previous = mb.prev_view_proj * vec4(world.xyz / world.w, 1.0);
+    if (previous.w <= 0.0) {
+        return vec2(1e3);
+    }
+    return uv - ((previous.xy / previous.w) * 0.5 + 0.5);
+}
+
+// The pixel's blur vector, shutter and cap applied and the depth rule after,
+// and its distance.
+vec3 packed_vector(ivec2 at, ivec2 size) {
+    float depth = texelFetch(u_depth, at, 0).r;
+    if (depth_is_far(depth)) {
+        // Not moving on its own, and past every limit.
+        return vec3(0.0, 0.0, SKY_METRES);
+    }
+    vec2 uv = (vec2(at) + 0.5) / vec2(size);
+    vec2 velocity = texelFetch(u_velocity, at, 0).rg;
+    float metres = depth_linear(depth, mb.params.z, mb.params.w);
+
+    vec2 pixels = velocity * vec2(size) * mb.params.x;
+    float length_pixels = length(pixels);
+    float limit = mb.params.y;
+    pixels = length_pixels > limit ? pixels * (limit / length_pixels) : pixels;
+
+    vec2 own = (velocity - camera_velocity(uv, depth)) * vec2(size);
+    if (dot(own, own) <= ANIMATED_PIXELS * ANIMATED_PIXELS) {
+        float depth_limit = mb.extent.z;
+        pixels *= 1.0 - smoothstep(0.5 * depth_limit, depth_limit, metres);
+    }
+    return vec3(pixels, metres);
+}
+
+shared vec2 s_vector[TILE * TILE];
+shared float s_length[TILE * TILE];
+shared uint s_index[TILE * TILE];
+
+void main() {
+    ivec2 tile = ivec2(gl_WorkGroupID.xy);
+    ivec2 size = imageSize(u_target);
+    ivec2 full_size = ivec2(mb.extent.xy);
+    uint index = gl_LocalInvocationIndex;
+    ivec2 at = tile * TILE + ivec2(gl_LocalInvocationID.xy);
+
+    vec2 candidate = vec2(0.0);
+    if (all(lessThan(at, full_size))) {
+        vec3 packed = packed_vector(at, full_size);
+        imageStore(u_packed, at, vec4(packed, 0.0));
+        candidate = packed.xy;
+    }
+    s_vector[index] = candidate;
+    s_length[index] = length(candidate);
+    s_index[index] = index;
+    barrier();
+
+    for (uint stride = uint(TILE * TILE) / 2u; stride > 0u; stride /= 2u) {
+        if (index < stride) {
+            float a = s_length[index];
+            float b = s_length[index + stride];
+            if (b > a || (b == a && s_index[index + stride] < s_index[index])) {
+                s_length[index] = b;
+                s_vector[index] = s_vector[index + stride];
+                s_index[index] = s_index[index + stride];
+            }
+        }
+        barrier();
+    }
+
+    if (index == 0u && all(lessThan(tile, size))) {
+        imageStore(u_target, tile, vec4(s_vector[0], 0.0, 0.0));
+    }
+}

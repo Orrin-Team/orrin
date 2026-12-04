@@ -299,6 +299,7 @@ mod tests {
         assert!(saved.contains("render_path"), "{saved}");
         assert!(saved.contains("prepass_size"), "{saved}");
         assert!(saved.contains("curve = Aces"), "{saved}");
+        assert!(saved.contains("depth_limit"), "{saved}");
         let older: String = saved
             .lines()
             .filter(|line| {
@@ -307,6 +308,7 @@ mod tests {
                     && !line.contains("render_path")
                     && !line.contains("prepass_size")
                     && !line.contains("curve")
+                    && !line.contains("depth_limit")
                     && line.trim() != "deferred"
             })
             .map(|line| format!("{line}\n"))

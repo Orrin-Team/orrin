@@ -28,12 +28,6 @@ layout(set = 0, binding = 1) uniform sampler2D u_velocity;
 layout(set = 0, binding = 2) uniform sampler2D u_depth;
 layout(set = 0, binding = 3) uniform sampler2D u_neighbour;
 layout(set = 0, binding = 4, r11f_g11f_b10f) uniform writeonly image2D u_target;
-// An `ORRIN_SHARP_SHARE` variant also writes the share of the result that is
-// this pixel's own colour, for a two-sample deferred frame to scale each
-// sample's departure from it by (`gfx/vulkan/smaa.rs`).
-#ifdef ORRIN_SHARP_SHARE
-layout(set = 0, binding = 6, r32f) uniform writeonly image2D u_sharp;
-#endif
 layout(set = 0, binding = 5) uniform Params {
     mat4 inv_view_proj;
     mat4 prev_view_proj;
@@ -115,9 +109,6 @@ void main() {
     // reconstruct, and gathering anyway would only soften a still frame.
     if (dominant_speed < 0.5) {
         imageStore(u_target, texel, vec4(center_color, 1.0));
-#ifdef ORRIN_SHARP_SHARE
-        imageStore(u_sharp, texel, vec4(1.0));
-#endif
         return;
     }
 
@@ -131,9 +122,6 @@ void main() {
     float jitter = dither(vec2(texel)) - 0.5;
     vec3 sum = vec3(0.0);
     float total = 0.0;
-#ifdef ORRIN_SHARP_SHARE
-    float sharp = 0.0;
-#endif
 
     for (int i = 0; i < TAPS; ++i) {
         // Centred on the pixel and spanning the shutter either side of it, so a
@@ -156,9 +144,6 @@ void main() {
 
         sum += texelFetch(u_color, at, 0).rgb * weight;
         total += weight;
-#ifdef ORRIN_SHARP_SHARE
-        sharp += all(equal(at, texel)) ? weight : 0.0;
-#endif
     }
 
     // Every tap can be rejected — a still pixel beside a fast object whose blur
@@ -166,7 +151,4 @@ void main() {
     // rather than go black.
     vec3 result = total > 1e-4 ? sum / total : center_color;
     imageStore(u_target, texel, vec4(result, 1.0));
-#ifdef ORRIN_SHARP_SHARE
-    imageStore(u_sharp, texel, vec4(total > 1e-4 ? sharp / total : 1.0));
-#endif
 }

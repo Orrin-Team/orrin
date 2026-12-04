@@ -56,8 +56,10 @@ use crate::profile::{Profiler, Span};
 /// and it is why 40 was not enough: that test used to switch three features off,
 /// so the frame it called busiest was one nothing runs, while the editor's own
 /// default frame with every feature on overruns the pool and silently drops the
-/// passes at the end of the chain.
-const MAX_PASSES: usize = 64;
+/// passes at the end of the chain. The deferred frame resolved by SMAA 4x on
+/// the async queue, with its shutter after the resolve, is the busiest now, at
+/// 64.
+const MAX_PASSES: usize = 80;
 
 /// Frame slots in rotation: one more than the frames the CPU may be ahead by.
 ///

@@ -723,6 +723,9 @@ pub(super) fn rendering_info(
         | PassBody::MotionBlurTileMax
         | PassBody::MotionBlurNeighbourMax
         | PassBody::MotionBlurGather
+        | PassBody::MotionBlurPack
+        | PassBody::MotionBlurDisplayGather
+        | PassBody::MotionBlurSmooth
         | PassBody::LuminanceHistogram
         | PassBody::LuminanceAverage
         | PassBody::UpscalerExposure
