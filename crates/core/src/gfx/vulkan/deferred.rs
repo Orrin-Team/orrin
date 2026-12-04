@@ -19,7 +19,11 @@
 //! the emissive target in place, which is why the basepass writes emission as
 //! radiance; its specular radiance goes to a target of its own. They are kept
 //! apart because the draft keeps them apart — what reads diffuse light alone,
-//! a subsurface diffusion, must not spread a highlight with it. The depth the
+//! a subsurface diffusion, must not spread a highlight with it. The subsurface
+//! model's ambient draw also adds the radius that diffusion masks by into the
+//! emissive target's alpha, which the basepass leaves at zero: it runs on
+//! every lit sample of the model, so the radius is that of the material the
+//! id names there, a decal's included. The depth the
 //! lighting reconstructs positions from is the basepass's own, the prepass's
 //! image, since the G-buffer's copy is attached for the stencil test; and the
 //! flat one rather than the detail depth (`vulkan::gbuffer`), since the shadow

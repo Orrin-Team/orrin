@@ -27,7 +27,13 @@
 //! table rather than from more G-buffer bits, and a 16-bit row is why the table
 //! refuses a material it has no row for. The emissive target is radiance rather
 //! than a factor so deferred lighting can add diffuse light into it in place,
-//! and its alpha is the radius the subsurface diffusion masks by.
+//! and its alpha is the radius the subsurface diffusion masks by. The basepass
+//! leaves that alpha at zero and the subsurface model's ambient draw
+//! (`vulkan::deferred`) adds the radius onto it, from the material its BRDF id
+//! names, over every sample the diffusion and the composite read; a two-sample
+//! pixel's repeated second sample keeps the zero, and nothing reads it there.
+//! So a surface is a writer of this target for its emission alone, and a
+//! decal's material brings its radius with its id.
 //!
 //! **The sky** is what the basepass's clears leave, and only the targets read
 //! there are cleared: the velocity, normal, albedo and surface, which
@@ -136,10 +142,11 @@
 //! stencil, the resolve and the lighting take with the id and so must agree
 //! with it: the integer target's id, shading model, metallic and reflectance
 //! (the depth bias as zero, so no imprint where it cuts), the second normal and
-//! its subsurface mask, and the subsurface radius. It is a **cutout** where
+//! its subsurface mask; the radius follows the id, being the lighting's to
+//! write. It is a **cutout** where
 //! the coverage reaches a half, by design: an id blended is some other row's
 //! id, so blending is off, as Vulkan requires of an integer target anyway, and
-//! the edge is hard. Its own node rather than three more attachments of the
+//! the edge is hard. Its own node rather than two more attachments of the
 //! blends, because the cutout discards pixels the blends must still draw, so
 //! it is a draw of its own either way, and a frame with no such decal then
 //! attaches nothing more. The metallic is the decal's where it authors a
@@ -375,7 +382,7 @@ struct Shape {
     color_formats: &'static [Format; 6],
     /// The targets a decal's material is cut into, in the order the
     /// `ORRIN_DECAL_ID` variant declares its outputs.
-    decal_id_formats: [Format; 3],
+    decal_id_formats: [Format; 2],
     basepass: ShaderId,
     /// The cutouts': at two samples the plain shader, which writes the
     /// coverage alpha to coverage spends instead of testing.
@@ -387,7 +394,7 @@ struct Shape {
 const ONE_SAMPLE: Shape = Shape {
     samples: SampleCount::Sample1,
     color_formats: &COLOR_FORMATS,
-    decal_id_formats: [SURFACE_FORMAT, DUAL_NORMAL_FORMAT, EMISSIVE_FORMAT],
+    decal_id_formats: [SURFACE_FORMAT, DUAL_NORMAL_FORMAT],
     basepass: ShaderId::GbufferFrag,
     masked: ShaderId::GbufferFragMasked,
     decal: ShaderId::GbufferDecalFrag,
@@ -397,7 +404,7 @@ const ONE_SAMPLE: Shape = Shape {
 const TWO_SAMPLES: Shape = Shape {
     samples: MSAA_SAMPLES,
     color_formats: &MSAA_COLOR_FORMATS,
-    decal_id_formats: [MSAA_SURFACE_FORMAT, DUAL_NORMAL_FORMAT, EMISSIVE_FORMAT],
+    decal_id_formats: [MSAA_SURFACE_FORMAT, DUAL_NORMAL_FORMAT],
     basepass: ShaderId::GbufferFragMsaa,
     masked: ShaderId::GbufferFragMsaa,
     decal: ShaderId::GbufferDecalFragMsaa,
@@ -555,10 +562,7 @@ impl GbufferPass {
             color_formats: &shape.decal_id_formats,
             // Unblended, as an integer target must be, and masked to what
             // follows from the material.
-            ..decal_desc(
-                &[],
-                ColorWrites::Masked(&[ColorMask::Rgb, ColorMask::All, ColorMask::Alpha]),
-            )
+            ..decal_desc(&[], ColorWrites::Masked(&[ColorMask::Rgb, ColorMask::All]))
         };
         const FIRST: &[Blend] = &[Blend::Coverage, Blend::Alpha];
         let decal_first = device.create_graphics_pipeline(&GraphicsPipelineDesc {
@@ -838,8 +842,8 @@ impl GbufferPass {
     }
 
     /// The material of each of `decals` that names one, in their order, cut
-    /// into the G-buffer's integer target, its second normal and its
-    /// subsurface radius over its box; the rest as `record_decals` takes them,
+    /// into the G-buffer's integer target and its second normal over its
+    /// box; the rest as `record_decals` takes them,
     /// with `material_set` the basepass's material table. The depth is bound
     /// again where the second normal is, which this draw attaches.
     #[allow(

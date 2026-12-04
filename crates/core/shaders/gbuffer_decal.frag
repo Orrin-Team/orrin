@@ -15,7 +15,9 @@
 //
 // The `ORRIN_DECAL_ID` variant is the draw of a decal that names a material,
 // in a node ahead of the others': that material cut into the integer target
-// and the two it must agree with, where the coverage reaches a half.
+// and the second normal, which must agree with it, where the coverage
+// reaches a half. Its subsurface radius follows the id, since the lighting
+// writes it.
 //
 // The `ORRIN_MSAA` variants draw into the G-buffer at two samples, a sample
 // at a time: they read the depth at `gl_SampleID`, which by the Vulkan spec
@@ -37,7 +39,6 @@ layout(push_constant) uniform Push {
 
 #ifdef ORRIN_DECAL_ID
 layout(location = 1) out vec4 f_dual_normal;
-layout(location = 2) out vec4 f_emissive;
 
 #include "material.glsl"
 layout(set = 2, binding = 0, std430) readonly buffer Materials {
@@ -223,15 +224,6 @@ void main() {
         kind = GBUFFER_DUAL_DIRECTION;
     }
     f_dual_normal = gbuffer_encode_dual_normal(mat3(frame.view) * second, kind);
-
-    // The radius the diffusion masks by, as the basepass writes it; the
-    // emission under it is masked off and stays the receiver's.
-    float scatter = 0.0;
-    if (subsurface) {
-        vec3 radius = max(m.subsurface_radius.rgb, vec3(1e-6));
-        scatter = max(max(radius.r, radius.g), radius.b);
-    }
-    f_emissive = vec4(0.0, 0.0, 0.0, scatter);
 #else
     if (coverage <= 0.0) {
         discard;

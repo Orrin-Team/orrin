@@ -1940,12 +1940,13 @@ fn the_deferred_decals_blend_between_the_basepass_and_the_resolve() {
     }
 }
 
-/// A decal that names a material is cut into the G-buffer's integer target,
-/// its second normal and its emissive target in a node of its own, after the
+/// A decal that names a material is cut into the G-buffer's integer target
+/// and its second normal in a node of its own, after the
 /// basepass that wrote them and before the resolve, the stencil and the
 /// lighting, which read the shading model and the BRDF id from what it
 /// leaves, and before the blends, which fade by the second normal it writes.
-/// A frame whose decals name none declares no such node.
+/// Not into the emissive target, whose subsurface radius the lighting writes
+/// by the id. A frame whose decals name none declares no such node.
 #[test]
 fn a_decals_material_is_cut_in_before_the_stencil_and_the_resolve() {
     use orrin_core::gfx::graph::Access;
@@ -1988,7 +1989,6 @@ fn a_decals_material_is_cut_in_before_the_stencil_and_the_resolve() {
         accesses,
         vec![
             (gbuffer.dual_normal, Access::ColorAttachment),
-            (gbuffer.emissive, Access::ColorAttachment),
             (gbuffer.surface, Access::ColorAttachment),
             (prepass.depth, Access::Sampled),
         ]

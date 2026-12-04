@@ -2007,7 +2007,6 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
                     .access(drawn.depth, Access::Sampled)
                     .access(drawn.surface, Access::ColorAttachment)
                     .access(drawn.dual_normal, Access::ColorAttachment)
-                    .access(drawn.emissive, Access::ColorAttachment)
                     .build();
                 record(id, PassBody::DeferredDecalIds, &mut bodies);
             }

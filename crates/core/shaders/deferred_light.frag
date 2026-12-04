@@ -22,7 +22,9 @@
 //
 // Diffuse and specular radiance leave apart: the first is added onto the
 // emissive the basepass wrote, the second into a target of its own, and the
-// composite sums the two and fogs the sum.
+// composite sums the two and fogs the sum. The subsurface model's ambient
+// variant also adds the diffusion's radius into the first's alpha, which the
+// basepass leaves at zero (`gfx/vulkan/gbuffer.rs`).
 //
 // A model's lighting differs from another's in `surface_at`, which says which
 // of the material's lobes its `Surface` carries, read from the material table
@@ -510,6 +512,12 @@ void main() {
     // A scattering surface is lit through from behind, so the facing tests
     // below let its lights by, as `shade_surface`'s do.
     const bool scatters = MODEL_LOBE == MATERIAL_SUBSURFACE;
+    // The radius the diffusion masks by, its widest channel as `shading.glsl`
+    // hands it over, added by the ambient draw alone onto the basepass's zero.
+    float scatter = 0.0;
+#if ORRIN_SHADING_MODEL == 5 && !defined(ORRIN_LOCAL_LIGHT) && !defined(ORRIN_SUN)
+    scatter = max(max(s.scatter_radius.r, s.scatter_radius.g), s.scatter_radius.b);
+#endif
 
 #if defined(ORRIN_LOCAL_LIGHT)
     vec3 diffuse = vec3(0.0);
@@ -564,7 +572,7 @@ void main() {
     // The debug view of the light that bounced, into the specular target: the
     // diffuse one already holds the emissive, which the view leaves out.
     if (gi.frame.z == 1u) {
-        f_diffuse = vec4(0.0);
+        f_diffuse = vec4(0.0, 0.0, 0.0, scatter);
         f_specular = vec4(irradiance * shown_ao, 0.0);
         return;
     }
@@ -589,9 +597,9 @@ void main() {
     }
 #endif
 
-    // Zero alpha, so the additive blend leaves the subsurface radius the
-    // basepass wrote beside the emissive as it was.
-    f_diffuse = vec4(diffuse, 0.0);
+    // Zero alpha but for the radius above, so the additive blend lays that
+    // down once and every other draw leaves it as it was.
+    f_diffuse = vec4(diffuse, scatter);
     f_specular = vec4(specular, 0.0);
 }
 #endif

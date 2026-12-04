@@ -369,7 +369,6 @@ pub(super) fn rendering_info(
                 colors: vec![
                     drawn_over(images.texture(gbuffer.surface)),
                     drawn_over(images.texture(gbuffer.dual_normal)),
-                    drawn_over(images.texture(gbuffer.emissive)),
                 ],
                 depth: None,
             }

@@ -173,13 +173,9 @@ void main() {
     packed.specular_kernel = specular_kernel;
     f_surface = gbuffer_encode_surface(packed);
 
-    // The widest channel, as `shading.glsl` hands the diffusion its radius.
-    float scatter = 0.0;
-    if ((m.tex_flags.y & MATERIAL_SUBSURFACE) != 0u) {
-        vec3 radius = max(m.subsurface_radius.rgb, vec3(1e-6));
-        scatter = max(max(radius.r, radius.g), radius.b);
-    }
-    f_emissive = vec4(o.emissive, scatter);
+    // A zero alpha, which the subsurface model's ambient draw adds the
+    // diffusion's radius onto, by the material its stencil says is here.
+    f_emissive = vec4(o.emissive, 0.0);
 
     // The prepass's motion, written the prepass's way.
     if (v_previous_clip.w <= 0.0) {
