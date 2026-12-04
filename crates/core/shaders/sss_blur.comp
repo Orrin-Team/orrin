@@ -22,7 +22,16 @@ layout(local_size_x = 8, local_size_y = 8) in;
 // `rgb` = diffusible radiance, `a` = the widest channel's mean free path in
 // metres. The second pass reads the same alpha out of the first pass's output,
 // which is why the store below carries it through unchanged.
+//
+// An `ORRIN_MSAA` variant is the first pass of a two-sample deferred frame: it
+// reads each pixel's first sample, the one every surface pixel lights, and the
+// fetches below read it unchanged, a multisampled `texelFetch`'s last argument
+// being the sample where a plain one's is the level.
+#ifdef ORRIN_MSAA
+layout(set = 0, binding = 0) uniform sampler2DMS u_source;
+#else
 layout(set = 0, binding = 0) uniform sampler2D u_source;
+#endif
 layout(set = 0, binding = 1) uniform sampler2D u_depth;
 layout(set = 0, binding = 2, rgba16f) uniform writeonly image2D u_target;
 

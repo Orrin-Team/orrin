@@ -662,11 +662,29 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
         ("deferred-zoom-lobes", lobe_row(RenderPath::Deferred)),
         // At two samples, each sphere lit a sample at a time by its own model:
         // against `deferred-zoom-lobes.png` the same inside and smoother
-        // round, the scattering ones by the wrap alone since the diffusion
-        // does not run at two samples yet.
+        // round, the marble and the wax diffused as there. A scattering
+        // sphere flatter or harder at its terminator is the wrap and the
+        // blur applied together or neither; a dark or bright rim round it is
+        // a silhouette sample that took the diffusion of the other.
         (
             "deferred-msaa-zoom-lobes",
             two_samples(lobe_row(RenderPath::Deferred)),
+        ),
+        // That pair with the temporal resolve off, so the silhouettes are the
+        // samples alone.
+        (
+            "deferred-zoom-lobes-taa-off",
+            CaptureSettings {
+                taa: false,
+                ..lobe_row(RenderPath::Deferred)
+            },
+        ),
+        (
+            "deferred-msaa-zoom-lobes-taa-off",
+            two_samples(CaptureSettings {
+                taa: false,
+                ..lobe_row(RenderPath::Deferred)
+            }),
         ),
         // Each lamp through a stencil volume of its own in the deferred one,
         // held against the forward one, which it should match: the camera

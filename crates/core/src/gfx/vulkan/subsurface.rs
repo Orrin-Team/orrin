@@ -58,6 +58,9 @@ struct BlurPush {
 
 pub struct SubsurfacePass {
     blur_pipeline: PipelineId,
+    /// The first axis of a two-sample deferred frame, reading the first sample
+    /// of its diffuse light; built on the first such frame.
+    msaa_blur_pipeline: Option<PipelineId>,
     composite_pipeline: PipelineId,
     /// Nearest, and it matters. Every fetch in both shaders is a `texelFetch` at
     /// an exact texel — the kernel does its own weighting, and a bilinear tap
@@ -89,6 +92,7 @@ impl SubsurfacePass {
 
         Self {
             blur_pipeline,
+            msaa_blur_pipeline: None,
             composite_pipeline,
             nearest_clamp,
             push: None,
@@ -127,6 +131,16 @@ impl SubsurfacePass {
         });
     }
 
+    /// Build the first axis a two-sample deferred frame blurs with, if no
+    /// frame has yet.
+    pub(super) fn build_msaa(&mut self, device: &Device) {
+        self.msaa_blur_pipeline.get_or_insert_with(|| {
+            device.create_compute_pipeline(&ComputePipelineDesc {
+                shader: ShaderId::SssBlurCompMsaa.into(),
+            })
+        });
+    }
+
     fn push_for(&self, vertical: bool) -> BlurPush {
         let mut push = self
             .push
@@ -139,7 +153,12 @@ impl SubsurfacePass {
     }
 
     /// One axis of the diffusion. `vertical` is the only difference between the
-    /// two dispatches, which is why they share a pipeline.
+    /// two dispatches, which is why they share a pipeline, but where `source`
+    /// is multisampled, which only a two-sample deferred frame's first is.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "a pass records from the frame's bindings; a params struct only renames the list"
+    )]
     pub(super) fn record_blur(
         &self,
         device: &Device,
@@ -148,9 +167,16 @@ impl SubsurfacePass {
         depth: TextureViewId,
         target: TextureViewId,
         vertical: bool,
+        multisampled: bool,
     ) {
+        let pipeline = if multisampled {
+            self.msaa_blur_pipeline
+                .expect("a two-sample frame builds its blur")
+        } else {
+            self.blur_pipeline
+        };
         let set = device.create_bind_group(
-            self.blur_pipeline,
+            pipeline,
             0,
             &[
                 Binding {
@@ -174,7 +200,7 @@ impl SubsurfacePass {
             ],
         );
 
-        encoder.bind_pipeline(self.blur_pipeline);
+        encoder.bind_pipeline(pipeline);
         encoder.bind_group(0, set);
         let push = self.push_for(vertical);
         let mut words = [0u32; 12];

@@ -300,8 +300,9 @@ pub struct FrameConfig {
     /// every sample, which a node after the decals resolves to the normal,
     /// motion and prepass the screen-space passes read and a node after the
     /// sky to the lit frame (see `vulkan::gbuffer` and `vulkan::deferred`).
-    /// Such a frame does not run the subsurface diffusion. Needs `deferred`;
-    /// ignored by a forward frame, which multisamples by `msaa` alone.
+    /// Its subsurface diffusion blurs the first samples, once a pixel. Needs
+    /// `deferred`; ignored by a forward frame, which multisamples by `msaa`
+    /// alone.
     pub deferred_msaa: bool,
 }
 
@@ -1054,7 +1055,8 @@ pub struct SubsurfaceIds {
     pub blurred_x: ResourceId,
     pub blurred_y: ResourceId,
     /// The lit frame with the diffused light added back. `None` in a deferred
-    /// frame, whose composite reads `blurred_y` as its diffuse light instead.
+    /// frame, whose composite reads `blurred_y` as its diffuse light instead,
+    /// or at two samples as its scattering samples'.
     pub output: Option<ResourceId>,
 }
 
@@ -2436,9 +2438,10 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
             // The diffusion as the draft draws it: over the diffuse light
             // alone, at the frame's own resolution, and read by the composite
             // in its place. The emissive target's alpha is the radius the
-            // blurs take as their mask, so they run over it unchanged. Not
-            // at two samples, whose lighting stands the wrap in for it.
-            let subsurface = (config.subsurface && gbuffer.msaa.is_none()).then(|| {
+            // blurs take as their mask, so they run over it unchanged. At two
+            // samples still once a pixel, over the first sample, and read by
+            // the composite beside the samples' own.
+            let subsurface = config.subsurface.then(|| {
                 let (blurred_x, blurred_y) =
                     subsurface_blurs(&mut builder, &mut bodies, gbuffer.emissive, prepass.depth);
                 SubsurfaceIds {
@@ -2450,7 +2453,10 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
                     output: None,
                 }
             });
-            let diffuse = subsurface.map_or(gbuffer.emissive, |ids| ids.blurred_y);
+            let (diffuse, diffused) = match (subsurface, gbuffer.msaa) {
+                (Some(ids), None) => (ids.blurred_y, None),
+                (ids, _) => (gbuffer.emissive, ids.map(|ids| ids.blurred_y)),
+            };
 
             // The forward pass's fog and shadow debug views, over the sum.
             let mut composite = builder
@@ -2458,6 +2464,9 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
                 .access(diffuse, Access::Sampled)
                 .access(specular, Access::Sampled)
                 .access(lit.depth, Access::Sampled);
+            if let Some(diffused) = diffused {
+                composite = composite.access(diffused, Access::Sampled);
+            }
             if let Some(atlas) = shadow_atlas {
                 composite = composite.access(atlas, Access::Sampled);
             }

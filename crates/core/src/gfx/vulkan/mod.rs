@@ -1160,6 +1160,9 @@ impl VulkanRenderer {
                     .as_mut()
                     .expect("built above")
                     .build_msaa(&self.device, &self.forward);
+                if config.subsurface {
+                    self.subsurface.build_msaa(&self.device);
+                }
             }
         } else if !self.backend.is_stale(self.extents()) {
             return;
@@ -4685,12 +4688,27 @@ impl FrameRecord<'_> {
                 } else {
                     (ids.diffusible, ids.blurred_x)
                 };
+                // A two-sample deferred frame's diffuse light is its
+                // G-buffer's two-sample emissive.
+                let multisampled = !vertical
+                    && self
+                        .frame
+                        .ids
+                        .gbuffer
+                        .is_some_and(|gbuffer| gbuffer.msaa.is_some());
                 let source = self.table.texture(source);
                 let depth = self.table.texture(prepass.depth);
                 let target = self.table.texture(target);
 
-                self.subsurface
-                    .record_blur(self.device, encoder, source, depth, target, vertical);
+                self.subsurface.record_blur(
+                    self.device,
+                    encoder,
+                    source,
+                    depth,
+                    target,
+                    vertical,
+                    multisampled,
+                );
             }
             PassBody::SubsurfaceComposite => {
                 let ids = self
@@ -5352,6 +5370,11 @@ impl FrameRecord<'_> {
                     .ids
                     .lit_gbuffer()
                     .expect("a deferred frame has the basepass's depth");
+                let blurred = self.frame.ids.subsurface.map(|sss| sss.blurred_y);
+                let (diffuse, diffused) = match (blurred, ids.msaa) {
+                    (Some(blurred), None) => (blurred, None),
+                    _ => (ids.emissive, blurred),
+                };
                 self.deferred
                     .expect("a deferred frame builds its lighting")
                     .record_composite(
@@ -5363,13 +5386,10 @@ impl FrameRecord<'_> {
                             .expect("a deferred frame uploads the prepass's camera"),
                         self.table.texture(lit.depth),
                         // What `declare` gave the composite as the diffuse
-                        // light: the diffusion's, where it ran.
-                        self.table.texture(
-                            self.frame
-                                .ids
-                                .subsurface
-                                .map_or(ids.emissive, |sss| sss.blurred_y),
-                        ),
+                        // light: the diffusion's, where it ran at one
+                        // sample, and beside the samples' own at two.
+                        self.table.texture(diffuse),
+                        diffused.map(|diffused| self.table.texture(diffused)),
                         self.table.texture(specular),
                         ids.msaa.is_some(),
                         ids.msaa

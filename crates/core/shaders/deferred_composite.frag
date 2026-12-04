@@ -18,6 +18,13 @@
 // position. The `ORRIN_EDGES` variant of it is a debug view: it paints the
 // pixels the multisampled resolve marked as edges a flat magenta at the
 // ambient's luminance, as the shadow atlas's picture is scaled.
+//
+// An `ORRIN_SUBSURFACE_DIFFUSION` one of either reads the diffusion's single-
+// sample result beside the two-sample light, keyed to each pixel's first
+// sample, and takes it for a sample that scatters where that sample did too.
+// A sample whose surface scatters where the first's does not, behind a
+// silhouette, keeps its own light: the blur holds nothing of its surface
+// there, and an undiffused sample at an edge is not seen.
 
 #define ORRIN_LIGHTS_SET 0
 #define ORRIN_LIGHTING_BINDING 0
@@ -68,6 +75,9 @@ layout(set = 5, binding = 3) uniform texture2D u_specular;
 #ifdef ORRIN_EDGES
 layout(set = 5, binding = 4) uniform texture2D u_edges;
 #endif
+#ifdef ORRIN_SUBSURFACE_DIFFUSION
+layout(set = 5, binding = 5) uniform texture2D u_diffused;
+#endif
 
 #define ORRIN_GBUFFER_CAMERA
 #include "gbuffer.glsl"
@@ -84,7 +94,16 @@ void main() {
         f_color = vec4(specular, 1.0);
         return;
     }
+#ifdef ORRIN_SUBSURFACE_DIFFUSION
+    vec4 diffuse = LIGHT_FETCH(u_diffuse, pixel);
+    if (diffuse.a > 0.0) {
+        vec4 diffused = texelFetch(u_diffused, pixel, 0);
+        diffuse.rgb = diffused.a > 0.0 ? diffused.rgb : diffuse.rgb;
+    }
+    vec3 color = diffuse.rgb + specular;
+#else
     vec3 color = LIGHT_FETCH(u_diffuse, pixel).rgb + specular;
+#endif
 
     vec2 uv = gl_FragCoord.xy * lighting.viewport.zw;
     vec3 P = gbuffer_world_position(uv, LIGHT_FETCH(u_depth, pixel).r);

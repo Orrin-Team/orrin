@@ -259,8 +259,16 @@
 //! samples, and `deferred_lit_resolve` resolves it into the frame's colour,
 //! which every pass after reads as before. A draw rather than an attachment's
 //! resolve, since the two formats differ and a repeated sample holds nothing.
-//! The subsurface diffusion does not run at two samples: the subsurface model
-//! is lit with its own wrap, as a frame without the diffusion is.
+//!
+//! The subsurface diffusion stays at one sample, the draft's two draws at the
+//! frame's resolution: the first blur reads the first sample of the diffuse
+//! light, which every surface pixel lights, and the composite takes the result
+//! for each sample whose surface scatters where the first's does too, the
+//! subsurface model lit by the diffusion's variants as at one sample. A sample
+//! that scatters behind an edge whose first does not keeps its own light, as a
+//! sample that does not scatter does: the blur holds nothing of its surface,
+//! and one sample at a silhouette undiffused is not seen where a second blur
+//! at two samples would cost the pair again.
 //!
 //! Built with the basepass, on the first frame that asks for the deferred
 //! path; the two-sample pipelines on the first frame drawn at two, so a
@@ -374,6 +382,8 @@ struct Shape {
     lighting: [ShaderId; MODELS],
     sun: [[ShaderId; MODELS]; 2],
     local: [[ShaderId; MODELS]; 2],
+    sun_diffused: [ShaderId; 2],
+    local_diffused: [ShaderId; 2],
     volume_channels: ShaderId,
     sun_mark: ShaderId,
     composite: ShaderId,
@@ -388,6 +398,8 @@ const ONE_SAMPLE: Shape = Shape {
     lighting: LIGHTING,
     sun: SUN_LIGHTING,
     local: LOCAL_LIGHTING,
+    sun_diffused: SUN_SUBSURFACE_DIFFUSED,
+    local_diffused: LOCAL_SUBSURFACE_DIFFUSED,
     volume_channels: ShaderId::LightVolumeFragChannels,
     sun_mark: ShaderId::DeferredLightFragSunMark,
     composite: ShaderId::DeferredCompositeFrag,
@@ -436,6 +448,14 @@ const TWO_SAMPLES: Shape = Shape {
             ShaderId::DeferredLightFragLocalAnisotropyMsaa,
             ShaderId::DeferredLightFragLocalSubsurfaceMsaa,
         ],
+    ],
+    sun_diffused: [
+        ShaderId::DeferredLightFragSunSubsurfaceDiffusedUnshadowedMsaa,
+        ShaderId::DeferredLightFragSunSubsurfaceDiffusedMsaa,
+    ],
+    local_diffused: [
+        ShaderId::DeferredLightFragLocalSubsurfaceDiffusedUnshadowedMsaa,
+        ShaderId::DeferredLightFragLocalSubsurfaceDiffusedMsaa,
     ],
     volume_channels: ShaderId::LightVolumeFragChannelsMsaa,
     sun_mark: ShaderId::DeferredLightFragSunMarkMsaa,
@@ -548,6 +568,11 @@ struct Pipelines {
     /// Indexed by whether the light has a shadow this frame, then as
     /// `lighting`: each model's lighting by one light, inside its volume.
     local: [[PipelineId; MODELS]; 2],
+    /// The subsurface model's sun and local light, in a frame that diffuses
+    /// its diffuse light afterwards, whose wrap gives way to the diffusion
+    /// as the forward pass's does; indexed as `sun` and `local` are.
+    sun_diffused: [PipelineId; 2],
+    local_diffused: [PipelineId; 2],
     composite: PipelineId,
     sky: PipelineId,
     lines: PipelineId,
@@ -561,6 +586,8 @@ struct TwoSamples {
     shadow_mask: [PipelineId; 3],
     /// The composite that paints the edges.
     composite_edges: PipelineId,
+    /// The composite that takes the diffusion's result, then its edge view.
+    composite_diffused: [PipelineId; 2],
     sample_depth: PipelineId,
     lit_resolve: PipelineId,
 }
@@ -572,12 +599,6 @@ pub(super) struct DeferredPass {
     one: Pipelines,
     /// The sun's shadow on every surface, then behind a scattering one.
     shadow_mask: [PipelineId; 2],
-    /// The subsurface model's sun and local light, in a frame that diffuses
-    /// its diffuse light afterwards, whose wrap gives way to the diffusion
-    /// as the forward pass's does; indexed as `Pipelines::sun` and
-    /// `Pipelines::local` are.
-    sun_subsurface_diffused: [PipelineId; 2],
-    local_subsurface_diffused: [PipelineId; 2],
     /// Built on the first frame drawn at two samples.
     two: Option<TwoSamples>,
     volume_vertices: BufferId,
@@ -756,6 +777,8 @@ fn pipelines(
         volume: volume(ShaderId::LightVolumeFrag),
         volume_channels: volume(shape.volume_channels),
         local: shape.local.map(|models| models.map(local)),
+        sun_diffused: [0, 1].map(|masked| sun(masked)(shape.sun_diffused[masked])),
+        local_diffused: shape.local_diffused.map(local),
         composite: device.create_graphics_pipeline(&composite_desc(
             forward,
             shape,
@@ -823,13 +846,6 @@ impl DeferredPass {
                 Blend::Additive,
             ),
         ];
-        let diffused_local = |shader| {
-            device.create_graphics_pipeline(&GraphicsPipelineDesc {
-                layout_from: Some(layout),
-                layout_prefix_from: None,
-                ..local_desc(forward, shader, SampleCount::Sample1)
-            })
-        };
         let meshes = light_volumes::meshes();
         let bytes: &[u8] = bytemuck::cast_slice(&meshes.vertices);
         let volume_vertices = device.create_buffer_bytes(
@@ -844,23 +860,6 @@ impl DeferredPass {
             layout,
             one,
             shadow_mask,
-            // The sun's masked draws are a local light's, as in `pipelines`;
-            // its unmasked one is tested to the model alone.
-            sun_subsurface_diffused: [
-                device.create_graphics_pipeline(&GraphicsPipelineDesc {
-                    depth_format: Some(DEPTH_FORMAT),
-                    stencil: Some(tested(StencilCompare::Equal)),
-                    attachment_blends: &[Blend::Additive, Blend::Additive],
-                    layout_from: Some(layout),
-                    ..GraphicsPipelineDesc::fullscreen(
-                        ShaderId::FullscreenVert,
-                        SUN_SUBSURFACE_DIFFUSED[0],
-                        &[EMISSIVE_FORMAT, SPECULAR_FORMAT],
-                    )
-                }),
-                diffused_local(SUN_SUBSURFACE_DIFFUSED[1]),
-            ],
-            local_subsurface_diffused: LOCAL_SUBSURFACE_DIFFUSED.map(diffused_local),
             two: None,
             volume_vertices,
             sphere: meshes.sphere,
@@ -926,6 +925,13 @@ impl DeferredPass {
                 &TWO_SAMPLES,
                 ShaderId::DeferredCompositeFragMsaaEdges,
             )),
+            composite_diffused: [
+                ShaderId::DeferredCompositeFragMsaaDiffused,
+                ShaderId::DeferredCompositeFragMsaaEdgesDiffused,
+            ]
+            .map(|shader| {
+                device.create_graphics_pipeline(&composite_desc(forward, &TWO_SAMPLES, shader))
+            }),
             sample_depth: device.create_graphics_pipeline(&GraphicsPipelineDesc {
                 depth_format: Some(DEPTH_FORMAT),
                 depth_test: Some(DepthTest {
@@ -1125,7 +1131,7 @@ impl DeferredPass {
     /// `view_proj` the jittered matrix the basepass was drawn with,
     /// `diffused` whether the subsurface diffusion runs over the emissive
     /// target after this, and `msaa` whether the frame is drawn at two
-    /// samples, which it never diffuses.
+    /// samples.
     #[allow(
         clippy::too_many_arguments,
         reason = "a pass records from the frame's bindings; a params struct only renames the list"
@@ -1149,7 +1155,6 @@ impl DeferredPass {
             resource: BindingResource::Texture(view),
         };
         debug_assert_eq!(sun == SunDraw::Masked, gbuffer.shadow_mask.is_some());
-        debug_assert!(!(diffused && msaa));
         let pipelines = self.pipelines(msaa);
         let group = self.gbuffer_group(device, frame, &gbuffer);
         // Only a channel-tested volume, binding a set of its own, makes these
@@ -1186,11 +1191,7 @@ impl DeferredPass {
                 encoder.draw(3, 1, 0, 0);
             }
             // Every model's draw, for the reason a light's are.
-            let row = models(
-                &pipelines.sun,
-                &self.sun_subsurface_diffused,
-                usize::from(masked),
-            );
+            let row = models(&pipelines.sun, &pipelines.sun_diffused, usize::from(masked));
             for (index, &pipeline) in row.iter().enumerate() {
                 encoder.bind_pipeline(pipeline);
                 encoder.set_stencil_reference(model_reference(index + 1) | u8::from(masked));
@@ -1202,7 +1203,7 @@ impl DeferredPass {
             return;
         }
         let local: [[PipelineId; MODELS]; 2] = std::array::from_fn(|shadowed| {
-            models(&pipelines.local, &self.local_subsurface_diffused, shadowed)
+            models(&pipelines.local, &pipelines.local_diffused, shadowed)
         });
         let channels_group = volumes
             .iter()
@@ -1263,7 +1264,9 @@ impl DeferredPass {
 
     /// The diffuse and specular light summed into the lit frame and fogged.
     /// `sets` and `frame` are what [`Self::record_lighting`] takes, `depth`
-    /// the basepass's, and `edges` a two-sample frame's, to paint.
+    /// the basepass's, `diffused` the diffusion's result read beside a
+    /// two-sample frame's `diffuse`, and `edges` a two-sample frame's, to
+    /// paint.
     #[allow(
         clippy::too_many_arguments,
         reason = "a pass records from the frame's bindings; a params struct only renames the list"
@@ -1277,6 +1280,7 @@ impl DeferredPass {
         frame: BufferId,
         depth: TextureViewId,
         diffuse: TextureViewId,
+        diffused: Option<TextureViewId>,
         specular: TextureViewId,
         msaa: bool,
         edges: Option<TextureViewId>,
@@ -1285,11 +1289,13 @@ impl DeferredPass {
             binding,
             resource: BindingResource::Texture(view),
         };
-        let pipeline = match edges {
-            Some(_) => self.two().composite_edges,
-            None => self.pipelines(msaa).composite,
+        debug_assert!(msaa || (diffused.is_none() && edges.is_none()));
+        let pipeline = match (diffused, edges) {
+            (Some(_), _) => self.two().composite_diffused[usize::from(edges.is_some())],
+            (None, Some(_)) => self.two().composite_edges,
+            (None, None) => self.pipelines(msaa).composite,
         };
-        let bindings = [
+        let mut bindings = [
             Binding {
                 binding: 0,
                 resource: BindingResource::UniformBuffer(frame),
@@ -1297,9 +1303,20 @@ impl DeferredPass {
             texture(1, depth),
             texture(2, diffuse),
             texture(3, specular),
-            texture(4, edges.unwrap_or(specular)),
+            texture(4, specular),
+            texture(5, specular),
         ];
-        let count = if edges.is_some() { 5 } else { 4 };
+        let mut count = 4;
+        for binding in [
+            edges.map(|edges| texture(4, edges)),
+            diffused.map(|diffused| texture(5, diffused)),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            bindings[count] = binding;
+            count += 1;
+        }
         let group = device.create_transient_bind_group(pipeline, GBUFFER_SET, &bindings[..count]);
         set_viewport(encoder, extent);
         encoder.bind_pipeline(pipeline);

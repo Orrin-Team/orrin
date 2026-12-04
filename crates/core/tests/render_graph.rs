@@ -2284,10 +2284,13 @@ fn the_multisampled_resolve_runs_after_the_decals_and_before_every_single_sample
 /// where a pixel's second sample is lit. The composite and the sky
 /// draw into the two-sample lit frame and nothing else touches it but
 /// `deferred_lit_resolve`, which is the first pass to touch the frame's colour,
-/// so every reader of that runs after the sky. The subsurface diffusion does
-/// not run, though the frame asks for it.
+/// so every reader of that runs after the sky. The subsurface diffusion runs
+/// between the lighting and the composite at one sample, its first blur
+/// reading the two-sample diffuse light, and the composite reads its result
+/// beside that light.
 #[test]
 fn the_two_sample_lighting_runs_from_the_sample_depth_to_the_lit_frames_resolve() {
+    use orrin_core::gfx::format::SampleCount;
     use orrin_core::gfx::graph::{Access, ImageLayout};
     let config = FrameConfig {
         deferred: true,
@@ -2324,18 +2327,29 @@ fn the_two_sample_lighting_runs_from_the_sample_depth_to_the_lit_frames_resolve(
         ("deferred_lighting", "deferred_composite"),
         ("deferred_composite", "deferred_sky"),
         ("deferred_sky", "deferred_lit_resolve"),
+        ("deferred_lighting", "subsurface_blur_x"),
+        ("subsurface_blur_x", "subsurface_blur_y"),
+        ("subsurface_blur_y", "deferred_composite"),
     ] {
         assert!(at(before) < at(after), "{before} {after}: {order:?}");
     }
-    assert!(
-        !order.iter().any(|name| name.starts_with("subsurface")),
-        "{order:?}"
-    );
-    assert!(frame.ids.subsurface.is_none());
 
     let gbuffer = frame.ids.gbuffer.unwrap();
     let msaa = gbuffer.msaa.unwrap();
     let accesses = |name: &str| graph.accesses(graph.order()[at(name)]).to_vec();
+    let sss = frame.ids.subsurface.unwrap();
+    assert!(sss.output.is_none());
+    assert!(accesses("subsurface_blur_x").contains(&(gbuffer.emissive, Access::Sampled)));
+    for (name, samples) in [
+        ("gbuffer_msaa_emissive", SampleCount::Sample2),
+        ("subsurface_blur_x", SampleCount::Sample1),
+        ("subsurface_blur_y", SampleCount::Sample1),
+    ] {
+        assert_eq!(image_desc(graph, name).unwrap().samples, samples, "{name}");
+    }
+    for resource in [gbuffer.emissive, sss.blurred_y] {
+        assert!(accesses("deferred_composite").contains(&(resource, Access::Sampled)));
+    }
     let mask = frame.ids.shadow_mask.unwrap();
     assert!(accesses("deferred_shadow_mask").contains(&(mask, Access::ColorAttachment)));
     assert!(
