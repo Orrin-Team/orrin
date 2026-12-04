@@ -17,7 +17,8 @@
 //! stencil-tested `EQUAL` against it, reading only the G-buffer and the
 //! frame's screen-space terms. Its diffuse radiance is added onto
 //! the emissive target in place, which is why the basepass writes emission as
-//! radiance; its specular radiance goes to a target of its own. They are kept
+//! radiance (its flagged node, the one geometry that writes it); its specular
+//! radiance goes to a target of its own. They are kept
 //! apart because the draft keeps them apart — what reads diffuse light alone,
 //! a subsurface diffusion, must not spread a highlight with it. The subsurface
 //! model's ambient draw also adds the radius that diffusion masks by into the
@@ -184,8 +185,10 @@
 //! surface pixel by an unblended full-screen draw before anything adds to
 //! them and are read only through the stencil, so neither is cleared and
 //! the sky's pixels in both are undefined; the frame's colour is cleared only
-//! for a sky with no skybox. `vulkan::rendering` gives each attachment's
-//! reason.
+//! for a sky with no skybox. The emissive target is cleared by its first
+//! writer, flagged content's node or else this lighting, since no other
+//! surface writes it (`vulkan::gbuffer`). `vulkan::rendering` gives each
+//! attachment's reason.
 //!
 //! **Two samples** are the draft's sample-frequency lighting, behind
 //! [`DeferredSettings::msaa`]: from the stencil to the sky, every node above

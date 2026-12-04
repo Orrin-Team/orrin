@@ -16,7 +16,7 @@
 //! | `gbuffer_albedo` | RGBA8 sRGB | `rgb` albedo after decals, `a` perceptual roughness |
 //! | `gbuffer_surface` | RGBA16 uint | `r` the BRDF id, `g` the parallax march's 12-bit depth bias under the 4-bit shading model, `b` metallic over reflectance at 8 bits each, `a` what specular antialiasing widens the squared roughness by, over its ceiling |
 //! | `gbuffer_emissive` | RGBA16 float | `rgb` emitted radiance in the units the forward pass adds it in, `a` the subsurface radius in metres |
-//! | `gbuffer_dual_normal` | RGB10A2 | `rgb` the model's second view-space direction in the normal's encoding — the clear coat's own normal, or the tangent an anisotropic highlight stretches along — and for the other models the shading normal before the decals; `a` which: 0 a normal, ⅓ the tangent, 1 the shading normal under the subsurface mask |
+//! | `gbuffer_dual_normal` | RGB10A2 | `rgb` the model's second view-space direction in the normal's encoding — the clear coat's own normal, or the tangent an anisotropic highlight stretches along — and for the other models the shading normal before the decals; `a` which: 0 a normal, ⅓ the tangent, 1 the shading normal under the subsurface mask; written for an unflagged surface only in a frame with decals (below) |
 //! | `deferred_detail_depth` | R32 float | the resolve's copy of the depth again, each pixel moved back along its ray by its depth bias, for the contact shadows and the ambient occlusion alone; declared where the bias is imprinted and one of those runs |
 //!
 //! The formats are the draft's except the surface target's, which it leaves
@@ -82,6 +82,22 @@
 //! antialiasing widens that by, since a decal may change the roughness after
 //! it and lighting widens what the decals left.
 //!
+//! **The draft's steps** map onto five nodes. Its three prepass steps are
+//! `deferred_prepass` (1/3, the large surfaces' depth) and
+//! `deferred_prepass_motion` (2/3 and 3/3, the flagged surfaces' depth and
+//! motion: one node, since the two steps' outputs are the same and only the
+//! artist's two flags tell them apart, which here are one class bit). Its
+//! five basepass steps are `basepass` (1/5 to 4/5, the draft's four targets,
+//! and the second normal where decals read it) and `basepass_flagged` (5/5,
+//! all six). The draft splits them to stay under a pixel shader's output
+//! limit; six targets are under every device's eight here, so what the split
+//! is kept for is the cost of the shader every unflagged surface runs, which
+//! has no emissive output and no second direction to read, and the flagged
+//! surfaces' depth ahead of everything they hide. Each node is described
+//! below; the flag (`cull::Variant::flagged`) is set by a material's record
+//! emitting or its model being the coat or anisotropy, or by a surface
+//! function that may write emission, and only on this path.
+//!
 //! **The prepass and the order** are the draft's partial prepass and its
 //! alternated basepass. The cull divides the camera into two views by size
 //! (`cull::Split`): a surface is large when the longest side of its bounds
@@ -112,13 +128,23 @@
 //! wins, and a small surface at a prepassed one's depth fails the nearer test
 //! and loses, where in one pass the earlier drawn won either way.
 //!
+//! So the rule for an exact tie, with every node in: whatever is in depth
+//! first wins against what is drawn nearer-tested after it, and of two drawn
+//! equal-tested the later wins. Flagged unmasked surfaces are in depth after
+//! the large ones and before everything else, and are redrawn equal-tested
+//! last but for the flagged cutouts, which are nearer-tested and lose every
+//! tie; where a flagged surface ties an unflagged prepassed one, the flagged
+//! one's G-buffer wins and the unflagged one's motion stays. Ties are where
+//! the deferred path's pictures differ from one drawn in a single pass.
+//!
 //! **Flagged content** is the draft's basepass step 5/5, for the materials
 //! its artist flags "Allow Emissive" or "Allow Dual Normal": here those whose
 //! record emits or whose model keeps a direction in the second normal, or
 //! whose surface function may write emission (`cull::Variant::flagged`, set
 //! on this path alone). The basepass draws the rest through the
 //! `ORRIN_GBUFFER_MAIN` variant of `gbuffer.frag`, with no emissive output and
-//! no coat or anisotropy branch, into five targets; `basepass_flagged` then
+//! no coat or anisotropy branch, into four or five targets (above);
+//! `basepass_flagged` then
 //! draws the flagged, cutouts first, nearer-tested and written, into all six,
 //! clearing the emissive as it attaches it, since no other surface writes it.
 //! A frame where nothing loaded is flagged declares no such node, and the
@@ -129,7 +155,8 @@
 //! basepass to the fewest outputs; this engine's six are under every
 //! device's limit, so what it buys is the shader the common surface runs.
 //! Its one visible effect is the order of exact ties between a flagged and an
-//! unflagged surface, which the later node's nearer test gives the earlier.
+//! unflagged surface, which the later node's nearer test gives the earlier;
+//! the motion prepass below then turns that round (the tie rule above).
 //!
 //! **The motion prepass** (`deferred_prepass_motion`) is the draft's prepass
 //! steps 2/3 and 3/3 as one node, since their outputs are the same: after the

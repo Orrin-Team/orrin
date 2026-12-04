@@ -100,7 +100,11 @@
 //!   `deferred_resolve`, `deferred_stencil`, `deferred_shadow_mask`,
 //!   `deferred_lighting`, `deferred_composite` and `deferred_sky` rows in the
 //!   `geometry_prepass` and `forward` rows' place, and `deferred_prepass`
-//!   before the basepass where the prepass takes anything.
+//!   before the basepass where the prepass takes anything. Where a material
+//!   is flagged (`cull::Variant::flagged`), as the demo scene's neon and
+//!   lobes are, `deferred_prepass_motion` before the basepass and
+//!   `basepass_flagged` after it, the draft's prepass steps 2/3 and 3/3 and
+//!   basepass step 5/5.
 //! - `ORRIN_PERF_PREPASS` is the deferred depth prepass's
 //!   `DeferredSettings::prepass_size`: the share of the view's height a
 //!   surface must span to be drawn into depth first, `0` for every unmasked

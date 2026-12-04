@@ -748,7 +748,9 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
         ),
         // The same through the deferred path, against `deferred.png`: there
         // the decals are a node of their own, which this frame does not
-        // declare, so the difference is every decal and that node.
+        // declare, so the difference is every decal and that node. Its
+        // basepass writes the draft's four targets, without the second
+        // normal only the decals read of an unflagged surface.
         (
             "deferred-no-decals",
             CaptureSettings {

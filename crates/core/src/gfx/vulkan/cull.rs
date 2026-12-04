@@ -41,6 +41,13 @@
 //! `draw_commands` is numbered the same way, `v * batch_count + b`, so the
 //! offset a pass hands `draw_indexed_indirect` is arithmetic rather than a
 //! lookup.
+//!
+//! Batches are numbered by pipeline class (`Variant::class`), mask first,
+//! then the deferred path's flag, then the surface, so each is one range of
+//! commands: a shadow pass draws a mask as one range, the deferred depth
+//! prepass a mask and flag as one, and the deferred basepass's two nodes the
+//! flag's two sides apart. The flag is never set on the forward path, whose
+//! classes and draw order are then those it had without it.
 
 use std::collections::HashMap;
 use std::ops::Range;
