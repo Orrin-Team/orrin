@@ -94,6 +94,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 deferred_prepass: false,
                 detail_depth: false,
                 deferred_msaa: false,
+                smaa: false,
             },
         ),
         // MSAA with the diffusion on, which is the five-attachment forward pass:
@@ -146,6 +147,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 deferred_prepass: false,
                 detail_depth: false,
                 deferred_msaa: false,
+                smaa: false,
             },
         ),
         (
@@ -193,6 +195,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 deferred_prepass: false,
                 detail_depth: false,
                 deferred_msaa: false,
+                smaa: false,
             },
         ),
         // Four cascades write four layers of one image, which the graph tracks
@@ -246,6 +249,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 deferred_prepass: false,
                 detail_depth: false,
                 deferred_msaa: false,
+                smaa: false,
             },
         ),
         // SSAO off is a different graph, not a flag read at record time: the
@@ -298,6 +302,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 deferred_prepass: false,
                 detail_depth: false,
                 deferred_msaa: false,
+                smaa: false,
             },
         ),
         // The shape that proves the prepass belongs to the frame rather than to
@@ -348,6 +353,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 deferred_prepass: false,
                 detail_depth: false,
                 deferred_msaa: false,
+                smaa: false,
             },
         ),
         // Metering off is the other shape that ships. Worth baselining for one
@@ -400,6 +406,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 deferred_prepass: false,
                 detail_depth: false,
                 deferred_msaa: false,
+                smaa: false,
             },
         ),
         // A window too small for a real chain still gets one level, and that
@@ -451,6 +458,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 deferred_prepass: false,
                 detail_depth: false,
                 deferred_msaa: false,
+                smaa: false,
             },
         ),
         // The froxel fog, with the cascades it exists to read. Worth baselining
@@ -506,6 +514,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 deferred_prepass: false,
                 detail_depth: false,
                 deferred_msaa: false,
+                smaa: false,
             },
         ),
         // The whole optical chain at once: lens, then shutter, then sensor.
@@ -558,6 +567,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 deferred_prepass: false,
                 detail_depth: false,
                 deferred_msaa: false,
+                smaa: false,
             },
         ),
         // The other shape that proves the prepass belongs to the frame rather
@@ -610,6 +620,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 deferred_prepass: false,
                 detail_depth: false,
                 deferred_msaa: false,
+                smaa: false,
             },
         ),
         // Reflections are the first thing to sit *between* shading and the
@@ -662,6 +673,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 deferred_prepass: false,
                 detail_depth: false,
                 deferred_msaa: false,
+                smaa: false,
             },
         ),
         // And the same without a resolve behind it, which is the shape where
@@ -712,6 +724,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 deferred_prepass: false,
                 detail_depth: false,
                 deferred_msaa: false,
+                smaa: false,
             },
         ),
         // What actually ships in the editor: the march sits between the prepass
@@ -764,6 +777,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 deferred_prepass: false,
                 detail_depth: false,
                 deferred_msaa: false,
+                smaa: false,
             },
         ),
         // And the march on its own, which is the shape that proves it keeps the
@@ -814,6 +828,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 deferred_prepass: false,
                 detail_depth: false,
                 deferred_msaa: false,
+                smaa: false,
             },
         ),
         // The punctual atlas: one pass however many lights cast, because a tile
@@ -865,6 +880,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 deferred_prepass: false,
                 detail_depth: false,
                 deferred_msaa: false,
+                smaa: false,
             },
         ),
         // And the atlas with no cascades, which is an ordinary scene: an indoor
@@ -916,6 +932,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 deferred_prepass: false,
                 detail_depth: false,
                 deferred_msaa: false,
+                smaa: false,
             },
         ),
         // What ships: transparency accumulates after the reflections and before
@@ -969,6 +986,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 deferred_prepass: false,
                 detail_depth: false,
                 deferred_msaa: false,
+                smaa: false,
             },
         ),
         // And transparency on its own, which is the shape that proves it keeps
@@ -1020,6 +1038,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 deferred_prepass: false,
                 detail_depth: false,
                 deferred_msaa: false,
+                smaa: false,
             },
         ),
         // Both non-opaque queues at once, which is the shape that pins the
@@ -1072,6 +1091,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 deferred_prepass: false,
                 detail_depth: false,
                 deferred_msaa: false,
+                smaa: false,
             },
         ),
         // And refraction on its own, which proves it keeps the geometry prepass
@@ -1122,6 +1142,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 deferred_prepass: false,
                 detail_depth: false,
                 deferred_msaa: false,
+                smaa: false,
             },
         ),
         // Subsurface scattering is the first thing to change the *forward pass's
@@ -1177,6 +1198,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 deferred_prepass: false,
                 detail_depth: false,
                 deferred_msaa: false,
+                smaa: false,
             },
         ),
         // And on its own, which is the shape that proves the diffusion keeps the
@@ -1228,6 +1250,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 deferred_prepass: false,
                 detail_depth: false,
                 deferred_msaa: false,
+                smaa: false,
             },
         ),
         (
@@ -1275,6 +1298,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 deferred_prepass: false,
                 detail_depth: false,
                 deferred_msaa: false,
+                smaa: false,
             },
         ),
         // The split, on the frame the editor actually runs. Every configuration
@@ -1334,6 +1358,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 deferred_prepass: false,
                 detail_depth: false,
                 deferred_msaa: false,
+                smaa: false,
             },
         ),
         // The same frame with the depth test on, because what it adds is a
@@ -1388,6 +1413,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 deferred_prepass: false,
                 detail_depth: false,
                 deferred_msaa: false,
+                smaa: false,
             },
         ),
         (
@@ -1435,6 +1461,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 deferred_prepass: false,
                 detail_depth: false,
                 deferred_msaa: false,
+                smaa: false,
             },
         ),
         // And the frame the split is *for*: every optical stage on, which is
@@ -1487,6 +1514,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 deferred_prepass: false,
                 detail_depth: false,
                 deferred_msaa: false,
+                smaa: false,
             },
         ),
         // A frame that traces: the two builds at its head and the traced scene
@@ -1647,6 +1675,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
             FrameConfig {
                 deferred: true,
                 deferred_msaa: true,
+                smaa: false,
                 sun_shadow_mask: true,
                 decals: true,
                 decal_materials: true,
@@ -2132,6 +2161,7 @@ fn the_multisampled_resolve_runs_after_the_decals_and_before_every_single_sample
     let config = FrameConfig {
         deferred: true,
         deferred_msaa: true,
+        smaa: false,
         decals: true,
         decal_materials: true,
         deferred_prepass: true,
@@ -2240,6 +2270,7 @@ fn the_multisampled_resolve_runs_after_the_decals_and_before_every_single_sample
 
     let one = declare(FrameConfig {
         deferred_msaa: false,
+        smaa: false,
         ..config
     })
     .unwrap();
@@ -2295,6 +2326,7 @@ fn the_two_sample_lighting_runs_from_the_sample_depth_to_the_lit_frames_resolve(
     let config = FrameConfig {
         deferred: true,
         deferred_msaa: true,
+        smaa: false,
         sun_shadow_mask: true,
         shadow_atlas: 4096,
         contact_shadows: true,
@@ -2449,6 +2481,150 @@ fn the_two_sample_lighting_runs_from_the_sample_depth_to_the_lit_frames_resolve(
             ),
         ]
     );
+}
+
+/// A two-sample frame that tone-maps its samples apart runs no temporal
+/// resolve, and `deferred_separate` reads what the picture is made of after
+/// everything that makes it: the finished frame after the metering and the
+/// bloom, the lit frame's two samples and the edges, the exposure, and what the
+/// blended queues blended by. The tonemap and the screenshot then read its two
+/// images and nothing else, and nothing else touches them. The averaged frame
+/// declares none of it.
+#[test]
+fn a_frame_that_separates_its_samples_tonemaps_only_what_the_separation_wrote() {
+    use orrin_core::gfx::format::SampleCount;
+    use orrin_core::gfx::graph::{Access, ImageLayout};
+    let averaged = FrameConfig {
+        deferred: true,
+        deferred_msaa: true,
+        sun_shadow_mask: true,
+        shadow_atlas: 4096,
+        transparency: true,
+        refraction: true,
+        ssr: true,
+        taa: false,
+        screenshot: Some(ShotView::Scene),
+        ..reference_config(false, true)
+    };
+    let frame = declare(FrameConfig {
+        smaa: true,
+        ..averaged
+    })
+    .unwrap();
+    let graph = &frame.graph;
+    assert!(graph.culled().is_empty(), "{graph}");
+    let order: Vec<&str> = graph
+        .order()
+        .iter()
+        .map(|&pass| graph.pass_name(pass))
+        .collect();
+    let at = |name: &str| {
+        order
+            .iter()
+            .position(|&pass| pass == name)
+            .unwrap_or_else(|| panic!("{name} was not scheduled:\n{order:?}"))
+    };
+    for name in ["taa_resolve", "reactive_mask", "upscaler_exposure"] {
+        assert!(!order.contains(&name), "{name}: {order:?}");
+    }
+    for before in [
+        "deferred_lit_resolve",
+        "oit_composite",
+        "refraction_composite",
+        "luminance_average",
+        "bloom_prefilter",
+        "bloom_up_0",
+    ] {
+        assert!(at(before) < at("deferred_separate"), "{before}: {order:?}");
+    }
+
+    let msaa = frame.ids.gbuffer.unwrap().msaa.unwrap();
+    let separated = frame.ids.smaa.unwrap().separated;
+    let mut expected = vec![
+        (frame.ids.scene_color, Access::Sampled),
+        (msaa.lit, Access::Sampled),
+        (msaa.edges, Access::Sampled),
+        (frame.ids.exposure, Access::StorageRead),
+        (frame.ids.bloom.unwrap().result(), Access::Sampled),
+        (frame.ids.transparency.unwrap().reveal, Access::Sampled),
+        (frame.ids.refraction.unwrap().accum, Access::Sampled),
+        (separated[0], Access::StorageWrite),
+        (separated[1], Access::StorageWrite),
+    ];
+    let mut separate = graph
+        .accesses(graph.order()[at("deferred_separate")])
+        .to_vec();
+    let key = |&(id, _): &(orrin_core::gfx::graph::ResourceId, Access)| format!("{id:?}");
+    expected.sort_by_key(key);
+    separate.sort_by_key(key);
+    assert_eq!(separate, expected);
+    for name in ["deferred_sample_0", "deferred_sample_1"] {
+        let desc = image_desc(graph, name).unwrap();
+        assert_eq!(desc.format, Format::Rgb10A2Unorm, "{name}");
+        assert_eq!(desc.samples, SampleCount::Sample1, "{name}");
+    }
+
+    for (name, target) in [
+        ("tonemap", frame.ids.swapchain_color),
+        ("screenshot", frame.ids.screenshot.unwrap()),
+    ] {
+        assert_eq!(
+            graph.accesses(graph.order()[at(name)]),
+            [
+                (separated[0], Access::Sampled),
+                (separated[1], Access::Sampled),
+                (target, Access::ColorAttachment),
+            ],
+            "{name}"
+        );
+        assert!(at("deferred_separate") < at(name), "{name}: {order:?}");
+        let read: Vec<_> = graph
+            .barriers_before(at(name))
+            .iter()
+            .filter(|barrier| separated.contains(&barrier.resource))
+            .map(|barrier| barrier.new_layout)
+            .collect();
+        assert!(
+            read.iter()
+                .all(|&layout| layout == ImageLayout::ShaderReadOnlyOptimal),
+            "{name}: {read:?}"
+        );
+    }
+    for (slot, &pass) in graph.order().iter().enumerate() {
+        let name = graph.pass_name(pass);
+        if !["deferred_separate", "tonemap", "screenshot"].contains(&name) {
+            assert!(
+                !graph
+                    .accesses(pass)
+                    .iter()
+                    .any(|(id, _)| separated.contains(id)),
+                "{name}"
+            );
+        }
+        if graph.accesses(pass).iter().any(|&(id, _)| id == msaa.lit) {
+            assert!(
+                [
+                    "deferred_composite",
+                    "deferred_sky",
+                    "deferred_lit_resolve",
+                    "deferred_separate"
+                ]
+                .contains(&name),
+                "{name} at {slot}"
+            );
+        }
+    }
+
+    let plain = declare(averaged).unwrap();
+    assert!(plain.ids.smaa.is_none());
+    assert!(
+        plain
+            .graph
+            .order()
+            .iter()
+            .all(|&pass| plain.graph.pass_name(pass) != "deferred_separate")
+    );
+    assert!(image_desc(&plain.graph, "deferred_sample_0").is_none());
 }
 
 /// The deferred frame lights its opaque surfaces in three nodes and has no
@@ -3098,6 +3274,7 @@ fn the_shadow_atlas_is_sixteen_bit_and_the_camera_depth_is_not() {
         deferred_prepass: false,
         detail_depth: false,
         deferred_msaa: false,
+        smaa: false,
     })
     .unwrap();
 
@@ -3155,6 +3332,7 @@ fn reference_config(msaa: bool, presents: bool) -> FrameConfig {
         deferred_prepass: false,
         detail_depth: false,
         deferred_msaa: false,
+        smaa: false,
     }
 }
 
@@ -3347,6 +3525,7 @@ fn an_empty_selection_runs_no_outline_and_no_gizmo() {
         deferred_prepass: false,
         detail_depth: false,
         deferred_msaa: false,
+        smaa: false,
     };
     let passes = |outline, gizmo| {
         let frame = declare(config(outline, gizmo)).unwrap();
@@ -3427,6 +3606,7 @@ fn the_taa_history_leaves_the_frame_where_the_next_one_expects_it() {
         deferred_prepass: false,
         detail_depth: false,
         deferred_msaa: false,
+        smaa: false,
     })
     .unwrap();
 
@@ -3504,6 +3684,7 @@ fn the_fog_history_leaves_the_frame_where_the_next_one_expects_it() {
         deferred_prepass: false,
         detail_depth: false,
         deferred_msaa: false,
+        smaa: false,
     })
     .unwrap();
 
@@ -3577,6 +3758,7 @@ fn the_fog_volume_is_built_after_the_cascades_and_before_anything_shades() {
         deferred_prepass: false,
         detail_depth: false,
         deferred_msaa: false,
+        smaa: false,
     })
     .unwrap();
 
@@ -3659,6 +3841,7 @@ fn transparency_composites_after_the_reflections_and_before_the_resolve() {
         deferred_prepass: false,
         detail_depth: false,
         deferred_msaa: false,
+        smaa: false,
     })
     .unwrap();
 
@@ -3728,6 +3911,7 @@ fn the_gizmo_draws_over_the_tonemap() {
         deferred_prepass: false,
         detail_depth: false,
         deferred_msaa: false,
+        smaa: false,
     };
     for async_compute in [false, true] {
         let frame = declare(config(true, async_compute)).unwrap();
@@ -3847,6 +4031,7 @@ fn the_selection_outline_is_masked_then_drawn_under_the_gizmo() {
         deferred_prepass: false,
         detail_depth: false,
         deferred_msaa: false,
+        smaa: false,
     };
     let frame = declare(config(true)).unwrap();
     let order: Vec<&str> = frame
@@ -3936,6 +4121,7 @@ fn transparency_attaches_the_prepass_depth_read_only() {
         deferred_prepass: false,
         detail_depth: false,
         deferred_msaa: false,
+        smaa: false,
     })
     .unwrap();
 
@@ -4017,6 +4203,7 @@ fn the_diffusion_replaces_the_frame_the_forward_pass_withheld_light_from() {
         deferred_prepass: false,
         detail_depth: false,
         deferred_msaa: false,
+        smaa: false,
     };
 
     let plan = format!("{}", declare(base).unwrap().graph);
@@ -4136,6 +4323,7 @@ fn refraction_composites_after_the_transparency_and_before_the_resolve() {
         deferred_prepass: false,
         detail_depth: false,
         deferred_msaa: false,
+        smaa: false,
     })
     .unwrap();
 
@@ -4218,6 +4406,7 @@ fn refraction_attaches_the_prepass_depth_read_only() {
         deferred_prepass: false,
         detail_depth: false,
         deferred_msaa: false,
+        smaa: false,
     })
     .unwrap();
 
@@ -4291,6 +4480,7 @@ fn the_optical_chain_runs_lens_then_shutter_then_sensor() {
         deferred_prepass: false,
         detail_depth: false,
         deferred_msaa: false,
+        smaa: false,
     })
     .unwrap();
 
@@ -4389,6 +4579,7 @@ fn any_single_consumer_keeps_the_geometry_prepass() {
         deferred_prepass: false,
         detail_depth: false,
         deferred_msaa: false,
+        smaa: false,
     };
 
     let consumers: [Consumer; 10] = [
@@ -4505,6 +4696,7 @@ fn nothing_draws_before_the_cull_pass_has_filled_the_commands() {
         deferred_prepass: false,
         detail_depth: false,
         deferred_msaa: false,
+        smaa: false,
     })
     .unwrap();
 
@@ -5162,6 +5354,7 @@ fn occlusion_base() -> FrameConfig {
         deferred_prepass: false,
         detail_depth: false,
         deferred_msaa: false,
+        smaa: false,
     }
 }
 

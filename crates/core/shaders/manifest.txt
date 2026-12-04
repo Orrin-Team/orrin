@@ -82,6 +82,7 @@ deferred_msaa_resolve_frag_detail fragment deferred_msaa_resolve.frag ORRIN_DETA
 deferred_resolve_frag fragment deferred_resolve.frag
 deferred_resolve_frag_detail fragment deferred_resolve.frag ORRIN_DETAIL_DEPTH=1
 deferred_sample_depth_frag fragment deferred_sample_depth.frag
+deferred_separate_comp compute deferred_separate.comp
 deferred_stencil_frag fragment deferred_stencil.frag
 deferred_stencil_frag_msaa fragment deferred_stencil.frag ORRIN_MSAA=1
 dof_composite_comp compute dof_composite.comp
@@ -173,6 +174,7 @@ sss_composite_comp compute sss_composite.comp
 taa_resolve_comp compute taa_resolve.comp
 taa_resolve_comp_upscale compute taa_resolve.comp ORRIN_TAA_UPSCALE=1
 tonemap_frag fragment tonemap.frag
+tonemap_frag_encoded fragment tonemap.frag ORRIN_ENCODED=1
 ui_frag fragment ui.frag
 ui_vert vertex ui.vert
 ui_shape_frag fragment ui_shape.frag

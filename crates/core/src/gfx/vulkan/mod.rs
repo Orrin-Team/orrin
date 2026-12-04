@@ -40,6 +40,7 @@ mod rendering;
 mod resources;
 mod shadow;
 mod skin;
+mod smaa;
 mod ssao;
 mod ssr;
 mod subsurface;
@@ -285,6 +286,12 @@ pub struct VulkanRenderer {
     deferred_edges_view: bool,
     /// The deferred path's lighting, built beside the basepass.
     deferred: Option<deferred::DeferredPass>,
+    /// A two-sample deferred frame's samples tone-mapped apart, built on the
+    /// first frame that separates them.
+    smaa: Option<smaa::SmaaPass>,
+    /// Why the last frame that asked to separate its samples could not, so
+    /// that each reason is warned of once.
+    smaa_refused: Option<&'static str>,
     ssao: SsaoPass,
     /// The short march toward the sun, and the visibility mask the forward pass
     /// multiplies its sun term by. Holds only a pipeline and the dither's frame
@@ -957,6 +964,7 @@ impl VulkanRenderer {
             deferred_prepass: false,
             detail_depth: false,
             deferred_msaa: false,
+            smaa: false,
         };
         let frame = frame::declare(config).expect("the engine's frame must compile");
         let slots = image_slots(&frame.graph);
@@ -976,6 +984,8 @@ impl VulkanRenderer {
             gbuffer_msaa: None,
             deferred_edges_view: false,
             deferred: None,
+            smaa: None,
+            smaa_refused: None,
             ssao,
             contact_shadows,
             fog,
@@ -1163,6 +1173,9 @@ impl VulkanRenderer {
                 if config.subsurface {
                     self.subsurface.build_msaa(&self.device);
                 }
+            }
+            if config.smaa && self.smaa.is_none() {
+                self.smaa = Some(smaa::SmaaPass::new(&self.device, config.color_format));
             }
         } else if !self.backend.is_stale(self.extents()) {
             return;
@@ -2126,6 +2139,39 @@ impl VulkanRenderer {
             && self.device.supports(Feature::Stencil)
     }
 
+    /// Whether the next frame is drawn deferred at two samples and tone-maps
+    /// them apart, as `DeferredSettings::resolve` asks. Where it asks and
+    /// cannot, says why once, and the frame averages them.
+    fn separates(&mut self, taa: &TaaSettings) -> bool {
+        let asked = self.deferred()
+            && self.deferred_settings.msaa
+            && self.deferred_settings.resolve == crate::scene::DeferredResolve::Smaa
+            && self.device.supports(Feature::DeferredMsaa);
+        let refused = if !asked {
+            None
+        } else if !self.device.supports(Feature::DeferredSmaa) {
+            Some("this device cannot store the separated samples")
+        } else if taa.upscaling != crate::scene::Upscaling::Native {
+            Some("an upscaling mode needs the temporal resolve")
+        } else if taa.resolves() && taa.upscaler != crate::scene::Upscaler::BuiltIn {
+            Some("a vendor's upscaler is asked to resolve the frame")
+        } else if self.raytrace.is_some() && self.ray_settings.path_traces() {
+            Some("the path-traced reference is shown in its place")
+        } else {
+            None
+        };
+        if refused != self.smaa_refused {
+            if let Some(reason) = refused {
+                tracing::warn!(
+                    "the deferred frame averages its two samples rather than tone-mapping \
+                     them apart: {reason}"
+                );
+            }
+            self.smaa_refused = refused;
+        }
+        asked && refused.is_none()
+    }
+
     /// Whether the next frame traces and reads the irradiance volumes.
     fn gi_live(&self) -> bool {
         self.raytrace.is_some() && self.ray_settings.enabled && self.gi_settings.enabled
@@ -2359,6 +2405,21 @@ impl VulkanRenderer {
         }
         self.plan_shadows(shadows, camera, lighting);
 
+        // A frame that separates its samples resolves them in place of the
+        // temporal resolve, so the upscaler and the jitter below are handed
+        // settings that do not resolve.
+        let smaa = self.separates(taa);
+        let unresolved;
+        let taa = if smaa {
+            unresolved = TaaSettings {
+                enabled: false,
+                ..*taa
+            };
+            &unresolved
+        } else {
+            taa
+        };
+
         // Whether a vendor's upscaler can resolve this frame is part of its
         // structure, so it is settled first.
         let vendor_resolve = {
@@ -2491,6 +2552,7 @@ impl VulkanRenderer {
             deferred_msaa: deferred
                 && self.deferred_settings.msaa
                 && self.device.supports(Feature::DeferredMsaa),
+            smaa,
         });
 
         self.follow_texture_bias();
@@ -3454,6 +3516,7 @@ impl VulkanRenderer {
             },
             deferred_edges_view: self.deferred_edges_view,
             deferred: self.deferred.as_ref(),
+            smaa: self.smaa.as_ref(),
             light_volumes: &self.light_volumes.volumes,
             deferred_sun: sun,
             refraction: &self.refraction,
@@ -3949,6 +4012,7 @@ struct FrameRecord<'a> {
     /// Whether the composite paints a two-sample frame's edges.
     deferred_edges_view: bool,
     deferred: Option<&'a deferred::DeferredPass>,
+    smaa: Option<&'a smaa::SmaaPass>,
     /// This frame's planned volumes, in a deferred frame.
     light_volumes: &'a [crate::gfx::light_volumes::LightVolume],
     /// How a deferred frame lights the sun.
@@ -4725,6 +4789,53 @@ impl FrameRecord<'_> {
 
                 self.subsurface
                     .record_composite(self.device, encoder, source, diffused, target);
+            }
+            PassBody::DeferredSeparate => {
+                let ids = self
+                    .frame
+                    .ids
+                    .smaa
+                    .expect("the graph scheduled the separation with no images");
+                let msaa = self
+                    .frame
+                    .ids
+                    .gbuffer
+                    .and_then(|gbuffer| gbuffer.msaa)
+                    .expect("a frame separates its samples only at two");
+                let inputs = smaa::SeparateInputs {
+                    frame: self.scene_color,
+                    lit: self.table.texture(msaa.lit),
+                    edges: self.table.texture(msaa.edges),
+                    exposure: self.exposure.exposure_buffer(),
+                    bloom: match self.frame.ids.bloom {
+                        Some(ids) => self.table.texture(ids.result()),
+                        None => self.bloom.black_view(),
+                    },
+                    reveal: self
+                        .frame
+                        .ids
+                        .transparency
+                        .map(|ids| self.table.texture(ids.reveal)),
+                    refraction: self
+                        .frame
+                        .ids
+                        .refraction
+                        .map(|ids| self.table.texture(ids.accum)),
+                };
+                let display = smaa::Display {
+                    manual_exposure: self.hdr.manual_exposure,
+                    auto_exposure: self.hdr.auto_exposure,
+                    bloom_strength: self.hdr.bloom_strength,
+                };
+                self.smaa
+                    .expect("a frame that separates its samples builds the pass")
+                    .record_separate(
+                        self.device,
+                        encoder,
+                        &inputs,
+                        &display,
+                        ids.separated.map(|image| self.table.texture(image)),
+                    );
             }
             PassBody::OitComposite => {
                 let ids = self
@@ -5533,6 +5644,17 @@ impl FrameRecord<'_> {
                     .expect("the graph scheduled a traced pass on a device that cannot trace")
                     .record_debug(self.device, encoder, self.output_extent);
             }
+            PassBody::Tonemap | PassBody::Screenshot if self.frame.ids.smaa.is_some() => {
+                let ids = self.frame.ids.smaa.expect("checked above");
+                self.smaa
+                    .expect("a frame that separates its samples builds the pass")
+                    .record_display(
+                        self.device,
+                        encoder,
+                        self.output_extent,
+                        ids.separated.map(|image| self.table.texture(image)),
+                    );
+            }
             PassBody::Tonemap | PassBody::Screenshot => {
                 // With bloom off the graph has no chain, so the tonemap
                 // pass samples a 1x1 black self.view at a zero strength: "no
@@ -5644,6 +5766,7 @@ impl FrameRecord<'_> {
             | PassBody::SubsurfaceBlurVertical
             | PassBody::SubsurfaceComposite
             | PassBody::OitComposite
+            | PassBody::DeferredSeparate
             | PassBody::RefractionScene
             | PassBody::RefractionComposite
             | PassBody::TaaResolve

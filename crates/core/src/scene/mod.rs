@@ -82,7 +82,7 @@ pub use previews::{
 };
 pub use ray_tracing::{RayDebugView, RayTracingSettings};
 pub use registry::register_components;
-pub use render_path::{DeferredSettings, RenderPath};
+pub use render_path::{DeferredResolve, DeferredSettings, RenderPath};
 pub use render_settings::RenderSettings;
 pub use shadow::{MAX_SHADOW_SHARPNESS, MAX_SUN_ANGLE, ShadowDebugView, ShadowSettings};
 pub use ssao::SsaoSettings;

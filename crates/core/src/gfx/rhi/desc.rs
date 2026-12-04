@@ -493,6 +493,10 @@ pub enum Feature {
     /// sample-rate shading (`vulkan::gbuffer`). False on Metal until its
     /// driver draws one.
     DeferredMsaa,
+    /// A two-sample deferred frame's samples tone-mapped apart: an RGB10A2
+    /// image written as storage and sampled (`vulkan::smaa`), which Vulkan
+    /// does not mandate. False on Metal until its driver draws one.
+    DeferredSmaa,
 }
 
 /// Which kind of buffer a per-frame block is bound as.

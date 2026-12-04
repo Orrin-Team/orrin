@@ -462,16 +462,36 @@ mod tests {
     /// Every structural flag is on, and that is the point: three of them used to
     /// be off here, which made the assertion about a frame nobody renders while
     /// the editor's own default — transparency and refraction included — quietly
-    /// overran the pool.
+    /// overran the pool. The deferred path at two samples is its own busiest
+    /// frame, averaged under the temporal resolve or tone-mapped apart.
     #[test]
     fn the_busiest_frame_fits_the_query_pool() {
         for async_compute in [false, true] {
-            busiest_frame_fits(async_compute);
+            let forward = busiest_frame(async_compute);
+            let deferred = FrameConfig {
+                msaa: false,
+                deferred: true,
+                sun_shadow_mask: true,
+                decals: true,
+                decal_materials: true,
+                deferred_prepass: true,
+                detail_depth: true,
+                deferred_msaa: true,
+                ..forward
+            };
+            let separated = FrameConfig {
+                taa: false,
+                smaa: true,
+                ..deferred
+            };
+            for config in [forward, deferred, separated] {
+                fits(config);
+            }
         }
     }
 
-    fn busiest_frame_fits(async_compute: bool) {
-        let config = FrameConfig {
+    fn busiest_frame(async_compute: bool) -> FrameConfig {
+        FrameConfig {
             skinning: false,
             color_format: crate::gfx::format::Format::Bgra8Srgb,
             msaa: false,
@@ -514,7 +534,11 @@ mod tests {
             deferred_prepass: false,
             detail_depth: false,
             deferred_msaa: false,
-        };
+            smaa: false,
+        }
+    }
+
+    fn fits(config: FrameConfig) {
         let frame = declare(config).expect("the busiest frame must compile");
 
         // Every pass draws a pair from the pool, and so does each segment's
@@ -523,8 +547,8 @@ mod tests {
 
         assert!(
             timed <= MAX_PASSES,
-            "the busiest frame (async compute {async_compute}) times {timed} passes \
-             but the pool holds {MAX_PASSES}",
+            "the busiest frame ({config:?}) times {timed} passes but the pool holds \
+             {MAX_PASSES}",
         );
     }
 

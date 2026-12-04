@@ -40,6 +40,7 @@ use super::outline::OUTLINE_MASK_FORMAT;
 use super::prepass::{MATERIAL_FORMAT, NORMAL_FORMAT, VELOCITY_FORMAT};
 use super::refraction::{ACCUM_FORMAT as REFRACTION_ACCUM_FORMAT, SCENE_LEVELS};
 use super::shadow::SHADOW_FORMAT;
+use super::smaa::SEPARATED_FORMAT;
 use super::ssao::AO_FORMAT;
 use super::ssr::{HIZ_FORMAT, HIZ_LEVELS, RAY_FORMAT, SOURCE_LEVELS};
 use super::subsurface::SUBSURFACE_FORMAT;
@@ -304,6 +305,11 @@ pub struct FrameConfig {
     /// `deferred`; ignored by a forward frame, which multisamples by `msaa`
     /// alone.
     pub deferred_msaa: bool,
+    /// Whether that frame tone-maps its two samples apart into a pair of
+    /// display images the tonemap only decodes, in place of the temporal
+    /// resolve (see `vulkan::smaa`). Needs `deferred_msaa`, and excludes
+    /// `taa`, upscaling and the path-traced reference.
+    pub smaa: bool,
 }
 
 /// What a screenshot shows.
@@ -368,6 +374,9 @@ pub enum PassBody {
     DeferredSky,
     /// The two-sample lit frame averaged into the frame's colour.
     DeferredLitResolve,
+    /// Each of a two-sample frame's samples, tone-mapped apart, into an image
+    /// of its own.
+    DeferredSeparate,
     /// Reduces the depth this frame rasterised to a max pyramid, for the *next*
     /// frame's cull to test against.
     OcclusionHiz,
@@ -530,7 +539,8 @@ pub struct FrameIds {
     /// frame, and otherwise the last of the TAA resolve, the lens and the
     /// shutter that ran. Named once here so nothing downstream has to ask which
     /// frame it is in, which is what makes inserting a stage a change to one
-    /// binding rather than to every consumer.
+    /// binding rather than to every consumer. In a frame that separates its
+    /// samples the tonemap reads [`SmaaIds`] instead, made from this.
     pub scene_color: ResourceId,
     /// What the exposure is metered from: the rasterised frame, which
     /// `scene_color` is but where the path-traced reference stands in for it.
@@ -551,6 +561,9 @@ pub struct FrameIds {
     /// `None` when metering is off, along with the two passes that touch it.
     pub histogram: Option<ResourceId>,
     pub bloom: Option<BloomIds>,
+    /// The two display images a two-sample deferred frame separates its
+    /// samples into, which the tonemap reads in place of everything above.
+    pub smaa: Option<SmaaIds>,
     /// Present whenever anything downstream needs depth, normals or motion —
     /// SSAO, TAA, motion blur, depth of field, or any combination of them.
     pub prepass: Option<PrepassIds>,
@@ -836,6 +849,13 @@ impl BloomIds {
     }
 }
 
+/// What `deferred_separate` writes: each sample of a two-sample deferred frame
+/// through the display transform, gamma-2 encoded. See `vulkan::smaa`.
+#[derive(Clone, Copy, Debug)]
+pub struct SmaaIds {
+    pub separated: [ResourceId; 2],
+}
+
 /// What the one geometry pass in front of shading leaves behind. Written
 /// together because they come off the same rasterisation, and read apart: SSAO
 /// wants depth and normals, TAA and motion blur want depth and motion, depth of
@@ -895,7 +915,8 @@ pub struct MsaaGbufferIds {
     /// the only pixels whose second sample is lit.
     pub edges: ResourceId,
     /// The composite's and the sky's target, which `deferred_lit_resolve`
-    /// resolves into the frame's colour.
+    /// resolves into the frame's colour, and `deferred_separate` reads again
+    /// at the edges where the frame separates its samples.
     pub lit: ResourceId,
 }
 
@@ -1226,6 +1247,34 @@ pub fn shadow_atlas_desc(resolution: u32) -> ImageDesc {
     ImageDesc::new(SHADOW_FORMAT).extent(Extent::Fixed(atlas_extent(resolution)))
 }
 
+/// Declares what the tonemap and the screenshot read: the frame's colour, its
+/// exposure and its bloom, or in a frame that separates its samples the two
+/// images that already hold all three.
+fn reads_display(
+    pass: PassBuilder<'_>,
+    scene_color: ResourceId,
+    exposure: ResourceId,
+    bloom: Option<BloomIds>,
+    smaa: Option<SmaaIds>,
+) -> PassBuilder<'_> {
+    if let Some(smaa) = smaa {
+        return smaa
+            .separated
+            .into_iter()
+            .fold(pass, |pass, image| pass.access(image, Access::Sampled));
+    }
+    // Reading `exposure` is also what orders this behind the metering: nothing
+    // else connects the two, since tonemap and the histogram pass both only read
+    // `hdr_color`.
+    let pass = pass
+        .access(scene_color, Access::Sampled)
+        .access(exposure, Access::StorageRead);
+    match bloom {
+        Some(bloom) => pass.access(bloom.result(), Access::Sampled),
+        None => pass,
+    }
+}
+
 /// The subsurface diffusion's two separable axes over `source` — diffusible
 /// light in `rgb`, the radius that masks it in `a` — each reading `depth`.
 /// Returns each axis's image; the second's is the diffused light.
@@ -1277,6 +1326,11 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
     assert!(
         config.deferred || !config.deferred_msaa,
         "only a deferred frame has a G-buffer to multisample"
+    );
+    assert!(
+        !config.smaa || (config.deferred_msaa && !config.taa && !config.ray_path_trace),
+        "only a two-sample deferred frame with no temporal resolve and no reference \
+         separates its samples"
     );
     // A pass that shades a ray's hit reads the scene itself: every material's
     // textures, the shared geometry, the material table. Those belong to the
@@ -3270,16 +3324,50 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
         }
     });
 
-    // Reading `exposure` is also what orders this behind the metering: nothing
-    // else connects the two, since tonemap and the histogram pass both only read
-    // `hdr_color`.
-    let mut tonemap = builder
-        .pass("tonemap", PassKind::Inline)
-        .access(scene_color, Access::Sampled)
-        .access(exposure, Access::StorageRead);
-    if let Some(bloom) = bloom {
-        tonemap = tonemap.access(bloom.result(), Access::Sampled);
-    }
+    // After the metering and the bloom, which read the single-sample frame,
+    // and with them and its own samples rebuilds each sample's displayed
+    // colour (`vulkan::smaa`). What the blended queues let through of the
+    // opaque frame is the share of a sample's difference that reaches the
+    // picture, so it reads what they blended by.
+    let smaa = config.smaa.then(|| {
+        let msaa = gbuffer
+            .and_then(|gbuffer| gbuffer.msaa)
+            .expect("a frame separates its samples only at two");
+        let separated = ["deferred_sample_0", "deferred_sample_1"].map(|name| {
+            builder.create_image(
+                name,
+                ImageDesc::new(SEPARATED_FORMAT).extent(Extent::Output),
+            )
+        });
+        let mut pass = builder
+            .pass("deferred_separate", PassKind::Compute)
+            .access(scene_color, Access::Sampled)
+            .access(msaa.lit, Access::Sampled)
+            .access(msaa.edges, Access::Sampled)
+            .access(exposure, Access::StorageRead);
+        if let Some(bloom) = bloom {
+            pass = pass.access(bloom.result(), Access::Sampled);
+        }
+        if let Some(transparency) = transparency {
+            pass = pass.access(transparency.reveal, Access::Sampled);
+        }
+        if let Some(refraction) = refraction {
+            pass = pass.access(refraction.accum, Access::Sampled);
+        }
+        for image in separated {
+            pass = pass.access(image, Access::StorageWrite);
+        }
+        record(pass.build(), PassBody::DeferredSeparate, &mut bodies);
+        SmaaIds { separated }
+    });
+
+    let tonemap = reads_display(
+        builder.pass("tonemap", PassKind::Inline),
+        scene_color,
+        exposure,
+        bloom,
+        smaa,
+    );
     let id = tonemap
         .access(swapchain_color, Access::ColorAttachment)
         .build();
@@ -3426,13 +3514,13 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
             ImageLayout::Undefined,
             ImageLayout::ShaderReadOnlyOptimal,
         );
-        let mut pass = builder
-            .pass("screenshot", PassKind::Inline)
-            .access(scene_color, Access::Sampled)
-            .access(exposure, Access::StorageRead);
-        if let Some(bloom) = bloom {
-            pass = pass.access(bloom.result(), Access::Sampled);
-        }
+        let pass = reads_display(
+            builder.pass("screenshot", PassKind::Inline),
+            scene_color,
+            exposure,
+            bloom,
+            smaa,
+        );
         let id = pass.access(image, Access::ColorAttachment).build();
         record(id, PassBody::Screenshot, &mut bodies);
         let editor = view == ShotView::Editor;
@@ -3485,6 +3573,7 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
             exposure,
             histogram,
             bloom,
+            smaa,
             prepass,
             gbuffer,
             deferred_prepass,

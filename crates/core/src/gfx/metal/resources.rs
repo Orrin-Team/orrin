@@ -44,6 +44,7 @@ impl MtlDriver {
             Feature::Stencil => true,
             // No pass here has been drawn multisampled into a G-buffer yet.
             Feature::DeferredMsaa => false,
+            Feature::DeferredSmaa => false,
         }
     }
 

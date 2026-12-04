@@ -393,6 +393,7 @@ impl VkDriver {
             Feature::RayTracing => self.ctx.ray_tracing,
             Feature::Stencil => self.ctx.depth_stencil,
             Feature::DeferredMsaa => self.ctx.deferred_msaa,
+            Feature::DeferredSmaa => self.ctx.deferred_smaa,
         }
     }
 

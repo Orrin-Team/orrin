@@ -191,6 +191,33 @@ fn two_samples(settings: CaptureSettings) -> CaptureSettings {
     }
 }
 
+/// `settings` at two samples, each tone-mapped apart in place of the
+/// temporal resolve, whatever `taa` asks.
+fn separated(settings: CaptureSettings) -> CaptureSettings {
+    let settings = two_samples(settings);
+    CaptureSettings {
+        deferred: orrin_core::scene::DeferredSettings {
+            resolve: orrin_core::scene::DeferredResolve::Smaa,
+            ..settings.deferred
+        },
+        ..settings
+    }
+}
+
+/// Through the middle pane of the rig's three, close, at the cubes and the
+/// sphere rows behind it: silhouettes under blended glass.
+fn zoom_glass() -> CaptureSettings {
+    CaptureSettings {
+        render_path: RenderPath::Deferred,
+        camera: Some(Camera {
+            position: Vec3::new(1.5, 2.2, 11.0),
+            target: Vec3::new(-0.5, 1.2, 3.0),
+            ..Camera::default()
+        }),
+        ..CaptureSettings::default()
+    }
+}
+
 /// Close on a stand of leaf cards from below, so their edges cross the sky,
 /// with the temporal resolve off; the forward one at its four samples.
 fn foliage_cutouts(render_path: RenderPath) -> CaptureSettings {
@@ -355,6 +382,31 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
                 ..CaptureSettings::default()
             },
         ),
+        // `deferred-msaa-taa-off` with each sample tone-mapped apart and the
+        // two shown as their mean, the temporal resolve off because the
+        // separation replaces it although `taa` asks for it. Off the edges the
+        // pair should match to within the ten-bit encoding; on them a bright
+        // silhouette against something dark steps half way in displayed
+        // colour, where the average in light leans toward the bright side.
+        (
+            "deferred-smaa-separated",
+            separated(CaptureSettings {
+                render_path: RenderPath::Deferred,
+                ..CaptureSettings::default()
+            }),
+        ),
+        // Silhouettes seen through blended glass, averaged and separated: the
+        // separated one's edges under the pane step as much less as the glass
+        // lets through, so no edge there is brighter or darker than the pane
+        // over its neighbours.
+        (
+            "deferred-msaa-zoom-glass-taa-off",
+            two_samples(CaptureSettings {
+                taa: false,
+                ..zoom_glass()
+            }),
+        ),
+        ("deferred-smaa-zoom-glass", separated(zoom_glass())),
         // Five figures posed partway between their walk and their run, each
         // casting onto the ground, and the same five in their bind pose: the
         // second draws through the static path, so the pair is the skin pass,
@@ -685,6 +737,14 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
                 taa: false,
                 ..lobe_row(RenderPath::Deferred)
             }),
+        ),
+        // Separated, against that: the cube grid's silhouettes refracted
+        // through the crystal and the frosted spheres carry no sample of their
+        // own, since the refraction covers them, and the rims of the opaque
+        // spheres against the grid step in displayed colour.
+        (
+            "deferred-smaa-zoom-lobes",
+            separated(lobe_row(RenderPath::Deferred)),
         ),
         // Each lamp through a stencil volume of its own in the deferred one,
         // held against the forward one, which it should match: the camera

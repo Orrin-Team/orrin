@@ -42,11 +42,29 @@ pub struct DeferredSettings {
     pub detail_depth: bool,
     /// Whether the G-buffer is drawn at two samples, the draft's MSAA, where
     /// the device can (`Feature::DeferredMsaa`); one where it cannot, with a
-    /// warning. Not the forward path's `TaaSettings::msaa`. Off: until the
-    /// lighting reads both samples, the frame is lit once a pixel from the
-    /// first, which costs more and antialiases nothing.
+    /// warning. Not the forward path's `TaaSettings::msaa`. A pixel's second
+    /// sample is lit only where its two are different surfaces, and `resolve`
+    /// says how the two become the picture.
     #[reflect(default)]
     pub msaa: bool,
+    /// How a frame drawn at two samples resolves them. Ignored at one.
+    #[reflect(default)]
+    pub resolve: DeferredResolve,
+}
+
+/// How a deferred frame at two samples turns them into the picture.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Reflect)]
+pub enum DeferredResolve {
+    /// The two averaged in linear light into the frame's colour, which the
+    /// post chain and the temporal resolve then take as any frame's.
+    #[default]
+    Average,
+    /// Each sample tone-mapped apart, the draft's MSAA separation, in place
+    /// of the temporal resolve (`vulkan::smaa`): no jitter and no history.
+    /// Only at native resolution, with the engine's own resolve asked for
+    /// and no path-traced reference, on a device that can store the samples
+    /// (`Feature::DeferredSmaa`); elsewhere `Average`, with a warning.
+    Smaa,
 }
 
 impl Default for DeferredSettings {
@@ -55,6 +73,7 @@ impl Default for DeferredSettings {
             prepass_size: 0.05,
             detail_depth: true,
             msaa: false,
+            resolve: DeferredResolve::Average,
         }
     }
 }

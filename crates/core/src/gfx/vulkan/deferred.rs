@@ -259,6 +259,9 @@
 //! samples, and `deferred_lit_resolve` resolves it into the frame's colour,
 //! which every pass after reads as before. A draw rather than an attachment's
 //! resolve, since the two formats differ and a repeated sample holds nothing.
+//! Where `DeferredSettings::resolve` asks, the picture is then made from each
+//! sample tone-mapped apart, rebuilt at the end of the frame from that colour
+//! and, at the edges, from the two samples again (`vulkan::smaa`).
 //!
 //! The subsurface diffusion stays at one sample, the draft's two draws at the
 //! frame's resolution: the first blur reads the first sample of the diffuse

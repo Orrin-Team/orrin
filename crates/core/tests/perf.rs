@@ -108,6 +108,9 @@
 //!   copying sample 0 to the single-sample G-buffer before the
 //!   `deferred_resolve` row. On a device without `Feature::DeferredMsaa` the
 //!   frame is the single-sample one, and the log says so.
+//! - `ORRIN_PERF_DEFERRED_SMAA=1`, with both of those, tone-maps the two
+//!   samples apart (`DeferredResolve::Smaa`): no `taa_resolve` row and a
+//!   `deferred_separate` one before the tonemap.
 //! - `ORRIN_PERF_UPSCALE` is `quality`, `balanced`, `performance` or `ultra`:
 //!   the scene rendered at that fraction of `ORRIN_PERF_EXTENT` and the
 //!   temporal resolve bringing it up. Every pass up to the resolve is then
@@ -407,6 +410,9 @@ fn frame_cost() {
     }
     deferred.detail_depth = env_usize("ORRIN_PERF_DETAIL_DEPTH", 1) != 0;
     deferred.msaa = env_usize("ORRIN_PERF_DEFERRED_MSAA", 0) != 0;
+    if env_usize("ORRIN_PERF_DEFERRED_SMAA", 0) != 0 {
+        deferred.resolve = orrin_core::scene::DeferredResolve::Smaa;
+    }
     renderer.set_deferred(deferred);
 
     if env_usize("ORRIN_PERF_RAYS", 0) != 0 {

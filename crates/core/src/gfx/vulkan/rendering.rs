@@ -706,6 +706,7 @@ pub(super) fn rendering_info(
         | PassBody::SubsurfaceBlurVertical
         | PassBody::SubsurfaceComposite
         | PassBody::OitComposite
+        | PassBody::DeferredSeparate
         | PassBody::RefractionScene
         | PassBody::RefractionComposite
         | PassBody::TaaResolve

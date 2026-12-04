@@ -67,6 +67,9 @@ pub struct VkContext {
     /// [`Feature::DeferredMsaa`](crate::gfx::rhi::Feature::DeferredMsaa), see
     /// [`probe_deferred_msaa`].
     pub deferred_msaa: bool,
+    /// Whether a two-sample deferred frame can store its samples tone-mapped:
+    /// [`Feature::DeferredSmaa`](crate::gfx::rhi::Feature::DeferredSmaa).
+    pub deferred_smaa: bool,
     /// The driver's compiled-shader cache, reloaded from disk and written back
     /// when this context is dropped. Passed to every pipeline constructor
     /// through [`pipeline_cache`](Self::pipeline_cache).
@@ -275,6 +278,13 @@ impl VkContext {
             tracing::info!("deferred 2xMSAA: off, the device lacks {missing}");
         }
         let deferred_msaa = deferred_msaa.is_ok();
+        let deferred_smaa = probe_deferred_smaa(&physical_device);
+        if !deferred_smaa {
+            tracing::info!(
+                "deferred SMAA: off, the device cannot store {:?}",
+                super::smaa::SEPARATED_FORMAT
+            );
+        }
 
         let ray_tracing = probe_ray_tracing(&physical_device);
         if ray_tracing {
@@ -434,6 +444,7 @@ impl VkContext {
             samples_bc,
             depth_stencil,
             deferred_msaa,
+            deferred_smaa,
             pipelines,
             partially_bound,
             multi_draw,
@@ -740,6 +751,19 @@ fn probe_deferred_msaa(physical_device: &Arc<PhysicalDevice>) -> Result<(), Stri
         return Err(format!("two samples of a {depth:?} depth"));
     }
     Ok(())
+}
+
+/// Whether the separated samples' format can be written as a storage image
+/// and sampled, which Vulkan's mandatory-format table does not promise.
+fn probe_deferred_smaa(physical_device: &Arc<PhysicalDevice>) -> bool {
+    use vulkano::format::FormatFeatures;
+    physical_device
+        .format_properties(vk_format(super::smaa::SEPARATED_FORMAT))
+        .is_ok_and(|properties| {
+            properties
+                .optimal_tiling_features
+                .contains(FormatFeatures::STORAGE_IMAGE | FormatFeatures::SAMPLED_IMAGE)
+        })
 }
 
 /// The device's queue families, read for [`transfer_slot`].
