@@ -251,3 +251,96 @@ fn a_defaulted_field_is_still_written() {
     };
     assert_eq!(Grown::from_value(&grown.to_value()), Ok(grown));
 }
+
+#[derive(Reflect, Debug, Default, PartialEq)]
+enum Quality {
+    #[default]
+    Low,
+    High,
+}
+
+#[derive(Reflect, Debug, Default, PartialEq)]
+enum Pass {
+    #[default]
+    Off,
+    On {
+        quality: Quality,
+    },
+}
+
+#[derive(Reflect, Debug, Default, PartialEq)]
+struct Settings {
+    quality: Quality,
+    passes: Vec<Pass>,
+}
+
+/// The inspector's enum picker reads the alternatives through the registry and
+/// writes a choice back as the component's whole value, so both halves are
+/// what it depends on: the table reaches an enum nested in a list and in a
+/// variant's field, and a variant set by name in the value reads back as it.
+#[test]
+fn a_registered_components_enums_list_their_variants_and_take_one_by_name() {
+    use orrin_registry::{ComponentId, PathSegment, Registry, Variant};
+
+    let mut registry = Registry::new();
+    registry.register::<Settings>(ComponentId::new("test.settings"), "Settings");
+    let settings = registry.get(&ComponentId::new("test.settings")).unwrap();
+    let mut world = orrin_ecs::World::new();
+    let entity = world.spawn();
+    let _ = world.insert(
+        entity,
+        Settings {
+            quality: Quality::Low,
+            passes: vec![
+                Pass::Off,
+                Pass::On {
+                    quality: Quality::Low,
+                },
+            ],
+        },
+    );
+    let value = settings.read(&world, entity).unwrap();
+
+    let field = |name: &str| PathSegment::Field(name.to_owned());
+    let quality = [
+        Variant {
+            name: "Low",
+            unit: true,
+        },
+        Variant {
+            name: "High",
+            unit: true,
+        },
+    ];
+    let pass = [
+        Variant {
+            name: "Off",
+            unit: true,
+        },
+        Variant {
+            name: "On",
+            unit: false,
+        },
+    ];
+    assert_eq!(
+        settings.variants(&value, &[field("quality")]),
+        Some(&quality[..])
+    );
+    let first = [field("passes"), PathSegment::Index(0)];
+    assert_eq!(settings.variants(&value, &first), Some(&pass[..]));
+    let nested = [field("passes"), PathSegment::Index(1), field("quality")];
+    assert_eq!(settings.variants(&value, &nested), Some(&quality[..]));
+    // `Off` has no `quality`, so the path leads nowhere.
+    let absent = [field("passes"), PathSegment::Index(0), field("quality")];
+    assert_eq!(settings.variants(&value, &absent), None);
+    assert_eq!(settings.variants(&value, &[field("passes")]), None);
+
+    let mut chosen = value.clone();
+    *chosen.field_mut("quality").unwrap() = Value::enumeration("High", []);
+    settings.write(&mut world, entity, &chosen).unwrap();
+    assert_eq!(
+        world.get::<Settings>(entity).unwrap().quality,
+        Quality::High
+    );
+    assert_eq!(settings.read(&world, entity), Some(chosen));
+}

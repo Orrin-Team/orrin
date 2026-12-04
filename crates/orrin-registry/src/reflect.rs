@@ -1,4 +1,14 @@
-use crate::value::{Value, ValueError};
+use crate::value::{PathSegment, Value, ValueError};
+
+/// One alternative of an enum, as [`Reflect::variants`] lists it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Variant {
+    pub name: &'static str,
+    /// Whether it carries no fields, so its name alone is a whole value of it.
+    /// A variant with fields would need a value for each, and a field's type
+    /// need not have a default, so nothing here builds one.
+    pub unit: bool,
+}
 
 /// How a type converts to and from [`Value`].
 ///
@@ -14,6 +24,22 @@ use crate::value::{Value, ValueError};
 pub trait Reflect: 'static + Sized {
     fn to_value(&self) -> Value;
     fn from_value(value: &Value) -> Result<Self, ValueError>;
+
+    /// Every variant of the enum at `path` inside `value`, a value of this type,
+    /// or `None` where no enum is.
+    ///
+    /// A `Value` names only the variant it holds and stays that way: it is
+    /// what a scene file and the script ABI carry. The alternatives are the
+    /// type's, a static table the derive writes, so asking costs no allocation
+    /// and a registry holds nothing more for it. `value` is walked beside the
+    /// path because a path into an enum goes through whichever variant it
+    /// holds, and two variants may give one field name different types.
+    ///
+    /// A leaf, and any hand-written impl that does not say otherwise, has none.
+    fn variants(value: &Value, path: &[PathSegment]) -> Option<&'static [Variant]> {
+        let _ = (value, path);
+        None
+    }
 }
 
 /// How a component converts when its file form needs the world to work out.
@@ -132,6 +158,15 @@ impl<T: Reflect> Reflect for Vec<T> {
             .enumerate()
             .map(|(index, item)| T::from_value(item).map_err(|e| e.at_index(index)))
             .collect()
+    }
+
+    fn variants(value: &Value, path: &[PathSegment]) -> Option<&'static [Variant]> {
+        match (value, path.split_first()?) {
+            (Value::List(items), (PathSegment::Index(index), rest)) => {
+                T::variants(items.get(*index)?, rest)
+            }
+            _ => None,
+        }
     }
 }
 

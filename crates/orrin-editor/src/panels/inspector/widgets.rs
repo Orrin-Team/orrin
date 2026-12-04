@@ -255,17 +255,18 @@ pub fn choice<T: PartialEq + Copy + 'static>(
 
 /// One of more than a row has room for, as a button that opens the list of
 /// them.
-pub fn select<T: PartialEq + Copy + 'static>(
+pub fn select<T: PartialEq + Copy + 'static, L: Into<SharedString> + Clone + 'static>(
     key: &str,
     current: T,
-    options: &[(T, &'static str)],
+    options: &[(T, L)],
     pick: impl Fn(&mut Workspace, T) + 'static,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
-    let shown = options
+    let shown: SharedString = options
         .iter()
         .find(|(value, _)| *value == current)
-        .map_or("", |(_, label)| *label);
+        .map(|(_, label)| label.clone().into())
+        .unwrap_or_default();
     let (pick, options) = (Rc::new(pick), options.to_vec());
     let weak = cx.entity().downgrade();
     Button::new(SharedString::from(format!("select:{key}")))
@@ -274,10 +275,10 @@ pub fn select<T: PartialEq + Copy + 'static>(
         .w_full()
         .dropdown_caret(true)
         .dropdown_menu(move |mut menu, _, _| {
-            for &(value, label) in &options {
-                let (pick, weak) = (pick.clone(), weak.clone());
+            for (value, label) in &options {
+                let (value, pick, weak) = (*value, pick.clone(), weak.clone());
                 menu = menu.item(
-                    PopupMenuItem::new(label)
+                    PopupMenuItem::new(label.clone())
                         .checked(value == current)
                         .on_click(move |_, _, cx| {
                             let _ = weak.update(cx, |this, cx| {
