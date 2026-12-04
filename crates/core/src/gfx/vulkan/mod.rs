@@ -296,6 +296,8 @@ pub struct VulkanRenderer {
     /// Whether the last frame asked for a two-sample G-buffer the device
     /// cannot draw, so that it is warned of once.
     msaa_refused: bool,
+    /// The render path the last frame was drawn on, as the log last said it.
+    path_said: Option<&'static str>,
     /// What a frame that resolves by SMAA shows, as
     /// [`set_smaa_view`](Self::set_smaa_view) left it.
     smaa_view: SmaaView,
@@ -995,6 +997,7 @@ impl VulkanRenderer {
             smaa: None,
             smaa_refused: None,
             msaa_refused: false,
+            path_said: None,
             smaa_view: SmaaView::Picture,
             ssao,
             contact_shadows,
@@ -2472,6 +2475,21 @@ impl VulkanRenderer {
         // exposure — flows through the same compiled schedule.
         let deferred = self.deferred();
         let deferred_msaa = self.multisamples();
+        let path = match (deferred, deferred_msaa, smaa) {
+            (false, ..) => "forward+",
+            (true, false, _) => "deferred, one sample",
+            (true, true, false) => "deferred, two samples averaged",
+            (true, true, true)
+                if self.deferred_settings.resolve == crate::scene::DeferredResolve::Smaa4x =>
+            {
+                "deferred, two samples resolved by SMAA 4x"
+            }
+            (true, true, true) => "deferred, two samples resolved by SMAA S2x",
+        };
+        if self.path_said != Some(path) {
+            tracing::info!("render path: {path}");
+            self.path_said = Some(path);
+        }
         // Whether a mesh is marked is asked only where the size alone leaves
         // the prepass empty.
         self.camera_split = if deferred {
