@@ -134,9 +134,11 @@ void main() {
 
     // The second direction, read from the lobe's map as `read_surface` reads
     // it, since a direction is per pixel in a way the table's constants are
-    // not. Ahead of the cut for the same reason as the filter.
+    // not. Ahead of the cut for the same reason as the filter. A model with
+    // none keeps the normal before the decals here, which they fade by.
     uint model = shading_model(m.tex_flags.y);
-    vec3 second = vec3(0.0);
+    vec3 second = view_normal;
+    uint kind = model == SHADING_MODEL_SUBSURFACE ? GBUFFER_DUAL_SUBSURFACE : GBUFFER_DUAL_NORMAL;
     if (model == SHADING_MODEL_CLEAR_COAT) {
         second = normalize(TBN * tangent_normal(sample_tex(m.tex_indices_ext.y, uv)));
     } else if (model == SHADING_MODEL_ANISOTROPY) {
@@ -148,6 +150,7 @@ void main() {
         float sn = m.anisotropy.z;
         vec3 stretch = TBN * vec3(dir.x * c - dir.y * sn, dir.x * sn + dir.y * c, 0.0);
         second = normalize(stretch - view_normal * dot(view_normal, stretch));
+        kind = GBUFFER_DUAL_DIRECTION;
     }
 
 #ifdef ORRIN_MASKED
@@ -159,7 +162,7 @@ void main() {
 
     f_normal = gbuffer_encode_normal(view_normal, v_channels);
     f_albedo = vec4(o.albedo, o.roughness);
-    f_dual_normal = gbuffer_encode_dual_normal(second, model == SHADING_MODEL_SUBSURFACE);
+    f_dual_normal = gbuffer_encode_dual_normal(second, kind);
 
     GbufferSurface packed;
     packed.brdf = v_material;

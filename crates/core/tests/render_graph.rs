@@ -1870,9 +1870,10 @@ fn the_basepass_replaces_the_prepass_and_the_resolve_runs_before_its_readers() {
 /// A deferred frame with decals blends them into the G-buffer's albedo and
 /// normal in a node of its own, after the basepass that wrote both and the
 /// depth it samples, and before the resolve and every pass that reads what
-/// they leave. It attaches the two targets and samples the depth, and nothing
-/// else: a deferred frame with no decal declares no such node, and neither
-/// does a forward frame, whose geometry passes stamp the decals themselves.
+/// they leave. It attaches the two targets and samples the depth and the
+/// second normal it fades by, and nothing else: a deferred frame with no
+/// decal declares no such node, and neither does a forward frame, whose
+/// geometry passes stamp the decals themselves.
 #[test]
 fn the_deferred_decals_blend_between_the_basepass_and_the_resolve() {
     use orrin_core::gfx::graph::Access;
@@ -1910,6 +1911,7 @@ fn the_deferred_decals_blend_between_the_basepass_and_the_resolve() {
         accesses,
         vec![
             (gbuffer.albedo, Access::ColorAttachment),
+            (gbuffer.dual_normal, Access::Sampled),
             (gbuffer.normal, Access::ColorAttachment),
             (prepass.depth, Access::Sampled),
         ]
@@ -1942,7 +1944,8 @@ fn the_deferred_decals_blend_between_the_basepass_and_the_resolve() {
 /// its second normal and its emissive target in a node of its own, after the
 /// basepass that wrote them and before the resolve, the stencil and the
 /// lighting, which read the shading model and the BRDF id from what it
-/// leaves. A frame whose decals name none declares no such node.
+/// leaves, and before the blends, which fade by the second normal it writes.
+/// A frame whose decals name none declares no such node.
 #[test]
 fn a_decals_material_is_cut_in_before_the_stencil_and_the_resolve() {
     use orrin_core::gfx::graph::Access;
@@ -1967,7 +1970,12 @@ fn a_decals_material_is_cut_in_before_the_stencil_and_the_resolve() {
             .unwrap_or_else(|| panic!("{name} was not scheduled:\n{order:?}"))
     };
     assert!(at("basepass") < at("deferred_decal_ids"), "{order:?}");
-    for after in ["deferred_resolve", "deferred_stencil", "deferred_lighting"] {
+    for after in [
+        "deferred_decals",
+        "deferred_resolve",
+        "deferred_stencil",
+        "deferred_lighting",
+    ] {
         assert!(at("deferred_decal_ids") < at(after), "{order:?}");
     }
 

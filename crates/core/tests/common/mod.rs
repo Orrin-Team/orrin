@@ -670,9 +670,10 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
         // basepass (`vulkan::gbuffer`). The crater's colour, its rim lit on one
         // side and dark on the other, and the highlight across it should match;
         // a decal edge that is ragged or haloed is the box test or the texture's
-        // gradients from the depth, and a stamp running up a cube is the angle
-        // fade, which is taken from the depth's plane here. The leaf cards are
-        // one sample, so their edges are harder than forward's.
+        // gradients from the depth, and a stamp running up a cube, or a bright
+        // line on the ground along its foot, is the angle fade, which is taken
+        // from the basepass's normal in the second normal here. The leaf cards
+        // are one sample, so their edges are harder than forward's.
         (
             "deferred-zoom-decals-foliage",
             CaptureSettings {

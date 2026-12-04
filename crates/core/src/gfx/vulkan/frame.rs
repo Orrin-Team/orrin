@@ -1971,20 +1971,8 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
             .build();
             record(id, PassBody::Basepass, &mut bodies);
 
-            // Before the resolve, which derives the prepass's material from
-            // what the decals leave, as the forward path's prepass stamps them
-            // before it writes its own.
-            if config.decals {
-                let id = builder
-                    .pass("deferred_decals", PassKind::Inline)
-                    .access(drawn.depth, Access::Sampled)
-                    .access(drawn.albedo, Access::ColorAttachment)
-                    .access(drawn.normal, Access::ColorAttachment)
-                    .build();
-                record(id, PassBody::DeferredDecals, &mut bodies);
-            }
-            // Before the stencil and the resolve as well, which read the
-            // shading model and `f0` from what this leaves.
+            // Before the stencil and the resolve, which read the shading model
+            // and `f0` from what this leaves.
             if config.decal_materials {
                 let id = builder
                     .pass("deferred_decal_ids", PassKind::Inline)
@@ -1994,6 +1982,20 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
                     .access(drawn.emissive, Access::ColorAttachment)
                     .build();
                 record(id, PassBody::DeferredDecalIds, &mut bodies);
+            }
+            // Before the resolve as well, which derives the prepass's material
+            // from what the decals leave, as the forward path's prepass stamps
+            // them before it writes its own. After the materials, by the
+            // second normal it fades by.
+            if config.decals {
+                let id = builder
+                    .pass("deferred_decals", PassKind::Inline)
+                    .access(drawn.depth, Access::Sampled)
+                    .access(drawn.dual_normal, Access::Sampled)
+                    .access(drawn.albedo, Access::ColorAttachment)
+                    .access(drawn.normal, Access::ColorAttachment)
+                    .build();
+                record(id, PassBody::DeferredDecals, &mut bodies);
             }
 
             // After both decal nodes, which draw at two samples too, and

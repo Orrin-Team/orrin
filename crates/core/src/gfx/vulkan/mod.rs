@@ -5405,6 +5405,7 @@ impl FrameRecord<'_> {
                         self.decal_block,
                         self.prepass_texture_set,
                         self.table.texture(drawn.depth),
+                        self.table.texture(drawn.dual_normal),
                         self.decals,
                         self.view.view_proj,
                     );

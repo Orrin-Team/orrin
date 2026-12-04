@@ -298,8 +298,9 @@ pub(super) fn rendering_info(
         // stencil, which is what makes them the sky's.
         //
         // The second normal is not cleared: the basepass writes it wherever it
-        // writes the surface target, and only the lighting reads it, stencil
-        // tested to those pixels. Nor is the emissive in a frame that does not
+        // writes the surface target, and only the lighting, stencil tested to
+        // those pixels, and the decals, which discard the sky by its depth
+        // first, read it. Nor is the emissive in a frame that does not
         // diffuse, for the same reason with the composite as a reader too;
         // one that does blurs it across the silhouette and masks its taps by
         // the zero radius the sky clears to.

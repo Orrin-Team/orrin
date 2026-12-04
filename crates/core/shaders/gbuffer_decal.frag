@@ -13,9 +13,9 @@
 // under it, and blends the encoded normal toward the tilt; the second adds the
 // decal's roughness times its coverage.
 //
-// The `ORRIN_DECAL_ID` variant is the third draw of a decal that names a
-// material: that material cut into the integer target and the two it must
-// agree with, where the coverage reaches a half.
+// The `ORRIN_DECAL_ID` variant is the draw of a decal that names a material,
+// in a node ahead of the others': that material cut into the integer target
+// and the two it must agree with, where the coverage reaches a half.
 //
 // The `ORRIN_MSAA` variants draw into the G-buffer at two samples, a sample
 // at a time: they read the depth at `gl_SampleID`, which by the Vulkan spec
@@ -49,7 +49,9 @@ layout(location = 1) out vec4 f_normal;
 #endif
 
 // The prepass's camera block and its textures, at the prepass's bindings, since
-// this pipeline lifts the prepass layout's sets; the depth is set 4.
+// this pipeline lifts the prepass layout's sets; the depth is set 4, and the
+// second normal beside it, which the `ORRIN_DECAL_ID` variant attaches and so
+// leaves unread there.
 layout(set = 0, binding = 0) uniform Frame {
     mat4 view;
     mat4 proj;
@@ -72,6 +74,12 @@ float depth_at(ivec2 pixel) {
 ivec2 depth_size() {
     return textureSize(u_depth);
 }
+#ifndef ORRIN_DECAL_ID
+layout(set = 4, binding = 1) uniform texture2DMS u_dual_normal;
+vec4 dual_normal_at(ivec2 pixel) {
+    return texelFetch(u_dual_normal, pixel, gl_SampleID);
+}
+#endif
 #else
 layout(set = 4, binding = 0) uniform texture2D u_depth;
 const vec2 DEPTH_SAMPLE = vec2(0.5);
@@ -81,6 +89,12 @@ float depth_at(ivec2 pixel) {
 ivec2 depth_size() {
     return textureSize(u_depth, 0);
 }
+#ifndef ORRIN_DECAL_ID
+layout(set = 4, binding = 1) uniform texture2D u_dual_normal;
+vec4 dual_normal_at(ivec2 pixel) {
+    return texelFetch(u_dual_normal, pixel, 0);
+}
+#endif
 #endif
 
 // The index is the decal's, uniform across the draw.
@@ -124,8 +138,8 @@ void main() {
     // A world step to the nearer neighbour on each axis, in `dFdx`'s place:
     // across a quad the box's fragments may sit on different surfaces, as may
     // a neighbour's same sample at a silhouette, and the nearer neighbour is
-    // on this one. The texture's gradients and the receiver's facing both
-    // come from them.
+    // usually on this one. The texture's gradients come from them, and the
+    // receiver's plane where it has no normal of its own below.
     vec3 right = position_at(min(pixel + ivec2(1, 0), last), size) - P;
     vec3 left = P - position_at(max(pixel - ivec2(1, 0), ivec2(0)), size);
     vec3 below = position_at(min(pixel + ivec2(0, 1), last), size) - P;
@@ -133,8 +147,7 @@ void main() {
     vec3 ddx_world = dot(right, right) < dot(left, left) ? right : left;
     vec3 ddy_world = dot(below, below) < dot(above, above) ? below : above;
 
-    // The receiver's plane, turned to the camera, where the forward pass reads
-    // its shading normal: that normal is in the target this draw writes.
+    // The receiver's plane, turned to the camera.
     vec3 n = cross(ddx_world, ddy_world);
     float length2 = dot(n, n);
     if (!(length2 > 1e-24 && length2 < 1e30)) {
@@ -146,7 +159,20 @@ void main() {
         n = -n;
     }
 
-    float facing = dot(n, d.axis_n.xyz);
+    // The forward pass fades by the shading normal, which is in the target
+    // this draw writes; the basepass keeps it in the second normal too, where
+    // the model has no second direction. Unflipped, as forward's. The plane
+    // stands in where the second normal is a tangent: at a contact line its
+    // nearer neighbour is the other surface, whose facing it takes.
+#ifdef ORRIN_DECAL_ID
+    vec3 receiver = n;
+#else
+    vec4 dual = dual_normal_at(pixel);
+    vec3 receiver = gbuffer_dual_normal_kind(dual) == GBUFFER_DUAL_DIRECTION
+        ? n
+        : transpose(mat3(frame.view)) * gbuffer_decode_normal(dual);
+#endif
+    float facing = dot(receiver, d.axis_n.xyz);
     float fade = smoothstep(d.params.w, mix(d.params.w, 1.0, 0.25), facing);
     if (fade <= 0.0) {
         discard;
@@ -182,19 +208,21 @@ void main() {
     f_surface = gbuffer_encode_surface(s);
 
     // The coat's normal is the receiver's plane, which a puddle's surface is,
-    // and an anisotropic stretch runs along the decal's own axes, rotated as
-    // the material's tangent frame rotates it; no lobe map is read.
-    vec3 second = vec3(0.0);
-    if (s.shading_model == SHADING_MODEL_CLEAR_COAT) {
-        second = n;
-    } else if (s.shading_model == SHADING_MODEL_ANISOTROPY) {
+    // and so is the normal the decals after this fade by where the model has
+    // no second direction: the basepass's is under this draw's attachment. An
+    // anisotropic stretch runs along the decal's own axes, rotated as the
+    // material's tangent frame rotates it; no lobe map is read.
+    bool subsurface = s.shading_model == SHADING_MODEL_SUBSURFACE;
+    vec3 second = n;
+    uint kind = subsurface ? GBUFFER_DUAL_SUBSURFACE : GBUFFER_DUAL_NORMAL;
+    if (s.shading_model == SHADING_MODEL_ANISOTROPY) {
         vec3 stretch = d.axis_u.xyz * m.anisotropy.y - d.axis_v.xyz * m.anisotropy.z;
         second = stretch - n * dot(n, stretch);
         float second2 = dot(second, second);
         second = second2 > 1e-12 ? second * inversesqrt(second2) : normalize(cross(n, d.axis_v.xyz));
+        kind = GBUFFER_DUAL_DIRECTION;
     }
-    bool subsurface = s.shading_model == SHADING_MODEL_SUBSURFACE;
-    f_dual_normal = gbuffer_encode_dual_normal(mat3(frame.view) * second, subsurface);
+    f_dual_normal = gbuffer_encode_dual_normal(mat3(frame.view) * second, kind);
 
     // The radius the diffusion masks by, as the basepass writes it; the
     // emission under it is masked off and stays the receiver's.

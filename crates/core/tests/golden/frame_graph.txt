@@ -6627,9 +6627,11 @@
      prepass_depth DepthAttachment
 08 pass deferred_decals [Inline]
   ! prepass_depth DepthStencilAttachmentOptimal->ShaderReadOnlyOptimal src EarlyFragmentTests|LateFragmentTests/DepthStencilAttachmentRead|DepthStencilAttachmentWrite dst VertexShader|FragmentShader|ComputeShader/ShaderSampledRead
+  ! gbuffer_dual_normal ColorAttachmentOptimal->ShaderReadOnlyOptimal src ColorAttachmentOutput/ColorAttachmentRead|ColorAttachmentWrite dst VertexShader|FragmentShader|ComputeShader/ShaderSampledRead
   ! gbuffer_albedo src ColorAttachmentOutput/ColorAttachmentRead|ColorAttachmentWrite dst ColorAttachmentOutput/ColorAttachmentRead|ColorAttachmentWrite
   ! gbuffer_normal src ColorAttachmentOutput/ColorAttachmentRead|ColorAttachmentWrite dst ColorAttachmentOutput/ColorAttachmentRead|ColorAttachmentWrite
      prepass_depth Sampled
+     gbuffer_dual_normal Sampled
      gbuffer_albedo ColorAttachment
      gbuffer_normal ColorAttachment
 09 pass deferred_resolve [Inline]
@@ -6683,7 +6685,6 @@
      deferred_shadow_mask ColorAttachment
      gbuffer_depth StencilAttachment
 16 pass deferred_lighting [Inline]
-  ! gbuffer_dual_normal ColorAttachmentOptimal->ShaderReadOnlyOptimal src ColorAttachmentOutput/ColorAttachmentRead|ColorAttachmentWrite dst VertexShader|FragmentShader|ComputeShader/ShaderSampledRead
   ! ssao_ao ColorAttachmentOptimal->ShaderReadOnlyOptimal src ColorAttachmentOutput/ColorAttachmentRead|ColorAttachmentWrite dst VertexShader|FragmentShader|ComputeShader/ShaderSampledRead
   ! deferred_shadow_mask ColorAttachmentOptimal->ShaderReadOnlyOptimal src ColorAttachmentOutput/ColorAttachmentRead|ColorAttachmentWrite dst VertexShader|FragmentShader|ComputeShader/ShaderSampledRead
   ! gbuffer_emissive src ColorAttachmentOutput/ColorAttachmentRead|ColorAttachmentWrite dst ColorAttachmentOutput/ColorAttachmentRead|ColorAttachmentWrite
@@ -7009,14 +7010,8 @@
      gbuffer_msaa_emissive ColorAttachment
      gbuffer_msaa_dual_normal ColorAttachment
      gbuffer_msaa_depth DepthAttachment
-07 pass deferred_decals [Inline]
+07 pass deferred_decal_ids [Inline]
   ! gbuffer_msaa_depth DepthStencilAttachmentOptimal->ShaderReadOnlyOptimal src EarlyFragmentTests|LateFragmentTests/DepthStencilAttachmentRead|DepthStencilAttachmentWrite dst VertexShader|FragmentShader|ComputeShader/ShaderSampledRead
-  ! gbuffer_msaa_albedo src ColorAttachmentOutput/ColorAttachmentRead|ColorAttachmentWrite dst ColorAttachmentOutput/ColorAttachmentRead|ColorAttachmentWrite
-  ! gbuffer_msaa_normal src ColorAttachmentOutput/ColorAttachmentRead|ColorAttachmentWrite dst ColorAttachmentOutput/ColorAttachmentRead|ColorAttachmentWrite
-     gbuffer_msaa_depth Sampled
-     gbuffer_msaa_albedo ColorAttachment
-     gbuffer_msaa_normal ColorAttachment
-08 pass deferred_decal_ids [Inline]
   ! gbuffer_msaa_surface src ColorAttachmentOutput/ColorAttachmentRead|ColorAttachmentWrite dst ColorAttachmentOutput/ColorAttachmentRead|ColorAttachmentWrite
   ! gbuffer_msaa_dual_normal src ColorAttachmentOutput/ColorAttachmentRead|ColorAttachmentWrite dst ColorAttachmentOutput/ColorAttachmentRead|ColorAttachmentWrite
   ! gbuffer_msaa_emissive src ColorAttachmentOutput/ColorAttachmentRead|ColorAttachmentWrite dst ColorAttachmentOutput/ColorAttachmentRead|ColorAttachmentWrite
@@ -7024,6 +7019,14 @@
      gbuffer_msaa_surface ColorAttachment
      gbuffer_msaa_dual_normal ColorAttachment
      gbuffer_msaa_emissive ColorAttachment
+08 pass deferred_decals [Inline]
+  ! gbuffer_msaa_dual_normal ColorAttachmentOptimal->ShaderReadOnlyOptimal src ColorAttachmentOutput/ColorAttachmentRead|ColorAttachmentWrite dst VertexShader|FragmentShader|ComputeShader/ShaderSampledRead
+  ! gbuffer_msaa_albedo src ColorAttachmentOutput/ColorAttachmentRead|ColorAttachmentWrite dst ColorAttachmentOutput/ColorAttachmentRead|ColorAttachmentWrite
+  ! gbuffer_msaa_normal src ColorAttachmentOutput/ColorAttachmentRead|ColorAttachmentWrite dst ColorAttachmentOutput/ColorAttachmentRead|ColorAttachmentWrite
+     gbuffer_msaa_depth Sampled
+     gbuffer_msaa_dual_normal Sampled
+     gbuffer_msaa_albedo ColorAttachment
+     gbuffer_msaa_normal ColorAttachment
 09 pass deferred_msaa_resolve [Inline]
   ! gbuffer_msaa_velocity ColorAttachmentOptimal->ShaderReadOnlyOptimal src ColorAttachmentOutput/ColorAttachmentRead|ColorAttachmentWrite dst VertexShader|FragmentShader|ComputeShader/ShaderSampledRead
   ! gbuffer_msaa_normal ColorAttachmentOptimal->ShaderReadOnlyOptimal src ColorAttachmentOutput/ColorAttachmentRead|ColorAttachmentWrite dst VertexShader|FragmentShader|ComputeShader/ShaderSampledRead
@@ -7088,7 +7091,6 @@
      deferred_shadow_mask ColorAttachment
      deferred_shadow_mask_stencil DepthAttachment
 16 pass deferred_lighting [Inline]
-  ! gbuffer_msaa_dual_normal ColorAttachmentOptimal->ShaderReadOnlyOptimal src ColorAttachmentOutput/ColorAttachmentRead|ColorAttachmentWrite dst VertexShader|FragmentShader|ComputeShader/ShaderSampledRead
   ! ssao_ao ColorAttachmentOptimal->ShaderReadOnlyOptimal src ColorAttachmentOutput/ColorAttachmentRead|ColorAttachmentWrite dst VertexShader|FragmentShader|ComputeShader/ShaderSampledRead
   ! deferred_shadow_mask ColorAttachmentOptimal->ShaderReadOnlyOptimal src ColorAttachmentOutput/ColorAttachmentRead|ColorAttachmentWrite dst VertexShader|FragmentShader|ComputeShader/ShaderSampledRead
   ! gbuffer_msaa_emissive src ColorAttachmentOutput/ColorAttachmentRead|ColorAttachmentWrite dst ColorAttachmentOutput/ColorAttachmentRead|ColorAttachmentWrite

@@ -16,7 +16,7 @@
 //! | `gbuffer_albedo` | RGBA8 sRGB | `rgb` albedo after decals, `a` perceptual roughness |
 //! | `gbuffer_surface` | RGBA16 uint | `r` the BRDF id, `g` the parallax march's 12-bit depth bias under the 4-bit shading model, `b` metallic over reflectance at 8 bits each, `a` what specular antialiasing widens the squared roughness by, over its ceiling |
 //! | `gbuffer_emissive` | RGBA16 float | `rgb` emitted radiance in the units the forward pass adds it in, `a` the subsurface radius in metres |
-//! | `gbuffer_dual_normal` | RGB10A2 | `rgb` the model's second view-space direction in the normal's encoding — the clear coat's own normal, or the tangent an anisotropic highlight stretches along — and the zero vector for the other models; `a` the subsurface mask |
+//! | `gbuffer_dual_normal` | RGB10A2 | `rgb` the model's second view-space direction in the normal's encoding — the clear coat's own normal, or the tangent an anisotropic highlight stretches along — and for the other models the shading normal before the decals; `a` which: 0 a normal, ⅓ the tangent, 1 the shading normal under the subsurface mask |
 //! | `deferred_detail_depth` | R32 float | the resolve's copy of the depth again, each pixel moved back along its ray by its depth bias, for the contact shadows and the ambient occlusion alone; declared where the bias is imprinted and one of those runs |
 //!
 //! The formats are the draft's except the surface target's, which it leaves
@@ -35,18 +35,21 @@
 //! the emissive in a frame whose diffusion blurs across the silhouette. The
 //! second normal, and the emissive in a frame without diffusion, keep
 //! whatever the image held, since only draws stencil-tested to the surfaces
-//! read them.
+//! read them, and the decals, which discard the sky by its depth first.
 //!
 //! **The second normal** is the draft's "dual normal and skin mask". It is
 //! where a per-pixel *direction* reaches lighting: the basepass reads the
 //! coat's normal map, or the anisotropy direction map, exactly as
 //! `read_surface` does, and stores what it resolves. The coat's normal is a
 //! surface of its own even with no map, since it is the interpolated normal
-//! where the base's is normal-mapped and decalled. The mask is two bits for
-//! the draft's skin; nothing reads it yet, because the radius above is
-//! already the diffusion's mask. Six colour targets are 36 bytes a pixel,
-//! within the eight attachments Vulkan and Metal offer and the 64 bytes an
-//! Apple GPU's tile memory holds per pixel.
+//! where the base's is normal-mapped and decalled. A model with neither
+//! keeps its shading normal there before any decal tilts it, the draft's
+//! "scene normals in dual normal", for the decals to fade by. The two alpha
+//! bits say which the `rgb` is, and their 1 is the draft's skin mask, the
+//! shading normal of a subsurface surface; nothing reads the mask yet,
+//! because the radius above is already the diffusion's mask. Six colour
+//! targets are 36 bytes a pixel, within the eight attachments Vulkan and
+//! Metal offer and the 64 bytes an Apple GPU's tile memory holds per pixel.
 //!
 //! **The basepass** draws what the prepass would: the same vertex shader (with
 //! the light channels passed on), the same surface reading, the same
@@ -96,9 +99,10 @@
 //! culled, so the back faces reach every pixel the box holds a surface at,
 //! the camera inside it too, and `gbuffer_decal.frag` puts the basepass's
 //! depth back into the world and discards outside the box; the test is in the
-//! shader because a pass may not both sample the depth and attach it. They
-//! draw in the order the frame extracted them, which is the order
-//! `apply_decals` loops in, and a frame with none declares no node.
+//! shader because a pass may not both sample the depth and attach it. The
+//! angle fade tests the shading normal the second normal holds, as forward's
+//! tests its own. They draw in the order the frame extracted them, which is
+//! the order `apply_decals` loops in, and a frame with none declares no node.
 //!
 //! What lands is `apply_decals` for one decal, each target taking it by a
 //! blend, since nothing here can read the target it writes. The albedo is
@@ -127,8 +131,8 @@
 //! **A decal's material** is the draft's flag for a decal that writes a new
 //! BRDF id: one that names a material makes the surface that material where
 //! it lands rather than tinting the one it had — a puddle's coat, blood's
-//! scattering, bare metal. A node of its own after the blends,
-//! `deferred_decal_ids`, draws each such box again and writes what the
+//! scattering, bare metal. A node of its own ahead of the blends,
+//! `deferred_decal_ids`, draws each such box and writes what the
 //! stencil, the resolve and the lighting take with the id and so must agree
 //! with it: the integer target's id, shading model, metallic and reflectance
 //! (the depth bias as zero, so no imprint where it cuts), the second normal and
@@ -142,25 +146,31 @@
 //! surface, as forward takes it, and the material's factor otherwise, since it
 //! shares a channel with the reflectance; colour, roughness and normal stay
 //! the blends', and the specular kernel and the emission the receiver's. The
-//! coat's normal is the receiver's plane from the depth, and an anisotropic
-//! stretch runs along the decal's axes: no map of the material is read, since
-//! lighting reads its constants by the id. The forward path ignores it.
+//! coat's normal is the receiver's plane from the depth, as is the shading
+//! normal it writes for a model with no second direction, since the
+//! basepass's is under its own attachment, and an anisotropic stretch runs
+//! along the decal's axes: no map of the material is read, since lighting
+//! reads its constants by the id. Ahead of the blends because they read the
+//! second normal it writes, and a pass may not sample what it attaches; so
+//! a blend under a material's cut fades by that plane. The forward path
+//! ignores it.
 //!
 //! What a decal cannot do here is read the surface under it. Its **metallic**
 //! is applied only by a decal that names a material: it is in the integer
 //! target, which no blend reaches, so for any other decal the resolve's `f0`
 //! and the lighting see the basepass's. Its angle fade
-//! tests the **plane the depth gives** rather than the shading normal, which
-//! is the target it writes: a normal map under the decal no longer moves the
-//! fade. The steps to the nearer neighbour that give the plane stand in for
-//! the derivatives, the texture's gradients included. And the specular
-//! antialiasing kernel is the basepass's, so a decal's own normal map does
-//! not widen the highlight across it as forward's does. That is the lesser
-//! gap, and not carried: a kernel of the tilt added into the velocity target's
-//! reserved alpha moves a few dozen pixels a capture and costs a read in every
-//! lighting draw. Of the three the plane is the one that shows: with it, the
-//! bevels of a normal-mapped brick under a decal keep the stamp where forward
-//! fades it off them, and their highlights with it.
+//! tests the **normal before every decal**, from the second normal, where
+//! forward's later decals test the normal the earlier ones tilted; and where
+//! the second normal is no shading normal it tests something else: the
+//! coat's own normal on a coat, and on an anisotropic surface, or under a
+//! material's cut, the **plane the depth gives**, which at a contact line
+//! takes the facing of the surface standing in the decal. The steps to the
+//! nearer neighbour that give that plane stand in for the derivatives, the
+//! texture's gradients included. And the specular antialiasing kernel is the
+//! basepass's, so a decal's own normal map does not widen the highlight
+//! across it as forward's does. That is the lesser gap, and not carried: a
+//! kernel of the tilt added into the velocity target's reserved alpha moves a
+//! few dozen pixels a capture and costs a read in every lighting draw.
 //!
 //! **The resolve** exists because the rest of the frame was written against the
 //! prepass, and it is cheaper to hand that over than to teach every reader a
@@ -233,9 +243,10 @@
 //! `gl_SampleMask` that is a shader run once a sample, which the basepass's
 //! cutouts would pay on every pixel they cover.
 //!
-//! Both decal nodes draw a sample at a time, their variants reading the depth
-//! at `gl_SampleID`, so each sample is put back at its own location, tested
-//! against the box and stamped or left on its own: a decal on the ground
+//! Both decal nodes draw a sample at a time, their variants reading the
+//! depth, and the blends the second normal, at `gl_SampleID`, so each sample
+//! is put back at its own location, tested against the box and stamped or
+//! left on its own, by its own facing: a decal on the ground
 //! reaches the ground's sample behind a silhouette and not the other. The
 //! per-pixel draw that writes both samples through `gl_SampleMask` would be a
 //! pixel's cost rather than two, but a pipeline whose shader declares it is one
@@ -339,8 +350,8 @@ const PREPASS_SETS: u32 = 4;
 /// The material textures' set, in the prepass's layout.
 const TEXTURE_SET: u32 = PREPASS_SETS - 1;
 
-/// Where `gbuffer_decal.frag` declares the basepass's depth, after the
-/// prepass's sets it lifts.
+/// Where `gbuffer_decal.frag` declares the basepass's depth and its second
+/// normal, after the prepass's sets it lifts.
 const DECAL_DEPTH_SET: u32 = PREPASS_SETS;
 
 /// The targets a decal blends into, in the order `gbuffer_decal.frag`
@@ -778,7 +789,8 @@ impl GbufferPass {
     /// Each of `decals`, in their order, blended into the G-buffer's albedo
     /// and normal over its box. `frame` and `block` are what the basepass's
     /// set 0 holds, `texture_set` its textures, `depth` the depth it wrote,
-    /// and `view_proj` the jittered matrix it was drawn with.
+    /// `dual_normal` its second normal after the materials were cut in, and
+    /// `view_proj` the jittered matrix it was drawn with.
     #[allow(
         clippy::too_many_arguments,
         reason = "a pass records from the frame's bindings; a params struct only renames the list"
@@ -792,6 +804,7 @@ impl GbufferPass {
         block: BufferId,
         texture_set: BindGroupId,
         depth: TextureViewId,
+        dual_normal: TextureViewId,
         decals: &[DecalInstance],
         view_proj: Mat4,
     ) {
@@ -805,7 +818,7 @@ impl GbufferPass {
             frame,
             block,
             texture_set,
-            depth,
+            [depth, dual_normal],
         );
         // The upload's cap, so the index is the decal's row in the block.
         for (index, decal) in decals.iter().take(MAX_DECALS).enumerate() {
@@ -826,7 +839,8 @@ impl GbufferPass {
     /// The material of each of `decals` that names one, in their order, cut
     /// into the G-buffer's integer target, its second normal and its
     /// subsurface radius over its box; the rest as `record_decals` takes them,
-    /// with `material_set` the basepass's material table.
+    /// with `material_set` the basepass's material table. The depth is bound
+    /// again where the second normal is, which this draw attaches.
     #[allow(
         clippy::too_many_arguments,
         reason = "a pass records from the frame's bindings; a params struct only renames the list"
@@ -852,7 +866,7 @@ impl GbufferPass {
             frame,
             block,
             texture_set,
-            depth,
+            [depth, depth],
         );
         encoder.bind_group(MATERIAL_SET, material_set);
         for (index, decal) in decals.iter().take(MAX_DECALS).enumerate() {
@@ -867,7 +881,8 @@ impl GbufferPass {
     }
 
     /// The viewport and the sets every decal draw shares, bound with
-    /// `pipeline`, whose layout all of them share.
+    /// `pipeline`, whose layout all of them share; `depth_set` is set 4's
+    /// depth and second normal.
     #[allow(
         clippy::too_many_arguments,
         reason = "a pass records from the frame's bindings; a params struct only renames the list"
@@ -881,7 +896,7 @@ impl GbufferPass {
         frame: BufferId,
         block: BufferId,
         texture_set: BindGroupId,
-        depth: TextureViewId,
+        depth_set: [TextureViewId; 2],
     ) {
         let frame_set = device.create_transient_bind_group(
             self.decal_first[0],
@@ -897,13 +912,20 @@ impl GbufferPass {
                 },
             ],
         );
+        let [depth, dual_normal] = depth_set.map(BindingResource::Texture);
         let depth_set = device.create_transient_bind_group(
             self.decal_first[0],
             DECAL_DEPTH_SET,
-            &[Binding {
-                binding: 0,
-                resource: BindingResource::Texture(depth),
-            }],
+            &[
+                Binding {
+                    binding: 0,
+                    resource: depth,
+                },
+                Binding {
+                    binding: 1,
+                    resource: dual_normal,
+                },
+            ],
         );
         encoder.set_viewport(Viewport {
             origin: [0.0, 0.0],
