@@ -398,6 +398,10 @@ pub struct VulkanRenderer {
     /// written into it — the same reason the object sets are kept apart.
     material_set: Option<BindGroupId>,
     texture_set: Option<BindGroupId>,
+    /// Whether some loaded material is flagged on the deferred path, kept
+    /// between frames: `None` once a material or a surface shader changes,
+    /// and answered again by the next frame that asks.
+    any_flagged: Option<bool>,
     prepass_material_set: Option<BindGroupId>,
     prepass_texture_set: Option<BindGroupId>,
     /// The same two again for the shadow pass's cutout pipeline. A third copy
@@ -626,7 +630,11 @@ impl VulkanRenderer {
     /// surface swapped for a working surface shader that reads it, flagged
     /// only on the deferred path.
     fn variant_of(&self, material: u32) -> cull::Variant {
-        let deferred = self.deferred();
+        self.variant_on(material, self.deferred())
+    }
+
+    /// `variant_of` as it would be on the deferred path or not.
+    fn variant_on(&self, material: u32, deferred: bool) -> cull::Variant {
         let built_in = self
             .materials
             .get(material as usize)
@@ -634,6 +642,19 @@ impl VulkanRenderer {
                 gpu.built_in_variant(deferred)
             });
         self.surfaces.variant(material, built_in, deferred)
+    }
+
+    /// Whether any loaded material is flagged on the deferred path, whichever
+    /// path is drawn. Asked every deferred frame, and answered by a walk over
+    /// the materials only after a change, since every change clears it.
+    fn any_flagged(&mut self) -> bool {
+        if let Some(any) = self.any_flagged {
+            return any;
+        }
+        let any = (0..self.materials.len() as u32)
+            .any(|material| self.variant_on(material, true).flagged);
+        self.any_flagged = Some(any);
+        any
     }
 
     /// Every material's class, for comparing across a change to `shader`.
@@ -1039,6 +1060,7 @@ impl VulkanRenderer {
             material_buffer: None,
             material_set: None,
             texture_set: None,
+            any_flagged: None,
             prepass_material_set: None,
             prepass_texture_set: None,
             shadow_material_set: None,
@@ -1835,6 +1857,7 @@ impl RenderBackend for VulkanRenderer {
         self.materials.push(forward::to_gpu_material(material));
         self.blends.push(material.blend);
         self.invalidate_material_sets();
+        self.any_flagged = None;
         handle
     }
 
@@ -1853,6 +1876,7 @@ impl RenderBackend for VulkanRenderer {
         if self.variant_of(handle.0) != before {
             self.cull.forget_classes();
         }
+        self.any_flagged = None;
         // The same invalidation an upload does: the buffer and the sets that
         // bind it are rebuilt on the next frame. An edit costs a rebuild per
         // frame while a slider is dragged, and nothing once it is let go.
@@ -1944,6 +1968,7 @@ impl RenderBackend for VulkanRenderer {
         let passes = twin_passes!(self);
         let build = |twin, fragment| passes.build(twin, fragment);
         let handle = self.surfaces.load(&self.device, artifact, &first, &build)?;
+        self.any_flagged = None;
         self.preview_inputs += 1;
         Ok(handle)
     }
@@ -1967,6 +1992,7 @@ impl RenderBackend for VulkanRenderer {
         if self.variants_of(shader) != before {
             self.cull.forget_classes();
         }
+        self.any_flagged = None;
         self.preview_inputs += 1;
         Ok(warnings)
     }
@@ -1985,6 +2011,7 @@ impl RenderBackend for VulkanRenderer {
         if self.variant_of(material.0) != before {
             self.cull.forget_classes();
         }
+        self.any_flagged = None;
         self.preview_inputs += 1;
         Ok(ignored)
     }
@@ -2515,6 +2542,7 @@ impl VulkanRenderer {
             (self.shadow_plan.views.sun > 0 && shadows.is_some_and(|s| s.strength > 0.0))
                 || contact_shadows.enabled,
         );
+        let deferred_flagged = deferred && self.any_flagged();
         self.ensure_graph(FrameConfig {
             color_format: self.backend.format(),
             // The G-buffer is single-sample until it has a multisampled shape
@@ -2606,9 +2634,7 @@ impl VulkanRenderer {
                     .take(crate::gfx::MAX_DECALS)
                     .any(|decal| decal.material.is_some()),
             deferred_prepass: self.camera_split != CameraSplit::Whole,
-            deferred_flagged: deferred
-                && (0..self.materials.len() as u32)
-                    .any(|material| self.variant_of(material).flagged),
+            deferred_flagged,
             detail_depth: deferred && self.deferred_settings.detail_depth,
             deferred_msaa,
             smaa,
@@ -3020,7 +3046,7 @@ impl VulkanRenderer {
                         } else {
                             Twin::Prepass { masked }
                         }),
-                        (deferred && prepassed && !masked && !flagged).then_some(Twin::Prepassed {
+                        (prepassed && !masked && !flagged).then_some(Twin::Prepassed {
                             msaa: deferred_msaa,
                         }),
                         preview,
@@ -3033,6 +3059,7 @@ impl VulkanRenderer {
             let build = |twin, fragment| passes.build(twin, fragment);
             if self.surfaces.ensure(wants, &build) {
                 self.cull.forget_classes();
+                self.any_flagged = None;
                 self.preview_inputs += 1;
             }
         }
@@ -3604,6 +3631,15 @@ impl VulkanRenderer {
             objects.indices,
         ));
 
+        let basepass_frame_set = self.frame.ids.gbuffer.and(frame_uniforms).map(|frame| {
+            if self.config.deferred_msaa {
+                self.gbuffer_msaa.as_ref()
+            } else {
+                self.gbuffer.as_ref()
+            }
+            .expect("a deferred frame builds its basepass")
+            .frame_set(&self.device, frame, decal_block)
+        });
         let record = FrameRecord {
             vk: match &self.backend {
                 Backend::Vulkan(vk) => Some(VkFrame {
@@ -3701,6 +3737,7 @@ impl VulkanRenderer {
             prepass_object_set,
             prepass_material_set,
             prepass_texture_set,
+            basepass_frame_set,
             decal_block,
             decals,
             scene_color,
@@ -4207,6 +4244,9 @@ struct FrameRecord<'a> {
     prepass_object_set: Option<BindGroupId>,
     prepass_material_set: BindGroupId,
     prepass_texture_set: BindGroupId,
+    /// Set 0 of the deferred depth prepass and both basepass nodes, in a
+    /// deferred frame (`GbufferPass::frame_set`).
+    basepass_frame_set: Option<BindGroupId>,
     decal_block: BufferId,
     /// What `decal_block` holds, for the deferred path's draw of each.
     decals: &'a [DecalInstance],
@@ -5461,14 +5501,12 @@ impl FrameRecord<'_> {
                 self.gbuffer
                     .expect("a deferred frame builds its basepass")
                     .record_prepass(
-                        self.device,
                         encoder,
                         self.basepass_draws()
                             .large
                             .expect("the graph scheduled a prepass with nothing large"),
                         self.render_extent,
-                        self.frame_uniforms.unwrap(),
-                        self.decal_block,
+                        self.basepass_frame_set.unwrap(),
                         self.prepass_object_set.unwrap(),
                     );
             }
@@ -5476,13 +5514,11 @@ impl FrameRecord<'_> {
                 self.gbuffer
                     .expect("a deferred frame builds its basepass")
                     .record(
-                        self.device,
                         encoder,
                         self.basepass_draws(),
                         matches!(body, PassBody::BasepassFlagged),
                         self.render_extent,
-                        self.frame_uniforms.unwrap(),
-                        self.decal_block,
+                        self.basepass_frame_set.unwrap(),
                         self.prepass_object_set.unwrap(),
                         self.prepass_material_set,
                         self.prepass_texture_set,

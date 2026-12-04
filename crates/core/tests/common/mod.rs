@@ -446,6 +446,26 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
         ),
         // That pair with the temporal resolve off, so what the two differ in
         // is the samples alone, not the history they were averaged into.
+        // Both scenes with every material's emission, coat and anisotropy
+        // taken off, so the deferred frame has no flagged content and its
+        // lighting clears the emissive target: against each other, they
+        // should differ as `scene.png` and `deferred.png` do, less the neon
+        // and the lobes.
+        (
+            "plain-materials",
+            CaptureSettings {
+                plain_materials: true,
+                ..CaptureSettings::default()
+            },
+        ),
+        (
+            "deferred-plain-materials",
+            CaptureSettings {
+                plain_materials: true,
+                render_path: RenderPath::Deferred,
+                ..CaptureSettings::default()
+            },
+        ),
         (
             "deferred-taa-off",
             CaptureSettings {

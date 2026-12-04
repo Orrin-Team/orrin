@@ -204,6 +204,10 @@ pub struct CaptureSettings {
     /// The leaf cards made to glow green, so a cutout is drawn as
     /// emissive content, which the deferred path draws apart from the rest.
     pub glowing_leaves: bool,
+    /// Every material's emission, clear coat and anisotropy taken off, so no
+    /// material is flagged and the deferred lighting is the first to write
+    /// the emissive target.
+    pub plain_materials: bool,
     /// The way the sun's light travels, or `None` for the scene's own.
     pub sun_direction: Option<glam::Vec3>,
     /// The display curve, or `None` for the scene's own. A scene that names
@@ -288,6 +292,7 @@ impl Default for CaptureSettings {
             restricted_sun: false,
             decal_material: false,
             glowing_leaves: false,
+            plain_materials: false,
             sun_direction: None,
             tone_curve: None,
             exposure_compensation: 0.0,
@@ -400,6 +405,9 @@ pub fn prepare(world: &mut World, renderer: &mut VulkanRenderer, settings: &Capt
     }
     if settings.glowing_leaves {
         light_leaves(world, renderer);
+    }
+    if settings.plain_materials {
+        plain_materials(world, renderer);
     }
     if let Some(direction) = settings.sun_direction {
         turn_sun(world, direction);
@@ -590,6 +598,21 @@ fn light_leaves(world: &World, renderer: &mut VulkanRenderer) {
         .material;
     material.emissive = glam::Vec3::new(8.0, 30.0, 4.0);
     renderer.update_material(foliage, &material);
+}
+
+fn plain_materials(world: &World, renderer: &mut VulkanRenderer) {
+    use crate::gfx::RenderBackend;
+    let previews = world.resource::<crate::scene::AssetPreviews>();
+    for (_, handle) in world.resource::<crate::scene::Assets>().materials() {
+        let Some(preview) = previews.material(handle) else {
+            continue;
+        };
+        let mut material = preview.material;
+        material.emissive = glam::Vec3::ZERO;
+        material.clearcoat = 0.0;
+        material.anisotropy = 0.0;
+        renderer.update_material(handle, &material);
+    }
 }
 
 fn refinish_sweep(world: &World, renderer: &mut VulkanRenderer) {

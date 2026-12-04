@@ -720,23 +720,17 @@ impl GbufferPass {
     }
 
     /// Draw the large half's unmasked, unflagged commands into the
-    /// basepass's depth alone. The sets are the basepass's first two, since the transform is
-    /// all it reads.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "a pass records from the frame's bindings; a params struct only renames the list"
-    )]
+    /// basepass's depth alone. The sets are the basepass's first two, since
+    /// the transform is all it reads; `frame_set` is
+    /// [`frame_set`](Self::frame_set)'s.
     pub(super) fn record_prepass(
         &self,
-        device: &Device,
         encoder: &mut Encoder,
         large: Draws<'_>,
         extent: [u32; 2],
-        frame: BufferId,
-        decals: BufferId,
+        frame_set: BindGroupId,
         object_set: BindGroupId,
     ) {
-        let frame_set = self.frame_set(device, frame, decals);
         encoder.set_viewport(Viewport {
             origin: [0.0, 0.0],
             extent: [extent[0] as f32, extent[1] as f32],
@@ -754,7 +748,16 @@ impl GbufferPass {
         }
     }
 
-    fn frame_set(&self, device: &Device, frame: BufferId, decals: BufferId) -> BindGroupId {
+    /// Set 0 of the depth prepass and both basepass nodes: `frame` the
+    /// prepass's camera block and `decals` the block its layout holds beside
+    /// it, which they leave unread. Built once a frame for the three, since a
+    /// transient set is a handful of allocations each.
+    pub(super) fn frame_set(
+        &self,
+        device: &Device,
+        frame: BufferId,
+        decals: BufferId,
+    ) -> BindGroupId {
         device.create_transient_bind_group(
             self.pipeline,
             0,
@@ -775,8 +778,7 @@ impl GbufferPass {
     /// the renderer built for the prepass, in the draft's order: the large
     /// cutouts, the small surfaces and then the small cutouts, each tested and
     /// written as nearer, and last what the prepass drew, under an equal test.
-    /// `frame` is the prepass's camera block and `decals` the block its layout
-    /// holds beside it, which the basepass leaves unread.
+    /// `frame_set` is [`frame_set`](Self::frame_set)'s.
     ///
     /// Unflagged content alone, or with `flagged` the flagged content alone,
     /// which no prepass drew: its cutouts and then the rest, each nearer.
@@ -786,20 +788,16 @@ impl GbufferPass {
     )]
     pub(super) fn record(
         &self,
-        device: &Device,
         encoder: &mut Encoder,
         draws: BasepassDraws<'_>,
         flagged: bool,
         extent: [u32; 2],
-        frame: BufferId,
-        decals: BufferId,
+        frame_set: BindGroupId,
         object_set: BindGroupId,
         material_set: BindGroupId,
         texture_set: BindGroupId,
         surfaces: Surfaces<'_>,
     ) {
-        let frame_set = self.frame_set(device, frame, decals);
-
         encoder.set_viewport(Viewport {
             origin: [0.0, 0.0],
             extent: [extent[0] as f32, extent[1] as f32],
