@@ -85,7 +85,7 @@ use crate::scene::{
     BloomSettings, Camera, ContactShadowSettings, CpuMesh, DofSettings, EnvironmentSettings,
     FogSettings, HdrSettings, MaterialHandle, MeshHandle, MotionBlurSettings, PresentSettings,
     RefractionSettings, ShadowSettings, SsaoSettings, SsrSettings, SubsurfaceSettings, TaaSettings,
-    TransparencySettings,
+    ToneCurve, TransparencySettings,
 };
 
 use self::contact_shadows::ContactShadowPass;
@@ -1658,6 +1658,7 @@ impl VulkanRenderer {
         overlay: Option<&OverlayFrame>,
         lighting: &SceneLighting,
         environment: &EnvironmentSettings,
+        curve: ToneCurve,
     ) -> Option<(material_preview::Viewer, PreviewRequest)> {
         let subjects = overlay?.material_previews;
         let known = |subject: &material_preview::Subject| {
@@ -1681,6 +1682,7 @@ impl VulkanRenderer {
             let side = material_preview::SIZE * material_preview::SUPERSAMPLE;
             Some(PreviewRequest {
                 subject,
+                curve,
                 exposure: material_preview::exposure(
                     &rig,
                     &irradiance,
@@ -1704,6 +1706,7 @@ impl VulkanRenderer {
                 .is_some_and(|request| pass.due(viewer, &request.key(self.preview_inputs)))
         });
         let viewer = pass.choose(due)?;
+        pass.build_curve(&self.device, curve);
         Some((viewer, requests[viewer as usize].take()?))
     }
 
@@ -2458,9 +2461,14 @@ impl VulkanRenderer {
             }
         }
 
+        let curve = hdr.curve.resolve(if self.deferred() {
+            crate::scene::RenderPath::Deferred
+        } else {
+            crate::scene::RenderPath::ForwardPlus
+        });
         // Decided before the graph is, because whether the sphere is redrawn is
         // part of the frame's structure.
-        let preview = self.preview_request(overlay, lighting, environment);
+        let preview = self.preview_request(overlay, lighting, environment, curve);
         let preview_due = preview.is_some();
 
         // Laid out before the graph is declared, because whether anything casts
@@ -2853,11 +2861,6 @@ impl VulkanRenderer {
         self.ssao.power = ssao.power;
         self.hdr.manual_exposure = hdr.manual_exposure();
         self.hdr.auto_exposure = hdr.auto_exposure;
-        let curve = hdr.curve.resolve(if deferred {
-            crate::scene::RenderPath::Deferred
-        } else {
-            crate::scene::RenderPath::ForwardPlus
-        });
         self.hdr.set_curve(&self.device, curve);
         if let Some(smaa) = &mut self.smaa {
             smaa.build_curve(&self.device, curve);
@@ -3137,6 +3140,7 @@ impl VulkanRenderer {
                         .zip(surfaces.group(twin)),
                     view_proj: camera.projection(1.0) * camera.view(),
                     exposure: request.exposure,
+                    curve: request.curve,
                 })
             }
             _ => None,
@@ -4295,6 +4299,7 @@ struct PreviewRequest {
     subject: material_preview::Subject,
     lighting: forward::PreviewLighting,
     exposure: f32,
+    curve: ToneCurve,
 }
 
 impl PreviewRequest {
@@ -4302,6 +4307,7 @@ impl PreviewRequest {
         material_preview::Key {
             material: self.subject.material,
             orbit: self.subject.orbit,
+            curve: self.curve,
             generation,
             lighting: self.lighting.bytes(),
         }
@@ -6126,12 +6132,7 @@ impl FrameRecord<'_> {
                     .ids
                     .material_preview
                     .expect("a preview resolve without its targets");
-                pass.record_resolve(
-                    self.device,
-                    encoder,
-                    self.table.texture(ids.hdr),
-                    frame.exposure,
-                );
+                pass.record_resolve(self.device, encoder, self.table.texture(ids.hdr), frame);
             }
             PassBody::SsrHiz
             | PassBody::SsrSource

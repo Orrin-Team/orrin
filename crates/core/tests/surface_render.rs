@@ -37,7 +37,7 @@ use orrin_core::scene::{
     AmbientLight, BloomSettings, Camera, ContactShadowSettings, CpuMesh, DofSettings,
     EnvironmentSettings, FogSettings, HdrSettings, MaterialBlends, MaterialHandle, MeshBounds,
     MotionBlurSettings, RefractionSettings, SsaoSettings, SsrSettings, SubsurfaceSettings,
-    TaaSettings, Transform, TransparencySettings,
+    TaaSettings, ToneCurveChoice, Transform, TransparencySettings,
 };
 use orrin_ecs::World;
 
@@ -816,7 +816,7 @@ fn the_preview_shows_the_function(make: fn([u32; 2]) -> VulkanRenderer, backend:
         roughness: 0.6,
         ..Material::default()
     });
-    let preview = |renderer: &mut VulkanRenderer| {
+    let preview = |renderer: &mut VulkanRenderer, hdr: &HdrSettings| {
         let overlay = orrin_core::gfx::vulkan::OverlayFrame {
             material_previews: [
                 Some(Subject {
@@ -846,7 +846,7 @@ fn the_preview_shows_the_function(make: fn([u32; 2]) -> VulkanRenderer, backend:
             &MotionBlurSettings::default(),
             &DofSettings::default(),
             &BloomSettings::default(),
-            &HdrSettings::default(),
+            hdr,
             &EnvironmentSettings::default(),
             &FogSettings::default(),
             1.0 / 60.0,
@@ -863,12 +863,13 @@ fn the_preview_shows_the_function(make: fn([u32; 2]) -> VulkanRenderer, backend:
         let at = ((side / 2 * side + side / 2) * 4) as usize;
         [pixels[at], pixels[at + 1], pixels[at + 2]]
     };
-    let red = preview(&mut renderer);
+    let aces = HdrSettings::default();
+    let red = preview(&mut renderer, &aces);
     let shader = renderer.load_surface_shader(&compiled(GREEN)).unwrap();
     renderer
         .set_material_surface(clay, Some((shader, &[])))
         .unwrap();
-    let green = preview(&mut renderer);
+    let green = preview(&mut renderer, &aces);
     let side = orrin_core::gfx::vulkan::material_preview::SIZE;
     save(&green, [side, side], &format!("{backend}-preview"));
     let [r, g, b] = centre(&green);
@@ -878,6 +879,22 @@ fn the_preview_shows_the_function(make: fn([u32; 2]) -> VulkanRenderer, backend:
         [r, g, b]
     );
     assert!(g > 2 * r.max(b), "{backend}: the sphere shows the function");
+    // The same sphere under the other curve, for the captures: it is redrawn
+    // because the curve changed, and through the curve's own resolve.
+    let gran_turismo = HdrSettings {
+        curve: ToneCurveChoice::GranTurismo,
+        ..HdrSettings::default()
+    };
+    let graded = preview(&mut renderer, &gran_turismo);
+    save(&graded, [side, side], &format!("{backend}-preview-gt"));
+    println!(
+        "{backend}: preview centre under Gran Turismo {:?}",
+        centre(&graded)
+    );
+    assert_ne!(
+        green, graded,
+        "{backend}: a change of curve redraws the preview"
+    );
 }
 
 /// The forward pass's other attachment shapes — four samples, the subsurface
