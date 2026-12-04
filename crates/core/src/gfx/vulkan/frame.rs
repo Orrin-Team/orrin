@@ -608,6 +608,9 @@ pub struct FrameIds {
     /// Whether flagged content draws after the basepass, clearing the
     /// emissive target, which the lighting otherwise clears.
     pub deferred_flagged: bool,
+    /// Whether the basepass attaches the second normal, which it does only
+    /// for the decals that read it.
+    pub deferred_decals: bool,
     /// The specular light the deferred lighting writes beside the diffuse it
     /// adds onto the G-buffer's emissive.
     pub deferred_specular: Option<ResourceId>,
@@ -1960,6 +1963,7 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
 
     let deferred_prepass = config.deferred_prepass && gbuffer.is_some();
     let deferred_flagged = config.deferred_flagged && gbuffer.is_some();
+    let deferred_decals = config.decals && gbuffer.is_some();
     match (prepass, gbuffer) {
         (Some(prepass), None) => {
             let id = indirect(
@@ -2012,7 +2016,7 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
                 .build();
                 record(id, PassBody::DeferredPrepassMotion, &mut bodies);
             }
-            let id = indirect(
+            let basepass = indirect(
                 builder
                     .pass("basepass", PassKind::Inline)
                     .arena(skin, ArenaRead::Prepass)
@@ -2023,10 +2027,17 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
             .access(drawn.velocity, Access::ColorAttachment)
             .access(drawn.normal, Access::ColorAttachment)
             .access(drawn.albedo, Access::ColorAttachment)
-            .access(drawn.surface, Access::ColorAttachment)
-            .access(drawn.dual_normal, Access::ColorAttachment)
-            .access(drawn.depth, Access::DepthAttachment)
-            .build();
+            .access(drawn.surface, Access::ColorAttachment);
+            // The second normal only for the decals, which fade by an
+            // unflagged surface's normal there; nothing else reads it of one.
+            let basepass = if deferred_decals {
+                basepass.access(drawn.dual_normal, Access::ColorAttachment)
+            } else {
+                basepass
+            };
+            let id = basepass
+                .access(drawn.depth, Access::DepthAttachment)
+                .build();
             record(id, PassBody::Basepass, &mut bodies);
 
             // The draft's basepass step 5/5: flagged content over what the
@@ -2608,8 +2619,12 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
                 .access(lit.depth, Access::Sampled)
                 .access(lit.normal, Access::Sampled)
                 .access(lit.albedo, Access::Sampled)
-                .access(lit.surface, Access::Sampled)
-                .access(lit.dual_normal, Access::Sampled);
+                .access(lit.surface, Access::Sampled);
+            // Read only for the coat and anisotropy, which are flagged; a
+            // frame where nothing writes it binds a stand-in.
+            if deferred_decals || deferred_flagged {
+                lighting = lighting.access(lit.dual_normal, Access::Sampled);
+            }
             if let Some(ssao) = ssao {
                 lighting = lighting.access(ssao.ao, Access::Sampled);
             }
@@ -3939,6 +3954,7 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
             gbuffer,
             deferred_prepass,
             deferred_flagged,
+            deferred_decals,
             deferred_specular,
             shadow_mask,
             shadow_mask_stencil,

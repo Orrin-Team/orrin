@@ -78,10 +78,13 @@ pub(super) enum Twin {
     /// The deferred path's basepass, which draws in the prepass's place, at
     /// one sample or at two; `flagged` its node for flagged content, with
     /// the emissive target and the second direction (`vulkan::gbuffer`).
+    /// `second_normal` says the pipeline attaches the second normal, which
+    /// a flagged one always does and an unflagged one in a frame with decals.
     Basepass {
         masked: bool,
         msaa: bool,
         flagged: bool,
+        second_normal: bool,
     },
     /// The basepass's draw of what its depth prepass drew, under an equal
     /// test, or with `flagged` `basepass_flagged`'s of what its motion
@@ -90,6 +93,7 @@ pub(super) enum Twin {
     Prepassed {
         msaa: bool,
         flagged: bool,
+        second_normal: bool,
     },
     Transparency,
     Refraction,
@@ -134,15 +138,18 @@ impl Twin {
                 masked: false,
                 msaa: false,
                 flagged: true,
+                ..
             }
             | Twin::Prepassed {
                 msaa: false,
                 flagged: true,
+                ..
             } => ShaderId::GbufferFrag,
             Twin::Basepass {
                 masked: true,
                 msaa: false,
                 flagged: true,
+                ..
             } => ShaderId::GbufferFragMasked,
             Twin::Basepass {
                 msaa: true,
@@ -152,30 +159,65 @@ impl Twin {
             | Twin::Prepassed {
                 msaa: true,
                 flagged: true,
+                ..
             } => ShaderId::GbufferFragMsaa,
             Twin::Basepass {
                 masked: false,
                 msaa: false,
                 flagged: false,
+                second_normal: true,
             }
             | Twin::Prepassed {
                 msaa: false,
                 flagged: false,
+                second_normal: true,
             } => ShaderId::GbufferFragMain,
             Twin::Basepass {
                 masked: true,
                 msaa: false,
                 flagged: false,
+                second_normal: true,
             } => ShaderId::GbufferFragMainMasked,
             Twin::Basepass {
                 msaa: true,
                 flagged: false,
+                second_normal: true,
                 ..
             }
             | Twin::Prepassed {
                 msaa: true,
                 flagged: false,
+                second_normal: true,
             } => ShaderId::GbufferFragMainMsaa,
+            // In a frame without decals, the variant with no second normal.
+            Twin::Basepass {
+                masked: false,
+                msaa: false,
+                flagged: false,
+                second_normal: false,
+            }
+            | Twin::Prepassed {
+                msaa: false,
+                flagged: false,
+                second_normal: false,
+            } => ShaderId::GbufferFragMainFour,
+            Twin::Basepass {
+                masked: true,
+                msaa: false,
+                flagged: false,
+                second_normal: false,
+            } => ShaderId::GbufferFragMainFourMasked,
+            Twin::Basepass {
+                msaa: true,
+                flagged: false,
+                second_normal: false,
+                ..
+            }
+            | Twin::Prepassed {
+                msaa: true,
+                flagged: false,
+                second_normal: false,
+            } => ShaderId::GbufferFragMainFourMsaa,
             Twin::Transparency => ShaderId::OitFrag,
             Twin::Refraction => ShaderId::RefractionFrag,
             Twin::MaterialPreview { masked: false } => ShaderId::ForwardFrag,
@@ -630,15 +672,20 @@ mod tests {
         ];
         for msaa in [false, true] {
             for flagged in [false, true] {
-                twins.push(Twin::Prepassed { msaa, flagged });
-            }
-            for masked in [false, true] {
-                for flagged in [false, true] {
-                    twins.push(Twin::Basepass {
-                        masked,
+                for second_normal in [false, true] {
+                    twins.push(Twin::Prepassed {
                         msaa,
                         flagged,
+                        second_normal,
                     });
+                    for masked in [false, true] {
+                        twins.push(Twin::Basepass {
+                            masked,
+                            msaa,
+                            flagged,
+                            second_normal,
+                        });
+                    }
                 }
             }
             for subsurface in [false, true] {
@@ -681,6 +728,7 @@ mod tests {
                     masked: true,
                     msaa: true,
                     flagged,
+                    second_normal: true,
                 }
                 .variant(),
                 plain,

@@ -348,18 +348,22 @@ pub(super) fn rendering_info(
                 .expect("a basepass without its G-buffer");
             let depth = images.texture(gbuffer.depth);
             let velocity = images.texture(gbuffer.velocity);
+            let mut colors = Vec::with_capacity(5);
+            colors.extend([
+                if ids.deferred_flagged {
+                    drawn_over(velocity)
+                } else {
+                    cleared(velocity, [0.0; 4])
+                },
+                cleared(images.texture(gbuffer.normal), [0.5, 0.5, 1.0, 0.0]),
+                cleared(images.texture(gbuffer.albedo), [0.0; 4]),
+                cleared(images.texture(gbuffer.surface), [0.0; 4]),
+            ]);
+            if ids.deferred_decals {
+                colors.push(written_where_read(images.texture(gbuffer.dual_normal)));
+            }
             RenderTargets {
-                colors: vec![
-                    if ids.deferred_flagged {
-                        drawn_over(velocity)
-                    } else {
-                        cleared(velocity, [0.0; 4])
-                    },
-                    cleared(images.texture(gbuffer.normal), [0.5, 0.5, 1.0, 0.0]),
-                    cleared(images.texture(gbuffer.albedo), [0.0; 4]),
-                    cleared(images.texture(gbuffer.surface), [0.0; 4]),
-                    written_where_read(images.texture(gbuffer.dual_normal)),
-                ],
+                colors,
                 depth: Some(if ids.deferred_prepass || ids.deferred_flagged {
                     depth_drawn_over(depth)
                 } else {
@@ -367,7 +371,10 @@ pub(super) fn rendering_info(
                 }),
             }
         }
-        // Over what the basepass left, but the emissive, cleared as above.
+        // Over what the basepass left, but the emissive, cleared as above, and
+        // the second normal where the basepass did not attach it, cleared to
+        // a normal facing the camera: the kind in its alpha is then never a
+        // direction, whatever reads an unflagged pixel of it.
         PassBody::BasepassFlagged => {
             let gbuffer = ids
                 .drawn_gbuffer()
@@ -379,7 +386,11 @@ pub(super) fn rendering_info(
                     drawn_over(images.texture(gbuffer.albedo)),
                     drawn_over(images.texture(gbuffer.surface)),
                     cleared(images.texture(gbuffer.emissive), [0.0; 4]),
-                    drawn_over(images.texture(gbuffer.dual_normal)),
+                    if ids.deferred_decals {
+                        drawn_over(images.texture(gbuffer.dual_normal))
+                    } else {
+                        cleared(images.texture(gbuffer.dual_normal), [0.5, 0.5, 1.0, 0.0])
+                    },
                 ],
                 depth: Some(depth_drawn_over(images.texture(gbuffer.depth))),
             }

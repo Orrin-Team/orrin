@@ -6392,7 +6392,6 @@
   ! gbuffer_normal Undefined->ColorAttachmentOptimal src TopOfPipe/- dst ColorAttachmentOutput/ColorAttachmentRead|ColorAttachmentWrite
   ! gbuffer_albedo Undefined->ColorAttachmentOptimal src TopOfPipe/- dst ColorAttachmentOutput/ColorAttachmentRead|ColorAttachmentWrite
   ! gbuffer_surface Undefined->ColorAttachmentOptimal src TopOfPipe/- dst ColorAttachmentOutput/ColorAttachmentRead|ColorAttachmentWrite
-  ! gbuffer_dual_normal Undefined->ColorAttachmentOptimal src TopOfPipe/- dst ColorAttachmentOutput/ColorAttachmentRead|ColorAttachmentWrite
   ! prepass_depth Undefined->DepthStencilAttachmentOptimal src TopOfPipe/- dst EarlyFragmentTests|LateFragmentTests/DepthStencilAttachmentRead|DepthStencilAttachmentWrite
      object_transforms StorageRead
      instance_index StorageRead
@@ -6401,7 +6400,6 @@
      gbuffer_normal ColorAttachment
      gbuffer_albedo ColorAttachment
      gbuffer_surface ColorAttachment
-     gbuffer_dual_normal ColorAttachment
      prepass_depth DepthAttachment
 04 pass deferred_resolve [Inline]
   ! prepass_depth DepthStencilAttachmentOptimal->ShaderReadOnlyOptimal src EarlyFragmentTests|LateFragmentTests/DepthStencilAttachmentRead|DepthStencilAttachmentWrite dst VertexShader|FragmentShader|ComputeShader/ShaderSampledRead
@@ -6431,7 +6429,6 @@
      gbuffer_surface Sampled
      gbuffer_depth StencilAttachment
 08 pass deferred_lighting [Inline]
-  ! gbuffer_dual_normal ColorAttachmentOptimal->ShaderReadOnlyOptimal src ColorAttachmentOutput/ColorAttachmentRead|ColorAttachmentWrite dst VertexShader|FragmentShader|ComputeShader/ShaderSampledRead
   ! ssao_ao ColorAttachmentOptimal->ShaderReadOnlyOptimal src ColorAttachmentOutput/ColorAttachmentRead|ColorAttachmentWrite dst VertexShader|FragmentShader|ComputeShader/ShaderSampledRead
   ! gbuffer_emissive Undefined->ColorAttachmentOptimal src TopOfPipe/- dst ColorAttachmentOutput/ColorAttachmentRead|ColorAttachmentWrite
   ! deferred_specular Undefined->ColorAttachmentOptimal src TopOfPipe/- dst ColorAttachmentOutput/ColorAttachmentRead|ColorAttachmentWrite
@@ -6440,7 +6437,6 @@
      gbuffer_normal Sampled
      gbuffer_albedo Sampled
      gbuffer_surface Sampled
-     gbuffer_dual_normal Sampled
      ssao_ao Sampled
      gbuffer_emissive ColorAttachment
      deferred_specular ColorAttachment

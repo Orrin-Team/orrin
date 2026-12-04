@@ -59,6 +59,19 @@
 //! targets are 36 bytes a pixel, within the eight attachments Vulkan and
 //! Metal offer and the 64 bytes an Apple GPU's tile memory holds per pixel.
 //!
+//! Only the decals read an unflagged surface's second normal, so the basepass
+//! attaches it only in a frame with decals, and otherwise writes the draft's
+//! four targets through the `ORRIN_GBUFFER_FOUR` variants, which have no
+//! output for it. Not the one MAIN shader for both with that output left
+//! unattached: Vulkan discards it, but the validation layer warns of it on
+//! every draw and Metal's handling of it is its own; the price is three more
+//! manifest rows and three more variants in every surface shader's artifact.
+//! Flagged content writes it either way, and
+//! where the basepass did not, clears it first to a normal facing the camera,
+//! whose kind is never a direction. A frame with neither has no writer, and
+//! the lighting, which reads it only for the coat and anisotropy, binds the
+//! normal in its place.
+//!
 //! **The basepass** draws what the prepass would: the same vertex shader (with
 //! the light channels passed on), the same surface reading, the same
 //! unmasked-then-masked draws of the cull's commands, through the prepass's
@@ -468,6 +481,9 @@ struct Shape {
     /// The two above for unflagged content.
     main: ShaderId,
     main_masked: ShaderId,
+    /// The same without the second normal, for a frame without decals.
+    four: ShaderId,
+    four_masked: ShaderId,
     decal: ShaderId,
     decal_id: ShaderId,
 }
@@ -481,6 +497,8 @@ const ONE_SAMPLE: Shape = Shape {
     masked: ShaderId::GbufferFragMasked,
     main: ShaderId::GbufferFragMain,
     main_masked: ShaderId::GbufferFragMainMasked,
+    four: ShaderId::GbufferFragMainFour,
+    four_masked: ShaderId::GbufferFragMainFourMasked,
     decal: ShaderId::GbufferDecalFrag,
     decal_id: ShaderId::GbufferDecalFragId,
 };
@@ -494,18 +512,22 @@ const TWO_SAMPLES: Shape = Shape {
     masked: ShaderId::GbufferFragMsaa,
     main: ShaderId::GbufferFragMainMsaa,
     main_masked: ShaderId::GbufferFragMainMsaa,
+    four: ShaderId::GbufferFragMainFourMsaa,
+    four_masked: ShaderId::GbufferFragMainFourMsaa,
     decal: ShaderId::GbufferDecalFragMsaa,
     decal_id: ShaderId::GbufferDecalFragIdMsaa,
 };
 
 /// The basepass pipeline, built-in or a surface shader's twin of it; a
 /// `masked` one is two-sided, for the reason the prepass has its own pair,
-/// and a `flagged` one writes every target.
+/// and a `flagged` one writes every target. An unflagged one writes the main
+/// four, and the second normal as well where `second_normal`.
 fn pipeline_desc(
     shape: &'static Shape,
     fragment: crate::gfx::rhi::ShaderRef,
     masked: bool,
     flagged: bool,
+    second_normal: bool,
 ) -> GraphicsPipelineDesc<'static> {
     // At two samples a cutout spends them by the coverage its shader writes
     // into the velocity's reserved alpha, which is masked off the target so
@@ -513,8 +535,10 @@ fn pipeline_desc(
     let coverage = masked && shape.samples != SampleCount::Sample1;
     let color_formats: &'static [Format] = if flagged {
         shape.color_formats
-    } else {
+    } else if second_normal {
         shape.main_formats
+    } else {
+        &shape.main_formats[..4]
     };
     GraphicsPipelineDesc {
         vertex: ShaderId::GbufferVert.into(),
@@ -570,11 +594,13 @@ fn flag_regions(view: Option<Draws<'_>>, flagged: bool) -> impl Iterator<Item = 
 
 pub(super) struct GbufferPass {
     shape: &'static Shape,
-    pipeline: PipelineId,
+    /// The three below are indexed by whether they attach the second normal,
+    /// which only a frame with decals does.
+    pipeline: [PipelineId; 2],
     /// Two-sided with a cut, or at two samples with alpha to coverage.
-    masked_pipeline: PipelineId,
+    masked_pipeline: [PipelineId; 2],
     /// The unmasked pipeline under [`PREPASSED_DEPTH`].
-    prepassed: PipelineId,
+    prepassed: [PipelineId; 2],
     /// The first two for flagged content, writing every target.
     flagged: [PipelineId; 2],
     /// The third for flagged content, but for the velocity.
@@ -605,10 +631,10 @@ impl GbufferPass {
     /// first frame drawn at it.
     pub fn new(device: &Device, prepass: &GeometryPrepass, msaa: bool) -> Self {
         let shape = if msaa { &TWO_SAMPLES } else { &ONE_SAMPLE };
-        let pipeline = |fragment: ShaderId, masked, flagged| {
+        let pipeline = |fragment: ShaderId, masked, flagged, second_normal| {
             device.create_graphics_pipeline(&GraphicsPipelineDesc {
                 layout_from: Some(prepass.layout_source()),
-                ..pipeline_desc(shape, fragment.into(), masked, flagged)
+                ..pipeline_desc(shape, fragment.into(), masked, flagged, second_normal)
             })
         };
         let resolve_desc = |fragment, formats, depth_format| GraphicsPipelineDesc {
@@ -684,33 +710,45 @@ impl GbufferPass {
             color_formats: &[],
             vertex_streams: &[PositionVertex::STREAM],
             layout_from: Some(prepass.layout_source()),
-            ..pipeline_desc(shape, ShaderId::ShadowFrag.into(), false, false)
+            ..pipeline_desc(shape, ShaderId::ShadowFrag.into(), false, false, false)
         });
         let motion = device.create_graphics_pipeline(&GraphicsPipelineDesc {
             vertex: ShaderId::GbufferVertMotion.into(),
             color_formats: &[VELOCITY_FORMAT],
             vertex_streams: &[PositionVertex::STREAM],
             layout_from: Some(prepass.layout_source()),
-            ..pipeline_desc(shape, ShaderId::GbufferMotionFrag.into(), false, false)
+            ..pipeline_desc(
+                shape,
+                ShaderId::GbufferMotionFrag.into(),
+                false,
+                false,
+                false,
+            )
         });
         Self {
             shape,
-            pipeline: pipeline(shape.main, false, false),
-            masked_pipeline: pipeline(shape.main_masked, true, false),
-            prepassed: device.create_graphics_pipeline(&GraphicsPipelineDesc {
-                layout_from: Some(prepass.layout_source()),
-                depth_test: Some(PREPASSED_DEPTH),
-                ..pipeline_desc(shape, shape.main.into(), false, false)
-            }),
+            pipeline: [(shape.four, false), (shape.main, true)]
+                .map(|(fragment, second_normal)| pipeline(fragment, false, false, second_normal)),
+            masked_pipeline: [(shape.four_masked, false), (shape.main_masked, true)]
+                .map(|(fragment, second_normal)| pipeline(fragment, true, false, second_normal)),
+            prepassed: [(shape.four, false), (shape.main, true)].map(
+                |(fragment, second_normal)| {
+                    device.create_graphics_pipeline(&GraphicsPipelineDesc {
+                        layout_from: Some(prepass.layout_source()),
+                        depth_test: Some(PREPASSED_DEPTH),
+                        ..pipeline_desc(shape, fragment.into(), false, false, second_normal)
+                    })
+                },
+            ),
             flagged: [
-                pipeline(shape.basepass, false, true),
-                pipeline(shape.masked, true, true),
+                pipeline(shape.basepass, false, true, true),
+                pipeline(shape.masked, true, true, true),
             ],
             flagged_prepassed: device.create_graphics_pipeline(&GraphicsPipelineDesc {
                 layout_from: Some(prepass.layout_source()),
                 depth_test: Some(PREPASSED_DEPTH),
                 color_writes: ColorWrites::Masked(&PREPASSED_FLAGGED_WRITES),
-                ..pipeline_desc(shape, shape.basepass.into(), false, true)
+                ..pipeline_desc(shape, shape.basepass.into(), false, true, true)
             }),
             depth,
             motion,
@@ -744,14 +782,16 @@ impl GbufferPass {
         masked: bool,
         prepassed: bool,
         flagged: bool,
+        second_normal: bool,
         fragment: crate::gfx::rhi::ShaderModuleId,
     ) -> Result<PipelineId, String> {
+        let with = usize::from(second_normal);
         let built_in = match (flagged, masked) {
             (true, masked) => self.flagged[usize::from(masked)],
-            (false, true) => self.masked_pipeline,
-            (false, false) => self.pipeline,
+            (false, true) => self.masked_pipeline[with],
+            (false, false) => self.pipeline[with],
         };
-        let desc = pipeline_desc(self.shape, fragment.into(), masked, flagged);
+        let desc = pipeline_desc(self.shape, fragment.into(), masked, flagged, second_normal);
         device.try_create_graphics_pipeline(&GraphicsPipelineDesc {
             layout_prefix_from: Some((built_in, PREPASS_SETS)),
             depth_test: if prepassed {
@@ -840,7 +880,7 @@ impl GbufferPass {
         decals: BufferId,
     ) -> BindGroupId {
         device.create_transient_bind_group(
-            self.pipeline,
+            self.pipeline[1],
             0,
             &[
                 Binding {
@@ -861,9 +901,11 @@ impl GbufferPass {
     /// written as nearer, and last what the prepass drew, under an equal test.
     /// `frame_set` is [`frame_set`](Self::frame_set)'s.
     ///
-    /// Unflagged content alone, or with `flagged` the flagged content alone:
-    /// its cutouts, nearer, and then the rest, which the motion prepass drew,
-    /// under the equal test with the velocity left as that wrote it.
+    /// Unflagged content alone, into the second normal too where
+    /// `second_normal`, or with `flagged` the flagged content alone, into
+    /// every target: its cutouts, nearer, and then the rest, which the motion
+    /// prepass drew, under the equal test with the velocity left as that
+    /// wrote it.
     #[allow(
         clippy::too_many_arguments,
         reason = "a pass records from the frame's bindings; a params struct only renames the list"
@@ -873,6 +915,7 @@ impl GbufferPass {
         encoder: &mut Encoder,
         draws: BasepassDraws<'_>,
         flagged: bool,
+        second_normal: bool,
         extent: [u32; 2],
         frame_set: BindGroupId,
         object_set: BindGroupId,
@@ -897,18 +940,25 @@ impl GbufferPass {
         encoder.bind_geometry(false);
 
         let msaa = self.shape.samples != SampleCount::Sample1;
+        let second_normal = flagged || second_normal;
+        let with = usize::from(second_normal);
         let draw = |encoder: &mut Encoder, region: DrawRegion, prepassed: bool| {
             let masked = region.variant.masked;
             let twin = match region.variant.surface {
                 Surface::Custom(slot) => surfaces.for_slot(
                     slot,
                     if prepassed {
-                        Twin::Prepassed { msaa, flagged }
+                        Twin::Prepassed {
+                            msaa,
+                            flagged,
+                            second_normal,
+                        }
                     } else {
                         Twin::Basepass {
                             masked,
                             msaa,
                             flagged,
+                            second_normal,
                         }
                     },
                 ),
@@ -926,11 +976,11 @@ impl GbufferPass {
                     } else if flagged {
                         self.flagged[usize::from(masked)]
                     } else if prepassed {
-                        self.prepassed
+                        self.prepassed[with]
                     } else if masked {
-                        self.masked_pipeline
+                        self.masked_pipeline[with]
                     } else {
-                        self.pipeline
+                        self.pipeline[with]
                     },
                 ),
             }

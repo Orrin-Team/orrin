@@ -29,6 +29,9 @@
 //! - `ORRIN_PERF_EMPTY=1` despawns everything with a mesh after the scene is
 //!   built, leaving the camera, the lights and the environment: what the frame
 //!   costs with nothing in it.
+//! - `ORRIN_PERF_DECALS=0` despawns every decal, so the deferred frame takes
+//!   its decal-free shape: no decal nodes, and no second normal from the
+//!   basepass.
 //! - `ORRIN_PERF_SSAO_HALF=0` resolves the occlusion at the full extent, which
 //!   is the pair of numbers the `SsaoSettings::half_resolution` default is
 //!   judged against.
@@ -338,6 +341,16 @@ fn frame_cost() {
             .filter(|&entity| world.has::<MeshHandle>(entity))
             .collect();
         for entity in drawn {
+            world.despawn(entity);
+        }
+    }
+
+    if env_usize("ORRIN_PERF_DECALS", 1) == 0 {
+        let decals: Vec<_> = world
+            .entities()
+            .filter(|&entity| world.has::<orrin_core::scene::Decal>(entity))
+            .collect();
+        for entity in decals {
             world.despawn(entity);
         }
     }

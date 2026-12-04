@@ -13,6 +13,9 @@
 // The `ORRIN_GBUFFER_MAIN` variant is the basepass's for unflagged content
 // (`gfx/vulkan/gbuffer.rs`): no emission and no second direction, so it has
 // no emissive output and its second normal is the next location along.
+// `ORRIN_GBUFFER_FOUR` with it is the same in a frame without decals, the
+// only readers of an unflagged surface's second normal: the draft's four
+// targets and no second-normal output at all.
 
 layout(location = 0) in vec3 v_view_normal;
 layout(location = 1) in vec3 v_view_tangent;
@@ -30,7 +33,9 @@ layout(location = 0) out vec4 f_velocity;
 layout(location = 1) out vec4 f_normal;
 layout(location = 2) out vec4 f_albedo;
 #ifdef ORRIN_GBUFFER_MAIN
+#ifndef ORRIN_GBUFFER_FOUR
 layout(location = 4) out vec4 f_dual_normal;
+#endif
 #else
 layout(location = 4) out vec4 f_emissive;
 layout(location = 5) out vec4 f_dual_normal;
@@ -172,7 +177,9 @@ void main() {
 
     f_normal = gbuffer_encode_normal(view_normal, v_channels);
     f_albedo = vec4(o.albedo, o.roughness);
+#ifndef ORRIN_GBUFFER_FOUR
     f_dual_normal = gbuffer_encode_dual_normal(second, kind);
+#endif
 
     GbufferSurface packed;
     packed.brdf = v_material;

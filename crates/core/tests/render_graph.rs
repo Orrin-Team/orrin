@@ -2039,6 +2039,73 @@ fn a_decals_material_is_cut_in_before_the_stencil_and_the_resolve() {
     );
 }
 
+/// The basepass writes the second normal only for the decals, which fade by
+/// it; flagged content writes it for its own second direction, and is its
+/// first writer in a frame without decals. A frame with neither has no pass
+/// that touches it, so it is not allocated. At one sample and at two.
+#[test]
+fn the_second_normal_is_written_for_decals_and_flagged_content_alone() {
+    use orrin_core::gfx::graph::Access;
+    for msaa in [false, true] {
+        for (decals, flagged, expected) in [
+            (
+                true,
+                true,
+                &[
+                    ("basepass", Access::ColorAttachment),
+                    ("basepass_flagged", Access::ColorAttachment),
+                    ("deferred_decals", Access::Sampled),
+                    ("deferred_lighting", Access::Sampled),
+                ][..],
+            ),
+            (
+                true,
+                false,
+                &[
+                    ("basepass", Access::ColorAttachment),
+                    ("deferred_decals", Access::Sampled),
+                    ("deferred_lighting", Access::Sampled),
+                ][..],
+            ),
+            (
+                false,
+                true,
+                &[
+                    ("basepass_flagged", Access::ColorAttachment),
+                    ("deferred_lighting", Access::Sampled),
+                ][..],
+            ),
+            (false, false, &[][..]),
+        ] {
+            let frame = declare(FrameConfig {
+                deferred: true,
+                decals,
+                deferred_flagged: flagged,
+                deferred_msaa: msaa,
+                ..reference_config(false, true)
+            })
+            .unwrap();
+            let graph = &frame.graph;
+            let second = frame.ids.gbuffer.expect("a deferred frame").dual_normal;
+            let touched: Vec<(&str, Access)> = graph
+                .order()
+                .iter()
+                .flat_map(|&pass| {
+                    graph
+                        .accesses(pass)
+                        .iter()
+                        .filter(move |&&(resource, _)| resource == second)
+                        .map(move |&(_, access)| (graph.pass_name(pass), access))
+                })
+                .collect();
+            assert_eq!(
+                touched, expected,
+                "decals {decals}, flagged {flagged}, msaa {msaa}"
+            );
+        }
+    }
+}
+
 /// Flagged content (the draft's basepass step 5/5) draws in a node of its own
 /// after the basepass and before every reader of the G-buffer, and is the only
 /// geometry that writes the emissive target; the basepass no longer attaches
@@ -3146,8 +3213,10 @@ fn the_deferred_lighting_runs_between_its_inputs_and_the_lit_frames_readers() {
     }
 }
 
-/// The deferred lighting reads the second normal the basepass writes. A
-/// deferred frame that diffuses runs the two blurs between the lighting and
+/// A deferred frame with neither decals nor flagged content leaves the second
+/// normal to nothing: the basepass does not write it and the lighting does
+/// not read it (`the_second_normal_is_written_for_decals_and_flagged_content_alone`
+/// has the frames that do). A deferred frame that diffuses runs the two blurs between the lighting and
 /// the composite, over the diffuse light alone — the emissive target the
 /// lighting added it onto, never the specular — and the composite reads the
 /// second blur's image in its place, with no composite of the diffusion's own
@@ -3182,8 +3251,16 @@ fn the_deferred_diffusion_blurs_the_diffuse_light_between_lighting_and_composite
         .subsurface
         .expect("a deferred frame that diffuses");
 
-    assert!(accesses("basepass").contains(&(gbuffer.dual_normal, Access::ColorAttachment)));
-    assert!(accesses("deferred_lighting").contains(&(gbuffer.dual_normal, Access::Sampled)));
+    for pass in graph.order() {
+        assert!(
+            graph
+                .accesses(*pass)
+                .iter()
+                .all(|&(resource, _)| resource != gbuffer.dual_normal),
+            "{} touches the second normal",
+            graph.pass_name(*pass)
+        );
+    }
 
     assert!(!order.contains(&"subsurface_composite"), "{order:?}");
     assert!(sss.output.is_none());

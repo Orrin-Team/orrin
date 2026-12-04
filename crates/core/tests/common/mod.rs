@@ -466,6 +466,25 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
                 ..CaptureSettings::default()
             },
         ),
+        // And with the decals off too: a deferred frame with neither, whose
+        // second normal nothing writes or reads.
+        (
+            "plain-materials-no-decals",
+            CaptureSettings {
+                plain_materials: true,
+                decals: false,
+                ..CaptureSettings::default()
+            },
+        ),
+        (
+            "deferred-plain-materials-no-decals",
+            CaptureSettings {
+                plain_materials: true,
+                decals: false,
+                render_path: RenderPath::Deferred,
+                ..CaptureSettings::default()
+            },
+        ),
         (
             "deferred-taa-off",
             CaptureSettings {

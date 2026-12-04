@@ -681,6 +681,7 @@ impl VulkanRenderer {
                     masked: false,
                     msaa: self.config.deferred_msaa,
                     flagged: false,
+                    second_normal: self.config.decals,
                 }
             } else {
                 surface::Twin::Prepass { masked: false }
@@ -3018,6 +3019,7 @@ impl VulkanRenderer {
             let deferred = self.frame.ids.gbuffer.is_some();
             let deferred_msaa = self.config.deferred_msaa;
             let prepassed = self.frame.ids.deferred_prepass;
+            let decals = self.frame.ids.deferred_decals;
             let previewed = preview
                 .as_ref()
                 .map(|(_, request)| request.subject.material.0);
@@ -3028,6 +3030,7 @@ impl VulkanRenderer {
                 let masked = materials[material as usize].is_masked();
                 // As `variant_of` flags it, on the deferred path this is.
                 let flagged = materials[material as usize].is_flagged() || writes_emission;
+                let second_normal = flagged || decals;
                 let preview =
                     (previewed == Some(material)).then_some(Twin::MaterialPreview { masked });
                 match blends[material as usize] {
@@ -3045,6 +3048,7 @@ impl VulkanRenderer {
                                 masked,
                                 msaa: deferred_msaa,
                                 flagged,
+                                second_normal,
                             })
                         },
                         // Unflagged content is redrawn equal-tested where a
@@ -3054,6 +3058,7 @@ impl VulkanRenderer {
                             Twin::Prepassed {
                                 msaa: deferred_msaa,
                                 flagged,
+                                second_normal,
                             },
                         ),
                         preview,
@@ -4118,13 +4123,27 @@ impl TwinPasses<'_> {
                 masked,
                 msaa,
                 flagged,
-            } => self
-                .basepass(msaa)?
-                .build_twin(self.device, masked, false, flagged, fragment),
-            Twin::Prepassed { msaa, flagged } => {
-                self.basepass(msaa)?
-                    .build_twin(self.device, false, true, flagged, fragment)
-            }
+                second_normal,
+            } => self.basepass(msaa)?.build_twin(
+                self.device,
+                masked,
+                false,
+                flagged,
+                second_normal,
+                fragment,
+            ),
+            Twin::Prepassed {
+                msaa,
+                flagged,
+                second_normal,
+            } => self.basepass(msaa)?.build_twin(
+                self.device,
+                false,
+                true,
+                flagged,
+                second_normal,
+                fragment,
+            ),
             Twin::Transparency => self.oit.build_twin(self.device, fragment),
             Twin::Refraction => self.refraction.build_twin(self.device, fragment),
             Twin::MaterialPreview { masked } => {
@@ -4466,6 +4485,18 @@ impl FrameRecord<'_> {
             PassBody::OitAccumulate => self.transparent.len() as u32,
             PassBody::RefractionDraw => self.refractive.len() as u32,
             _ => 0,
+        }
+    }
+
+    /// The second normal the lighting's set binds: the normal in its place
+    /// where nothing writes it, a frame with neither decals nor flagged
+    /// content, since only the flagged models read it and its format is the
+    /// normal's.
+    fn second_normal(&self, ids: frame::LitGbuffer) -> ResourceId {
+        if self.frame.ids.deferred_decals || self.frame.ids.deferred_flagged {
+            ids.dual_normal
+        } else {
+            ids.normal
         }
     }
 
@@ -5536,6 +5567,7 @@ impl FrameRecord<'_> {
                         encoder,
                         self.basepass_draws(),
                         matches!(body, PassBody::BasepassFlagged),
+                        self.frame.ids.deferred_decals,
                         self.render_extent,
                         self.basepass_frame_set.unwrap(),
                         self.prepass_object_set.unwrap(),
@@ -5758,7 +5790,7 @@ impl FrameRecord<'_> {
                             normal: self.table.texture(ids.normal),
                             albedo: self.table.texture(ids.albedo),
                             surface: self.table.texture(ids.surface),
-                            dual_normal: self.table.texture(ids.dual_normal),
+                            dual_normal: self.table.texture(self.second_normal(ids)),
                             shadow_mask: None,
                             edges: self
                                 .frame
@@ -5793,7 +5825,7 @@ impl FrameRecord<'_> {
                             normal: self.table.texture(ids.normal),
                             albedo: self.table.texture(ids.albedo),
                             surface: self.table.texture(ids.surface),
-                            dual_normal: self.table.texture(ids.dual_normal),
+                            dual_normal: self.table.texture(self.second_normal(ids)),
                             shadow_mask: self
                                 .frame
                                 .ids
