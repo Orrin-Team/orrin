@@ -3037,18 +3037,25 @@ impl VulkanRenderer {
                             subsurface,
                             masked,
                         }),
-                        Some(if deferred {
-                            Twin::Basepass {
+                        // Flagged and unmasked is only ever redrawn equal-tested.
+                        if !deferred {
+                            Some(Twin::Prepass { masked })
+                        } else {
+                            (masked || !flagged).then_some(Twin::Basepass {
                                 masked,
                                 msaa: deferred_msaa,
                                 flagged,
-                            }
-                        } else {
-                            Twin::Prepass { masked }
-                        }),
-                        (prepassed && !masked && !flagged).then_some(Twin::Prepassed {
-                            msaa: deferred_msaa,
-                        }),
+                            })
+                        },
+                        // Unflagged content is redrawn equal-tested where a
+                        // depth prepass ran; flagged content in every
+                        // deferred frame, behind its motion prepass.
+                        (!masked && if flagged { deferred } else { prepassed }).then_some(
+                            Twin::Prepassed {
+                                msaa: deferred_msaa,
+                                flagged,
+                            },
+                        ),
                         preview,
                     ],
                     BlendMode::Blend => [Some(Twin::Transparency), None, None, preview],
@@ -4114,9 +4121,9 @@ impl TwinPasses<'_> {
             } => self
                 .basepass(msaa)?
                 .build_twin(self.device, masked, false, flagged, fragment),
-            Twin::Prepassed { msaa } => {
+            Twin::Prepassed { msaa, flagged } => {
                 self.basepass(msaa)?
-                    .build_twin(self.device, false, true, false, fragment)
+                    .build_twin(self.device, false, true, flagged, fragment)
             }
             Twin::Transparency => self.oit.build_twin(self.device, fragment),
             Twin::Refraction => self.refraction.build_twin(self.device, fragment),
@@ -4452,6 +4459,7 @@ impl FrameRecord<'_> {
             // A shadow view records one multi-draw per pipeline variant, which
             // the dispatch filled; its cost does not grow with what it casts.
             PassBody::GeometryPrepass
+            | PassBody::DeferredPrepassMotion
             | PassBody::Basepass
             | PassBody::BasepassFlagged
             | PassBody::Forward => self.draws.len() as u32,
@@ -5505,6 +5513,17 @@ impl FrameRecord<'_> {
                         self.basepass_draws()
                             .large
                             .expect("the graph scheduled a prepass with nothing large"),
+                        self.render_extent,
+                        self.basepass_frame_set.unwrap(),
+                        self.prepass_object_set.unwrap(),
+                    );
+            }
+            PassBody::DeferredPrepassMotion => {
+                self.gbuffer
+                    .expect("a deferred frame builds its basepass")
+                    .record_motion(
+                        encoder,
+                        self.basepass_draws(),
                         self.render_extent,
                         self.basepass_frame_set.unwrap(),
                         self.prepass_object_set.unwrap(),

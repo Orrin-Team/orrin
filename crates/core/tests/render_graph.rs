@@ -2042,8 +2042,10 @@ fn a_decals_material_is_cut_in_before_the_stencil_and_the_resolve() {
 /// Flagged content (the draft's basepass step 5/5) draws in a node of its own
 /// after the basepass and before every reader of the G-buffer, and is the only
 /// geometry that writes the emissive target; the basepass no longer attaches
-/// it. A frame with nothing flagged declares no such node, and the lighting is
-/// then the emissive's first writer, at one sample and at two.
+/// it. Its motion prepass (steps 2/3 and 3/3) writes the depth and the
+/// velocity between the depth prepass and the basepass. A frame with nothing
+/// flagged declares neither node, and the lighting is then the emissive's
+/// first writer, at one sample and at two.
 #[test]
 fn flagged_content_draws_after_the_basepass_and_alone_writes_the_emissive() {
     use orrin_core::gfx::graph::Access;
@@ -2073,7 +2075,11 @@ fn flagged_content_draws_after_the_basepass_and_alone_writes_the_emissive() {
                 .position(|&pass| pass == name)
                 .unwrap_or_else(|| panic!("{name} was not scheduled:\n{order:?}"))
         };
-        assert!(at("deferred_prepass") < at("basepass"), "{order:?}");
+        assert!(
+            at("deferred_prepass") < at("deferred_prepass_motion"),
+            "{order:?}"
+        );
+        assert!(at("deferred_prepass_motion") < at("basepass"), "{order:?}");
         assert!(at("basepass") < at("basepass_flagged"), "{order:?}");
         for after in [
             "deferred_decal_ids",
@@ -2098,6 +2104,28 @@ fn flagged_content_draws_after_the_basepass_and_alone_writes_the_emissive() {
             .collect();
         assert_eq!(writers, ["basepass_flagged", "deferred_lighting"], "{msaa}");
 
+        let prepass = frame.ids.prepass.expect("a deferred frame has a prepass");
+        let drawn = gbuffer.drawn(prepass.depth);
+        let motion = graph.order()[at("deferred_prepass_motion")];
+        for written in [
+            (drawn.velocity, Access::ColorAttachment),
+            (drawn.depth, Access::DepthAttachment),
+        ] {
+            assert!(graph.accesses(motion).contains(&written), "{msaa}");
+        }
+        assert_eq!(
+            graph
+                .accesses(motion)
+                .iter()
+                .filter(|(_, access)| matches!(
+                    access,
+                    Access::ColorAttachment | Access::DepthAttachment
+                ))
+                .count(),
+            2,
+            "the motion prepass writes the depth and the velocity alone"
+        );
+
         let frame = declare(FrameConfig {
             deferred_flagged: false,
             ..config
@@ -2117,6 +2145,9 @@ fn flagged_content_draws_after_the_basepass_and_alone_writes_the_emissive() {
             .map(|&pass| graph.pass_name(pass))
             .collect();
         assert_eq!(writers, ["deferred_lighting"], "{msaa}");
+        assert!(graph.order().iter().all(|&pass| {
+            !["basepass_flagged", "deferred_prepass_motion"].contains(&graph.pass_name(pass))
+        }));
     }
 }
 

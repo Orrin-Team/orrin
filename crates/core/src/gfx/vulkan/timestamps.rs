@@ -478,6 +478,7 @@ mod tests {
                 decals: true,
                 decal_materials: true,
                 deferred_prepass: true,
+                deferred_flagged: true,
                 detail_depth: true,
                 deferred_msaa: true,
                 ..forward

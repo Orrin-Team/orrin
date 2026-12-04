@@ -326,20 +326,41 @@ pub(super) fn rendering_info(
                 crate::gfx::depth::CLEAR,
             )),
         },
+        // The velocity cleared for the basepass, which then loads it, and the
+        // depth as the basepass would take it.
+        PassBody::DeferredPrepassMotion => {
+            let gbuffer = ids
+                .drawn_gbuffer()
+                .expect("a motion prepass without its G-buffer");
+            let depth = images.texture(gbuffer.depth);
+            RenderTargets {
+                colors: vec![cleared(images.texture(gbuffer.velocity), [0.0; 4])],
+                depth: Some(if ids.deferred_prepass {
+                    depth_drawn_over(depth)
+                } else {
+                    depth_written(depth, crate::gfx::depth::CLEAR)
+                }),
+            }
+        }
         PassBody::Basepass => {
             let gbuffer = ids
                 .drawn_gbuffer()
                 .expect("a basepass without its G-buffer");
             let depth = images.texture(gbuffer.depth);
+            let velocity = images.texture(gbuffer.velocity);
             RenderTargets {
                 colors: vec![
-                    cleared(images.texture(gbuffer.velocity), [0.0; 4]),
+                    if ids.deferred_flagged {
+                        drawn_over(velocity)
+                    } else {
+                        cleared(velocity, [0.0; 4])
+                    },
                     cleared(images.texture(gbuffer.normal), [0.5, 0.5, 1.0, 0.0]),
                     cleared(images.texture(gbuffer.albedo), [0.0; 4]),
                     cleared(images.texture(gbuffer.surface), [0.0; 4]),
                     written_where_read(images.texture(gbuffer.dual_normal)),
                 ],
-                depth: Some(if ids.deferred_prepass {
+                depth: Some(if ids.deferred_prepass || ids.deferred_flagged {
                     depth_drawn_over(depth)
                 } else {
                     depth_written(depth, crate::gfx::depth::CLEAR)

@@ -84,10 +84,12 @@ pub(super) enum Twin {
         flagged: bool,
     },
     /// The basepass's draw of what its depth prepass drew, under an equal
-    /// test. Never masked, since no cutout is prepassed, and never flagged,
-    /// since no flagged content is.
+    /// test, or with `flagged` `basepass_flagged`'s of what its motion
+    /// prepass drew, the velocity masked off. Never masked, since no cutout
+    /// is prepassed.
     Prepassed {
         msaa: bool,
+        flagged: bool,
     },
     Transparency,
     Refraction,
@@ -132,6 +134,10 @@ impl Twin {
                 masked: false,
                 msaa: false,
                 flagged: true,
+            }
+            | Twin::Prepassed {
+                msaa: false,
+                flagged: true,
             } => ShaderId::GbufferFrag,
             Twin::Basepass {
                 masked: true,
@@ -142,13 +148,20 @@ impl Twin {
                 msaa: true,
                 flagged: true,
                 ..
+            }
+            | Twin::Prepassed {
+                msaa: true,
+                flagged: true,
             } => ShaderId::GbufferFragMsaa,
             Twin::Basepass {
                 masked: false,
                 msaa: false,
                 flagged: false,
             }
-            | Twin::Prepassed { msaa: false } => ShaderId::GbufferFragMain,
+            | Twin::Prepassed {
+                msaa: false,
+                flagged: false,
+            } => ShaderId::GbufferFragMain,
             Twin::Basepass {
                 masked: true,
                 msaa: false,
@@ -159,7 +172,10 @@ impl Twin {
                 flagged: false,
                 ..
             }
-            | Twin::Prepassed { msaa: true } => ShaderId::GbufferFragMainMsaa,
+            | Twin::Prepassed {
+                msaa: true,
+                flagged: false,
+            } => ShaderId::GbufferFragMainMsaa,
             Twin::Transparency => ShaderId::OitFrag,
             Twin::Refraction => ShaderId::RefractionFrag,
             Twin::MaterialPreview { masked: false } => ShaderId::ForwardFrag,
@@ -613,7 +629,9 @@ mod tests {
             Twin::MaterialPreview { masked: true },
         ];
         for msaa in [false, true] {
-            twins.push(Twin::Prepassed { msaa });
+            for flagged in [false, true] {
+                twins.push(Twin::Prepassed { msaa, flagged });
+            }
             for masked in [false, true] {
                 for flagged in [false, true] {
                     twins.push(Twin::Basepass {

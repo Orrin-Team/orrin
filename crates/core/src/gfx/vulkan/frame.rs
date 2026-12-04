@@ -358,6 +358,8 @@ pub enum PassBody {
     GeometryPrepass,
     /// The large unmasked surfaces into the basepass's depth alone.
     DeferredPrepass,
+    /// The flagged unmasked surfaces into the basepass's depth and velocity.
+    DeferredPrepassMotion,
     /// Every opaque surface into the G-buffer, in the prepass's place, but
     /// flagged content.
     Basepass,
@@ -1992,6 +1994,23 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
                 .access(drawn.depth, Access::DepthAttachment)
                 .build();
                 record(id, PassBody::DeferredPrepass, &mut bodies);
+            }
+            // The draft's prepass steps 2/3 and 3/3: flagged content's depth
+            // and motion, after the first step by registration, the order the
+            // depth is written in.
+            if deferred_flagged {
+                let id = indirect(
+                    builder
+                        .pass("deferred_prepass_motion", PassKind::Inline)
+                        .arena(skin, ArenaRead::Prepass)
+                        .access(object_transforms, Access::StorageRead)
+                        .access(instance_index, Access::StorageRead),
+                    draw_commands,
+                )
+                .access(drawn.velocity, Access::ColorAttachment)
+                .access(drawn.depth, Access::DepthAttachment)
+                .build();
+                record(id, PassBody::DeferredPrepassMotion, &mut bodies);
             }
             let id = indirect(
                 builder

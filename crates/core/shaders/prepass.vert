@@ -4,7 +4,12 @@ layout(location = 0) in vec3 position;
 // The deferred path's depth prepass is built with ORRIN_DEPTH_ONLY: the
 // position stream alone and `gl_Position` alone, from the very lines below, so
 // the basepass's `EQUAL` test finds the depth it wrote (`vulkan::gbuffer`).
-#ifndef ORRIN_DEPTH_ONLY
+// Its motion prepass is built with ORRIN_MOTION_ONLY: the same, and the two
+// clip positions the motion is taken from.
+#if defined(ORRIN_DEPTH_ONLY) || defined(ORRIN_MOTION_ONLY)
+#define ORRIN_POSITION_ONLY
+#endif
+#ifndef ORRIN_POSITION_ONLY
 layout(location = 1) in vec2 normal; // octahedral; see octahedral.glsl
 layout(location = 2) in vec4 color;
 layout(location = 3) in vec2 uv;
@@ -22,12 +27,16 @@ layout(location = 3) out vec2 v_uv;
 // its albedo: dropping it here would give the reflection a different colour
 // from the surface reflecting it.
 layout(location = 4) out vec3 v_color;
+#endif
+#ifndef ORRIN_DEPTH_ONLY
 // Both unjittered. The rasterised position is jittered — that is what TAA
 // samples the pixel with — but a motion vector carrying the jitter would report
 // a subpixel shake as scene motion, and the resolve would then reproject away
 // the very offsets it exists to accumulate.
 layout(location = 5) out vec4 v_clip;
 layout(location = 6) out vec4 v_previous_clip;
+#endif
+#ifndef ORRIN_POSITION_ONLY
 // Where the eye is, for the parallax march: the camera sits at the origin of
 // this space, so the direction toward it is just the negated position, and the
 // march's metres-to-UV conversion gets its lengths from a rigid transform of the
@@ -103,14 +112,14 @@ layout(set = 1, binding = 2, std430) readonly buffer Previous {
 void main() {
     uvec2 entry = instances[uint(gl_InstanceIndex)];
     uint object = entry.x;
-#ifndef ORRIN_DEPTH_ONLY
+#ifndef ORRIN_POSITION_ONLY
     v_material = entry.y;
 #endif
     mat4 model = object_model(objects[object]);
 #ifdef ORRIN_GBUFFER
     v_channels = objects[object].flags.x;
 #endif
-#ifndef ORRIN_DEPTH_ONLY
+#ifndef ORRIN_POSITION_ONLY
     // Same construction as forward.vert, one space along: Gram-Schmidt against
     // the normal, handedness from the tangent's w.
     vec3 world_n = normal_matrix(model) * oct_decode(normal);
@@ -128,9 +137,13 @@ void main() {
     // `proj * view` is the same view-projection the forward pass pushes; taking
     // it from the frame UBO keeps the prepass push to the one instance offset.
     vec4 world_pos = model * vec4(position, 1.0);
-#ifndef ORRIN_DEPTH_ONLY
+#ifndef ORRIN_POSITION_ONLY
     v_world_pos = world_pos.xyz;
+#endif
+#ifndef ORRIN_DEPTH_ONLY
     vec4 view_pos = frame.view * world_pos;
+#endif
+#ifndef ORRIN_POSITION_ONLY
     v_view_pos = view_pos.xyz;
 #endif
     gl_Position = frame.view_proj * world_pos;

@@ -109,13 +109,28 @@
 //! draws the flagged, cutouts first, nearer-tested and written, into all six,
 //! clearing the emissive as it attaches it, since no other surface writes it.
 //! A frame where nothing loaded is flagged declares no such node, and the
-//! lighting clears the emissive instead. Flagged content is in no depth
-//! prepass, so it draws its motion in this node: the draft's motion prepass
-//! for it is not built. The split is the draft's way of keeping the main
+//! lighting clears the emissive instead. Its unmasked part is drawn first by
+//! the motion prepass below, and here again under the equal test with the
+//! velocity masked off; its cutouts, which no prepass takes, draw their motion
+//! here. The split is the draft's way of keeping the main
 //! basepass to the fewest outputs; this engine's six are under every
 //! device's limit, so what it buys is the shader the common surface runs.
 //! Its one visible effect is the order of exact ties between a flagged and an
 //! unflagged surface, which the later node's nearer test gives the earlier.
+//!
+//! **The motion prepass** (`deferred_prepass_motion`) is the draft's prepass
+//! steps 2/3 and 3/3 as one node, since their outputs are the same: after the
+//! depth prepass, the flagged unmasked surfaces of both camera halves into
+//! the depth and the velocity, through `prepass.vert` built with
+//! `ORRIN_MOTION_ONLY` (the position stream, the invariant `gl_Position` and
+//! the two clip positions) and `gbuffer_motion.frag`, which samples nothing
+//! and writes the motion as `gbuffer.frag` does. It clears the velocity, which
+//! the basepass then loads. Surface shaders are in it as they are in the
+//! depth prepass, since a function can neither move a vertex nor discard, and
+//! no function changes the motion. What it buys is that everything a flagged
+//! surface hides is rejected by depth before the basepass shades it, as the
+//! first step does for the large surfaces. It moves exact ties again: there
+//! a flagged unmasked surface now beats an unflagged one drawn nearer-tested.
 //!
 //! **The decals** are the draft's direct G-buffer decal pass
 //! (`deferred_decals`), in place of the basepass stamping them: no D-buffer
@@ -426,6 +441,17 @@ const PREPASSED_DEPTH: DepthTest = DepthTest {
     compare: DepthCompare::Equal,
 };
 
+/// Flagged content's writes under [`PREPASSED_DEPTH`]: every target but the
+/// velocity, which its motion prepass wrote.
+const PREPASSED_FLAGGED_WRITES: [ColorMask; 6] = [
+    ColorMask::None,
+    ColorMask::All,
+    ColorMask::All,
+    ColorMask::All,
+    ColorMask::All,
+    ColorMask::All,
+];
+
 /// What differs between the geometry drawn at one sample and at two.
 struct Shape {
     samples: SampleCount,
@@ -551,9 +577,13 @@ pub(super) struct GbufferPass {
     prepassed: PipelineId,
     /// The first two for flagged content, writing every target.
     flagged: [PipelineId; 2],
+    /// The third for flagged content, but for the velocity.
+    flagged_prepassed: PipelineId,
     /// The prepass's: positions in, depth out, through the basepass's own
     /// transform so the two agree to the bit.
     depth: PipelineId,
+    /// The motion prepass's: the same, and the velocity beside the depth.
+    motion: PipelineId,
     /// A decal's first draw, indexed by whether it authors a roughness: the
     /// albedo target's alpha is then faded under it rather than kept.
     decal_first: [PipelineId; 2],
@@ -656,6 +686,13 @@ impl GbufferPass {
             layout_from: Some(prepass.layout_source()),
             ..pipeline_desc(shape, ShaderId::ShadowFrag.into(), false, false)
         });
+        let motion = device.create_graphics_pipeline(&GraphicsPipelineDesc {
+            vertex: ShaderId::GbufferVertMotion.into(),
+            color_formats: &[VELOCITY_FORMAT],
+            vertex_streams: &[PositionVertex::STREAM],
+            layout_from: Some(prepass.layout_source()),
+            ..pipeline_desc(shape, ShaderId::GbufferMotionFrag.into(), false, false)
+        });
         Self {
             shape,
             pipeline: pipeline(shape.main, false, false),
@@ -669,7 +706,14 @@ impl GbufferPass {
                 pipeline(shape.basepass, false, true),
                 pipeline(shape.masked, true, true),
             ],
+            flagged_prepassed: device.create_graphics_pipeline(&GraphicsPipelineDesc {
+                layout_from: Some(prepass.layout_source()),
+                depth_test: Some(PREPASSED_DEPTH),
+                color_writes: ColorWrites::Masked(&PREPASSED_FLAGGED_WRITES),
+                ..pipeline_desc(shape, shape.basepass.into(), false, true)
+            }),
             depth,
+            motion,
             decal_first: [
                 decal_first,
                 decal_layout(
@@ -715,6 +759,11 @@ impl GbufferPass {
             } else {
                 desc.depth_test
             },
+            color_writes: if prepassed && flagged {
+                ColorWrites::Masked(&PREPASSED_FLAGGED_WRITES)
+            } else {
+                desc.color_writes
+            },
             ..desc
         })
     }
@@ -743,6 +792,38 @@ impl GbufferPass {
         for region in large
             .regions_by_flag()
             .filter(|region| !region.variant.masked && !region.variant.flagged)
+        {
+            encoder.draw_indexed_indirect(region.commands, region.range);
+        }
+    }
+
+    /// Draw the flagged, unmasked commands of both camera halves into the
+    /// basepass's depth and velocity alone, from the position stream alone,
+    /// for [`record`](Self::record) to draw again under an equal test with
+    /// the velocity masked off. The sets are as
+    /// [`record_prepass`](Self::record_prepass)'s.
+    pub(super) fn record_motion(
+        &self,
+        encoder: &mut Encoder,
+        draws: BasepassDraws<'_>,
+        extent: [u32; 2],
+        frame_set: BindGroupId,
+        object_set: BindGroupId,
+    ) {
+        encoder.set_viewport(Viewport {
+            origin: [0.0, 0.0],
+            extent: [extent[0] as f32, extent[1] as f32],
+            depth_range: [0.0, 1.0],
+        });
+        encoder.bind_pipeline(self.motion);
+        encoder.bind_group(0, frame_set);
+        encoder.bind_group(1, object_set);
+        encoder.bind_geometry(true);
+        for region in [draws.large, draws.small]
+            .into_iter()
+            .flatten()
+            .flat_map(Draws::regions_by_flag)
+            .filter(|region| !region.variant.masked && region.variant.flagged)
         {
             encoder.draw_indexed_indirect(region.commands, region.range);
         }
@@ -780,8 +861,9 @@ impl GbufferPass {
     /// written as nearer, and last what the prepass drew, under an equal test.
     /// `frame_set` is [`frame_set`](Self::frame_set)'s.
     ///
-    /// Unflagged content alone, or with `flagged` the flagged content alone,
-    /// which no prepass drew: its cutouts and then the rest, each nearer.
+    /// Unflagged content alone, or with `flagged` the flagged content alone:
+    /// its cutouts, nearer, and then the rest, which the motion prepass drew,
+    /// under the equal test with the velocity left as that wrote it.
     #[allow(
         clippy::too_many_arguments,
         reason = "a pass records from the frame's bindings; a params struct only renames the list"
@@ -821,7 +903,7 @@ impl GbufferPass {
                 Surface::Custom(slot) => surfaces.for_slot(
                     slot,
                     if prepassed {
-                        Twin::Prepassed { msaa }
+                        Twin::Prepassed { msaa, flagged }
                     } else {
                         Twin::Basepass {
                             masked,
@@ -839,7 +921,9 @@ impl GbufferPass {
                 }
                 None => bind_all(
                     encoder,
-                    if flagged {
+                    if flagged && prepassed {
+                        self.flagged_prepassed
+                    } else if flagged {
                         self.flagged[usize::from(masked)]
                     } else if prepassed {
                         self.prepassed
@@ -860,7 +944,7 @@ impl GbufferPass {
                     .chain(regions(draws.small))
                     .filter(|region| region.variant.masked == masked)
                 {
-                    draw(encoder, region, false);
+                    draw(encoder, region, !masked);
                 }
             }
             return;

@@ -115,7 +115,9 @@ gbuffer_frag_main_masked fragment gbuffer.frag ORRIN_GBUFFER_MAIN=1 ORRIN_MASKED
 gbuffer_frag_main_msaa fragment gbuffer.frag ORRIN_GBUFFER_MAIN=1 ORRIN_ALPHA_TO_COVERAGE=1 ORRIN_SURFACE_UNORM=1
 gbuffer_frag_masked fragment gbuffer.frag ORRIN_MASKED=1
 gbuffer_frag_msaa fragment gbuffer.frag ORRIN_ALPHA_TO_COVERAGE=1 ORRIN_SURFACE_UNORM=1
+gbuffer_motion_frag fragment gbuffer_motion.frag
 gbuffer_vert vertex prepass.vert ORRIN_GBUFFER=1
+gbuffer_vert_motion vertex prepass.vert ORRIN_MOTION_ONLY=1
 gi_cache_compact_comp compute gi_cache_compact.comp
 gi_cache_shade_comp compute gi_cache_shade.comp ORRIN_FLAT_SURFACE=1
 gi_gather_comp compute gi_gather.comp ORRIN_FLAT_SURFACE=1
