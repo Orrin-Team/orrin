@@ -111,7 +111,8 @@
 //! - `ORRIN_PERF_DEFERRED_SMAA=1`, with both of those, tone-maps the two
 //!   samples apart and resolves them by SMAA S2x (`DeferredResolve::Smaa`): no
 //!   `taa_resolve` row, and `deferred_separate`, `smaa_edges`, `smaa_weights`
-//!   and `smaa_blend` before the tonemap.
+//!   and `smaa_blend` before the tonemap. `=4x` resolves by SMAA 4x
+//!   (`DeferredResolve::Smaa4x`), with a `tssmaa_resolve` row after them.
 //! - `ORRIN_PERF_UPSCALE` is `quality`, `balanced`, `performance` or `ultra`:
 //!   the scene rendered at that fraction of `ORRIN_PERF_EXTENT` and the
 //!   temporal resolve bringing it up. Every pass up to the resolve is then
@@ -411,9 +412,11 @@ fn frame_cost() {
     }
     deferred.detail_depth = env_usize("ORRIN_PERF_DETAIL_DEPTH", 1) != 0;
     deferred.msaa = env_usize("ORRIN_PERF_DEFERRED_MSAA", 0) != 0;
-    if env_usize("ORRIN_PERF_DEFERRED_SMAA", 0) != 0 {
-        deferred.resolve = orrin_core::scene::DeferredResolve::Smaa;
-    }
+    deferred.resolve = match std::env::var("ORRIN_PERF_DEFERRED_SMAA").as_deref() {
+        Ok("4x") => orrin_core::scene::DeferredResolve::Smaa4x,
+        Ok(value) if value.trim() != "0" => orrin_core::scene::DeferredResolve::Smaa,
+        _ => orrin_core::scene::DeferredResolve::Average,
+    };
     renderer.set_deferred(deferred);
 
     if env_usize("ORRIN_PERF_RAYS", 0) != 0 {

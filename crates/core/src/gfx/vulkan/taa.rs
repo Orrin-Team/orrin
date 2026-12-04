@@ -88,7 +88,15 @@ pub(super) struct FrameView {
     /// The same offset in render pixels: where inside its pixel this frame
     /// sampled, which is the jitter as an upscaler takes it.
     pub jitter_pixels: Vec2,
+    /// Which of SMAA 4x's two jitters this frame is drawn at, in a frame that
+    /// asks for them; zero otherwise.
+    pub smaa_phase: usize,
 }
+
+/// Where SMAA 4x's two phases put a pixel's samples, in pixels with y down,
+/// against the unjittered pattern: the reference's camera jitters, (0.125,
+/// 0.125) and then (-0.125, -0.125) with y up (`vulkan::smaa`).
+pub(super) const SMAA_4X_SHIFT: [Vec2; 2] = [Vec2::new(0.125, -0.125), Vec2::new(-0.125, 0.125)];
 
 pub struct TaaPass {
     pipeline: PipelineId,
@@ -167,6 +175,8 @@ impl TaaPass {
     /// switched on reprojects against wherever the camera was when it was
     /// switched off. `vendor` is a frame a vendor's upscaler resolves: it
     /// jitters as any resolved frame does, and holds no history here.
+    /// `smaa_4x` is a frame that does not resolve here and is jittered over
+    /// SMAA 4x's two phases instead.
     pub(super) fn begin_frame(
         &mut self,
         device: &Device,
@@ -174,6 +184,7 @@ impl TaaPass {
         camera: &Camera,
         extents: Extents,
         vendor: bool,
+        smaa_4x: bool,
     ) -> FrameView {
         self.settings = *settings;
         let extent = extents.output;
@@ -206,6 +217,9 @@ impl TaaPass {
             // without them.
             self.release(device);
             self.reset.store(true, Ordering::Relaxed);
+            if smaa_4x {
+                self.frame = self.frame.wrapping_add(1);
+            }
         }
 
         let aspect = extent[0] as f32 / extent[1].max(1) as f32;
@@ -214,10 +228,23 @@ impl TaaPass {
         let unjittered_view_proj = projection * view;
 
         let phases = settings.upscaling.jitter_phases();
+        let smaa_phase = if smaa_4x {
+            (self.frame & 1) as usize
+        } else {
+            0
+        };
         let (jitter, jitter_pixels) = if settings.resolves() {
             (
                 jitter_offset(self.frame, phases, extents.render) * settings.jitter_scale,
                 halton_offset(self.frame, phases) * settings.jitter_scale,
+            )
+        } else if smaa_4x {
+            // The geometry moves opposite to where the samples are to land.
+            let pixels = -SMAA_4X_SHIFT[smaa_phase];
+            let render = extents.render;
+            (
+                pixels * 2.0 / Vec2::new(render[0].max(1) as f32, render[1].max(1) as f32),
+                pixels,
             )
         } else {
             (Vec2::ZERO, Vec2::ZERO)
@@ -235,6 +262,7 @@ impl TaaPass {
             prev_view_proj,
             jitter,
             jitter_pixels,
+            smaa_phase,
         }
     }
 

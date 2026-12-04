@@ -463,7 +463,8 @@ mod tests {
     /// be off here, which made the assertion about a frame nobody renders while
     /// the editor's own default — transparency and refraction included — quietly
     /// overran the pool. The deferred path at two samples is its own busiest
-    /// frame, averaged under the temporal resolve or tone-mapped apart.
+    /// frame, averaged under the temporal resolve or tone-mapped apart, the
+    /// last with or without SMAA's temporal half.
     #[test]
     fn the_busiest_frame_fits_the_query_pool() {
         for async_compute in [false, true] {
@@ -484,7 +485,11 @@ mod tests {
                 smaa: true,
                 ..deferred
             };
-            for config in [forward, deferred, separated] {
+            let temporal = FrameConfig {
+                smaa_temporal: true,
+                ..separated
+            };
+            for config in [forward, deferred, separated, temporal] {
                 fits(config);
             }
         }
@@ -535,6 +540,7 @@ mod tests {
             detail_depth: false,
             deferred_msaa: false,
             smaa: false,
+            smaa_temporal: false,
         }
     }
 

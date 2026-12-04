@@ -76,6 +76,36 @@
 //!   are decoded and mixed in linear display light, and so is the mean of the
 //!   samples, so a coverage is a coverage of light on the display.
 //!
+//! **SMAA 4x** (`DeferredResolve::Smaa4x`) is the reference's S2x over time,
+//! the draft's TSSMAA: the projection is jittered over two phases even though
+//! the temporal resolve is off, and `tssmaa_resolve` blends this frame's S2x
+//! half and half with the last frame's, reprojected, so a pixel is resolved
+//! from four sample positions.
+//!
+//! - **The jitters** are the reference's 4x table. Its camera jitters, (0.125,
+//!   0.125) and then (-0.125, -0.125) with y up, move the samples a pixel
+//!   holds, so with y down phase 0 puts them an eighth right and up and phase
+//!   1 left and down (`taa::SMAA_4X_SHIFT`); the projection moves the geometry
+//!   the other way. Each phase's samples take that phase's rows of the table,
+//!   (5, 3, 1, 3) and (4, 6, 2, 3), then (3, 5, 1, 4) and (6, 4, 2, 4).
+//! - **Not recursive.** The history is the last frame's S2x, not the last
+//!   resolve, the draft's "no wide resolve": a pixel is two frames old at
+//!   most, so nothing smears beyond one frame and no clamp is needed to stop
+//!   it. The resolve is the reference's: the history is fetched at the
+//!   motion's reprojection and weighed down by how much the pixel's speed
+//!   changed between the frames, which is what rejects a surface moving over
+//!   another. The speed is kept beside the S2x in an R8 image, as the
+//!   reference keeps it in the colour's alpha, which RGB10A2's two bits
+//!   cannot hold.
+//! - **Rejections.** The sky, which the prepass gave no motion, is
+//!   reprojected through both views; where the blended queues drew, whose
+//!   motion nothing recorded, the current frame is kept alone; and off-screen
+//!   history is ignored. A camera cut, a resize, a first frame and a frame
+//!   after one that did not resolve over time all start the history over:
+//!   that frame shows its own S2x.
+//! - The contact shadows' dither cycles over the two phases in such a frame,
+//!   since the resolve averages two frames and no more.
+//!
 //! The two lookup tables are embedded and uploaded on the first frame that
 //! needs them, shared by both queue families since `smaa_weights` may run on
 //! the async queue, and imported into the graph as images that enter and
@@ -92,12 +122,17 @@
 //!
 //! [`DeferredResolve::Smaa`]: crate::scene::DeferredResolve::Smaa
 
-use crate::gfx::format::Format;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use crate::gfx::format::{Format, SampleCount};
+use crate::gfx::graph::ImageUsage;
 use crate::gfx::rhi::{
     Binding, BindingResource, BufferId, ComputePipelineDesc, Device, Encoder, GraphicsPipelineDesc,
-    PipelineId, SamplerDesc, SamplerId, TextureViewId, Viewport,
+    PipelineId, SamplerDesc, SamplerId, TextureDesc, TextureDimension, TextureViewId, Viewport,
 };
 use crate::gfx::shaders::ShaderId;
+
+use super::taa::FrameView;
 
 /// What each sample is stored in once displayed, and the resolved frame:
 /// `sqrt` of the display colour.
@@ -121,6 +156,18 @@ const SEARCH: &[u8] = include_bytes!("../../../assets/smaa/search.bin");
 /// puts its samples in that order at those places, (0.75, 0.75) and (0.25,
 /// 0.25) with y down, so the rows are taken as they are.
 const SUBSAMPLE_INDICES: [[f32; 4]; 2] = [[1.0, 1.0, 1.0, 0.0], [2.0, 2.0, 2.0, 0.0]];
+
+/// The same for each of SMAA 4x's two phases (`taa::SMAA_4X_SHIFT`): the
+/// reference's 4x rows, frame 0's samples 0 and 1 and then frame 1's.
+const SUBSAMPLE_INDICES_4X: [[[f32; 4]; 2]; 2] = [
+    [[5.0, 3.0, 1.0, 3.0], [4.0, 6.0, 2.0, 3.0]],
+    [[3.0, 5.0, 1.0, 4.0], [6.0, 4.0, 2.0, 4.0]],
+];
+
+/// How fast a pixel moved, as the reference packs it beside the colour:
+/// `sqrt(5 * |velocity|)` in UV units, which saturates where the history is
+/// useless anyway.
+pub(crate) const SPEED_FORMAT: Format = Format::R8Unorm;
 
 /// Side of the compute workgroups.
 const TILE: u32 = 8;
@@ -167,6 +214,17 @@ pub(super) struct DofInputs {
     pub constants: [u32; 4],
 }
 
+/// What `tssmaa_resolve` reads, as `declare` said it would.
+pub(super) struct ResolveInputs {
+    pub color: TextureViewId,
+    pub history: TextureViewId,
+    pub speed_history: TextureViewId,
+    pub velocity: TextureViewId,
+    pub depth: TextureViewId,
+    pub reveal: Option<TextureViewId>,
+    pub refraction: Option<TextureViewId>,
+}
+
 /// The tonemap's three values, which the separation applies in its place.
 pub(super) struct Display {
     pub manual_exposure: f32,
@@ -187,6 +245,32 @@ pub struct SmaaPass {
     nearest: SamplerId,
     area: TextureViewId,
     search: TextureViewId,
+    resolve: PipelineId,
+    /// SMAA 4x's two pairs, allocated on the first frame that resolves over
+    /// time and dropped when one does not.
+    history: Option<History>,
+    /// Which allocation of each pair this frame writes.
+    flip: usize,
+    /// Asked for by a camera cut; taken by the next frame over time.
+    reset: AtomicBool,
+    /// Whether the frame recording now ignores its history.
+    reset_now: bool,
+}
+
+/// The S2x and the speed beside it, each a pair whose halves swap every frame.
+struct History {
+    color: [TextureViewId; 2],
+    speed: [TextureViewId; 2],
+    extent: [u32; 2],
+}
+
+/// What SMAA 4x writes this frame and reads from the last.
+pub(super) struct TemporalViews {
+    pub color: TextureViewId,
+    pub history: TextureViewId,
+    pub speed: TextureViewId,
+    pub speed_history: TextureViewId,
+    pub extent: [u32; 2],
 }
 
 impl SmaaPass {
@@ -225,7 +309,86 @@ impl SmaaPass {
             nearest: sampler(false),
             area: table(AREA, AREA_EXTENT, AREA_FORMAT),
             search: table(SEARCH, SEARCH_EXTENT, SEARCH_FORMAT),
+            resolve: compute(ShaderId::TssmaaResolveComp),
+            history: None,
+            flip: 0,
+            reset: AtomicBool::new(true),
+            reset_now: true,
         }
+    }
+
+    /// Drop the history at the next frame over time, for a camera cut.
+    pub(super) fn reset(&self) {
+        self.reset.store(true, Ordering::Relaxed);
+    }
+
+    /// Brings SMAA 4x's pairs up to date for a frame at `extent`, or frees
+    /// them for a frame that does not resolve over time. A pair freshly
+    /// allocated, a resize, a frame after one that did not resolve over time
+    /// and a camera cut each start the history over: that frame shows its own
+    /// S2x alone.
+    pub(super) fn begin_frame(
+        &mut self,
+        device: &Device,
+        temporal: bool,
+        extent: [u32; 2],
+    ) -> Option<TemporalViews> {
+        if !temporal {
+            for view in self
+                .history
+                .take()
+                .into_iter()
+                .flat_map(|h| h.color.into_iter().chain(h.speed))
+            {
+                device.destroy_texture(view);
+            }
+            self.reset.store(true, Ordering::Relaxed);
+            return None;
+        }
+        if self.history.as_ref().is_none_or(|h| h.extent != extent) {
+            for view in self
+                .history
+                .take()
+                .into_iter()
+                .flat_map(|h| h.color.into_iter().chain(h.speed))
+            {
+                device.destroy_texture(view);
+            }
+            let allocate = |format| {
+                std::array::from_fn(|_| {
+                    let texture = device.create_texture(&TextureDesc {
+                        format,
+                        dimension: TextureDimension::D2,
+                        extent: [extent[0], extent[1], 1],
+                        mip_levels: 1,
+                        array_layers: 1,
+                        samples: SampleCount::Sample1,
+                        usage: ImageUsage::STORAGE | ImageUsage::SAMPLED,
+                        memoryless: false,
+                    });
+                    // The layout the history is imported entering.
+                    device.initialise_sampled(texture);
+                    texture
+                })
+            };
+            self.history = Some(History {
+                color: allocate(SEPARATED_FORMAT),
+                speed: allocate(SPEED_FORMAT),
+                extent,
+            });
+            self.reset.store(true, Ordering::Relaxed);
+        }
+        self.flip ^= 1;
+        self.reset_now = self.reset.swap(false, Ordering::Relaxed);
+        let history = self.history.as_ref().expect("allocated above");
+        let (written, read) = (self.flip, self.flip ^ 1);
+        Some(TemporalViews {
+            color: history.color[written],
+            history: history.color[read],
+            speed: history.speed[written],
+            speed_history: history.speed[read],
+            extent,
+        })
     }
 
     /// The two lookup tables, for the frame to register as the images it
@@ -364,6 +527,7 @@ impl SmaaPass {
         encoder: &mut Encoder,
         edges: TextureViewId,
         weights: [TextureViewId; 2],
+        phase: Option<usize>,
     ) {
         let set = device.create_bind_group(
             self.weights,
@@ -384,8 +548,8 @@ impl SmaaPass {
         );
         encoder.bind_pipeline(self.weights);
         encoder.bind_group(0, set);
-        let indices: [u32; 8] =
-            std::array::from_fn(|word| SUBSAMPLE_INDICES[word / 4][word % 4].to_bits());
+        let rows = phase.map_or(&SUBSAMPLE_INDICES, |phase| &SUBSAMPLE_INDICES_4X[phase]);
+        let indices: [u32; 8] = std::array::from_fn(|word| rows[word / 4][word % 4].to_bits());
         encoder.push_constants(&indices);
         Self::dispatch(device, encoder, weights[0], 2);
     }
@@ -422,6 +586,68 @@ impl SmaaPass {
         encoder.bind_group(0, set);
         encoder.push_constants(&[view as u32]);
         Self::dispatch(device, encoder, color, 1);
+    }
+
+    /// SMAA 4x: this frame's S2x `color` blended with last frame's reprojected,
+    /// into `output`, and this frame's speed into `speed` for the next.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn record_resolve(
+        &self,
+        device: &Device,
+        encoder: &mut Encoder,
+        view: &FrameView,
+        inputs: &ResolveInputs,
+        speed: TextureViewId,
+        output: TextureViewId,
+    ) {
+        let mut words = [0u32; 36];
+        let matrices = [
+            view.unjittered_view_proj.inverse().to_cols_array_2d(),
+            view.prev_view_proj.to_cols_array_2d(),
+        ];
+        for (word, float) in words.iter_mut().zip(matrices.iter().flatten().flatten()) {
+            *word = float.to_bits();
+        }
+        words[32] = self.reset_now as u32;
+        words[33] = if inputs.reveal.is_some() { BLENDED } else { 0 }
+            | if inputs.refraction.is_some() {
+                REFRACTED
+            } else {
+                0
+            };
+        let uniforms = device.upload_uniform(&words);
+        let texture = |binding, view| Binding {
+            binding,
+            resource: BindingResource::Texture(view),
+        };
+        let set = device.create_bind_group(
+            self.resolve,
+            0,
+            &[
+                texture(0, inputs.color),
+                self.sampled(1, inputs.history, false),
+                self.sampled(2, inputs.speed_history, false),
+                texture(3, inputs.velocity),
+                texture(4, inputs.depth),
+                texture(5, inputs.reveal.unwrap_or(inputs.speed_history)),
+                texture(6, inputs.refraction.unwrap_or(inputs.speed_history)),
+                Binding {
+                    binding: 7,
+                    resource: BindingResource::StorageTexture(output),
+                },
+                Binding {
+                    binding: 8,
+                    resource: BindingResource::StorageTexture(speed),
+                },
+                Binding {
+                    binding: 9,
+                    resource: BindingResource::UniformBuffer(uniforms),
+                },
+            ],
+        );
+        encoder.bind_pipeline(self.resolve);
+        encoder.bind_group(0, set);
+        Self::dispatch(device, encoder, output, 1);
     }
 
     /// The resolved frame decoded into the tonemap's target.

@@ -204,6 +204,19 @@ fn separated(settings: CaptureSettings) -> CaptureSettings {
     }
 }
 
+/// `settings` resolved by SMAA 4x: S2x over a two-phase jitter, each frame
+/// blended with the last.
+fn four_x(settings: CaptureSettings) -> CaptureSettings {
+    let settings = separated(settings);
+    CaptureSettings {
+        deferred: orrin_core::scene::DeferredSettings {
+            resolve: orrin_core::scene::DeferredResolve::Smaa4x,
+            ..settings.deferred
+        },
+        ..settings
+    }
+}
+
 /// Through the middle pane of the rig's three, close, at the cubes and the
 /// sphere rows behind it: silhouettes under blended glass.
 fn zoom_glass() -> CaptureSettings {
@@ -410,6 +423,19 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
         (
             "deferred-smaa-s2x",
             separated(CaptureSettings {
+                render_path: RenderPath::Deferred,
+                ..CaptureSettings::default()
+            }),
+        ),
+        // `deferred-smaa-s2x` over time, SMAA 4x: the last two of the warm-up's
+        // frames, one at each of the two jitters, blended, nothing moving.
+        // Held against that, `msaa.png` and `scene.png`: each silhouette
+        // resolved from four positions, smoother than S2x's two and near
+        // forward's four, with texture as sharp as S2x's rather than the
+        // temporal resolve's.
+        (
+            "deferred-smaa-4x",
+            four_x(CaptureSettings {
                 render_path: RenderPath::Deferred,
                 ..CaptureSettings::default()
             }),

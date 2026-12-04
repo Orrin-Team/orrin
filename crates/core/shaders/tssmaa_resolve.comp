@@ -1,0 +1,90 @@
+#version 460
+#extension GL_EXT_samplerless_texture_functions : require
+
+// SMAA 4x's temporal half (`gfx/vulkan/smaa.rs`): this frame's S2x blended
+// half and half with the last frame's, reprojected, a port of the reference's
+// `SMAAResolvePS` with `SMAA_REPROJECTION`. The history is the last frame's
+// S2x, never this pass's own output, so nothing accumulates beyond two frames.
+//
+// The reference weighs the history down by how much the pixel's speed changed
+// between the frames, which rejects what was revealed or covered by something
+// moving. Two rejections are added: the sky, which the prepass gave no motion,
+// is reprojected through both views as the TAA resolve does, and where the
+// blended queues drew, whose motion the prepass did not record, the current
+// frame is kept. Both frames are decoded and blended in linear display light.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform texture2D u_current;
+// Point sampled, as the reference fetches its previous frame.
+layout(set = 0, binding = 1) uniform sampler2D u_history;
+layout(set = 0, binding = 2) uniform sampler2D u_speed_history;
+layout(set = 0, binding = 3) uniform texture2D u_velocity;
+layout(set = 0, binding = 4) uniform texture2D u_depth;
+// The blended queue's transmittance and the refraction's coverage; bound to
+// something else and unread where the frame has neither.
+layout(set = 0, binding = 5) uniform texture2D u_reveal;
+layout(set = 0, binding = 6) uniform texture2D u_refraction;
+layout(set = 0, binding = 7, rgb10_a2) uniform writeonly image2D u_output;
+layout(set = 0, binding = 8, r8) uniform writeonly image2D u_speed;
+layout(set = 0, binding = 9) uniform Params {
+    mat4 inv_view_proj;
+    mat4 prev_view_proj;
+    // x != 0 to ignore the history; y = which blended queues drew.
+    uvec4 flags;
+} params;
+
+#include "depth.glsl"
+#include "tonemap.glsl"
+
+const uint BLENDED = 1u;
+const uint REFRACTED = 2u;
+
+// The reference's velocity weighting.
+const float SMAA_REPROJECTION_WEIGHT_SCALE = 30.0;
+
+// `oit_composite.comp`'s threshold, under which nothing blended was drawn.
+const float FULLY_REVEALED = 1.0 - (0.5 / 255.0);
+
+void main() {
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(u_output);
+    if (any(greaterThanEqual(pixel, size))) {
+        return;
+    }
+
+    vec3 current = display_decode(texelFetch(u_current, pixel, 0).rgb);
+    vec2 uv = (vec2(pixel) + 0.5) / vec2(size);
+
+    ivec2 under = texel_under(pixel, size, textureSize(u_depth, 0));
+    vec2 previous_uv;
+    if (depth_is_far(texelFetch(u_depth, under, 0).r)) {
+        vec4 world = params.inv_view_proj * vec4(uv * 2.0 - 1.0, DEPTH_FAR, 1.0);
+        vec4 previous = params.prev_view_proj * vec4(world.xyz / world.w, 1.0);
+        previous_uv = (previous.xy / previous.w) * 0.5 + 0.5;
+    } else {
+        previous_uv = uv - texelFetch(u_velocity, under, 0).rg;
+    }
+    float speed = sqrt(5.0 * length(uv - previous_uv));
+    imageStore(u_speed, pixel, vec4(speed));
+
+    bool responsive = false;
+    if ((params.flags.y & BLENDED) != 0u) {
+        responsive = texelFetch(u_reveal, pixel, 0).r < FULLY_REVEALED;
+    }
+    if ((params.flags.y & REFRACTED) != 0u) {
+        responsive = responsive || texelFetch(u_refraction, pixel, 0).a > 0.5 / 255.0;
+    }
+    bool outside = any(lessThan(previous_uv, vec2(0.0))) || any(greaterThan(previous_uv, vec2(1.0)));
+
+    vec3 resolved = current;
+    if (params.flags.x == 0u && !responsive && !outside) {
+        vec3 previous = display_decode(textureLod(u_history, previous_uv, 0.0).rgb);
+        float previous_speed = textureLod(u_speed_history, previous_uv, 0.0).r;
+        float speed_now = min(speed, 1.0);
+        float delta = abs(speed_now * speed_now - previous_speed * previous_speed) / 5.0;
+        float weight = 0.5 * clamp(1.0 - sqrt(delta) * SMAA_REPROJECTION_WEIGHT_SCALE, 0.0, 1.0);
+        resolved = mix(current, previous, weight);
+    }
+    imageStore(u_output, pixel, vec4(display_encode(resolved), 1.0));
+}

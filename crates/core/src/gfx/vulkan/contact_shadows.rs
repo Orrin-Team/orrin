@@ -99,7 +99,8 @@ impl ContactShadowPass {
     /// — the same call the forward pass shades with, so the two cannot disagree
     /// about which side of a surface the sun is on. The view matrix here is the
     /// frame's, not the camera's own, for the reason every rasterising pass
-    /// takes its matrices from `FrameView`.
+    /// takes its matrices from `FrameView`. `two_phase` is a frame SMAA 4x
+    /// averages with the one before alone, which the dither then cycles over.
     pub(super) fn begin_frame(
         &mut self,
         device: &Device,
@@ -107,6 +108,7 @@ impl ContactShadowPass {
         view: &FrameView,
         to_sun: Vec3,
         frame: BufferId,
+        two_phase: bool,
     ) -> ContactShadowUniforms {
         // A direction, so the view matrix's translation must not apply.
         let light_direction = view.view.transform_vector3(to_sun).normalize_or_zero();
@@ -132,7 +134,7 @@ impl ContactShadowPass {
             settings.intensity.clamp(0.0, 1.0),
             fade_start,
             fade_end,
-            (self.frame % DITHER_PHASES) as f32,
+            (self.frame % if two_phase { 2 } else { DITHER_PHASES }) as f32,
         ];
         let direction = [light_direction.x, light_direction.y, light_direction.z, 0.0];
         let mut words = [0u32; 12];

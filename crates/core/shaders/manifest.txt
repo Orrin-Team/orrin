@@ -179,6 +179,7 @@ taa_resolve_comp compute taa_resolve.comp
 taa_resolve_comp_upscale compute taa_resolve.comp ORRIN_TAA_UPSCALE=1
 tonemap_frag fragment tonemap.frag
 tonemap_frag_encoded fragment tonemap.frag ORRIN_ENCODED=1
+tssmaa_resolve_comp compute tssmaa_resolve.comp
 ui_frag fragment ui.frag
 ui_vert vertex ui.vert
 ui_shape_frag fragment ui_shape.frag

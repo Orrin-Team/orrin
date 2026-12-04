@@ -42,7 +42,7 @@ use super::refraction::{ACCUM_FORMAT as REFRACTION_ACCUM_FORMAT, SCENE_LEVELS};
 use super::shadow::SHADOW_FORMAT;
 use super::smaa::{
     AREA_EXTENT, AREA_FORMAT, EDGES_FORMAT, SEARCH_EXTENT, SEARCH_FORMAT, SEPARATED_FORMAT,
-    WEIGHTS_FORMAT,
+    SPEED_FORMAT, WEIGHTS_FORMAT,
 };
 use super::ssao::AO_FORMAT;
 use super::ssr::{HIZ_FORMAT, HIZ_LEVELS, RAY_FORMAT, SOURCE_LEVELS};
@@ -313,6 +313,9 @@ pub struct FrameConfig {
     /// temporal resolve (see `vulkan::smaa`). Needs `deferred_msaa`, and
     /// excludes `taa`, upscaling and the path-traced reference.
     pub smaa: bool,
+    /// Whether that frame also blends its S2x with the last frame's,
+    /// reprojected, over a two-phase jitter: SMAA 4x. Needs `smaa`.
+    pub smaa_temporal: bool,
 }
 
 /// What a screenshot shows.
@@ -386,6 +389,8 @@ pub enum PassBody {
     SmaaWeights,
     /// Each blended by its weights, and the two averaged.
     SmaaBlend,
+    /// This frame's S2x blended with the last frame's, reprojected: SMAA 4x.
+    TssmaaResolve,
     /// Reduces the depth this frame rasterised to a max pyramid, for the *next*
     /// frame's cull to test against.
     OcclusionHiz,
@@ -874,6 +879,33 @@ pub struct SmaaIds {
     /// writes: imported so the dispatch that samples them names them.
     pub area: ResourceId,
     pub search: ResourceId,
+    /// SMAA 4x's images, in a frame that resolves over time.
+    pub temporal: Option<TemporalSmaaIds>,
+}
+
+impl SmaaIds {
+    /// What the tonemap decodes: SMAA 4x's result where the frame has one,
+    /// and the S2x otherwise.
+    pub fn display(&self) -> ResourceId {
+        self.temporal.map_or(self.color, |temporal| temporal.output)
+    }
+}
+
+/// SMAA 4x's history and result. `SmaaIds::color` is then **imported**, one
+/// half of a ping-ponged pair with `history`, as `speed` is with
+/// `speed_history`, for the reason the TAA history is: the allocation written
+/// this frame is the one read as history next.
+#[derive(Clone, Copy, Debug)]
+pub struct TemporalSmaaIds {
+    /// Last frame's S2x, not its resolved output: the reference's resolve is
+    /// not recursive.
+    pub history: ResourceId,
+    /// How fast each pixel moved, this frame and last, as the reference packs
+    /// it: `sqrt(5 * |velocity|)`.
+    pub speed: ResourceId,
+    pub speed_history: ResourceId,
+    /// The two frames blended, gamma-2 encoded: what the tonemap decodes.
+    pub output: ResourceId,
 }
 
 /// What the one geometry pass in front of shading leaves behind. Written
@@ -1281,7 +1313,7 @@ fn reads_display(
     smaa: Option<SmaaIds>,
 ) -> PassBuilder<'_> {
     if let Some(smaa) = smaa {
-        return pass.access(smaa.color, Access::Sampled);
+        return pass.access(smaa.display(), Access::Sampled);
     }
     // Reading `exposure` is also what orders this behind the metering: nothing
     // else connects the two, since tonemap and the histogram pass both only read
@@ -1346,6 +1378,10 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
     assert!(
         config.deferred || !config.deferred_msaa,
         "only a deferred frame has a G-buffer to multisample"
+    );
+    assert!(
+        config.smaa || !config.smaa_temporal,
+        "SMAA 4x is SMAA S2x over time"
     );
     assert!(
         !config.smaa || (config.deferred_msaa && !config.taa && !config.ray_path_trace),
@@ -3412,7 +3448,28 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
         let edges = image(&mut builder, "smaa_edges", EDGES_FORMAT);
         let weights = ["smaa_weights_0", "smaa_weights_1"]
             .map(|name| image(&mut builder, name, WEIGHTS_FORMAT));
-        let color = image(&mut builder, "smaa_color", SEPARATED_FORMAT);
+        // Over time, the S2x is kept for the next frame, so it and the speed
+        // beside it are imported halves of ping-ponged pairs. Each half is
+        // entered `Undefined`, every texel written, and left where its twin
+        // enters as history.
+        let kept = |builder: &mut GraphBuilder, name, format, entry| {
+            builder.import_image(
+                name,
+                ImageDesc::new(format).extent(Extent::Output),
+                entry,
+                ImageLayout::ShaderReadOnlyOptimal,
+            )
+        };
+        let color = if config.smaa_temporal {
+            kept(
+                &mut builder,
+                "smaa_color",
+                SEPARATED_FORMAT,
+                ImageLayout::Undefined,
+            )
+        } else {
+            image(&mut builder, "smaa_color", SEPARATED_FORMAT)
+        };
         // Constants uploaded once and never written: entered and left
         // sampled, so no frame transitions them.
         let table = |builder: &mut GraphBuilder, name, format, extent| {
@@ -3458,6 +3515,48 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
             .build();
         record(id, PassBody::SmaaBlend, &mut bodies);
 
+        // SMAA 4x: this frame's S2x and last frame's, reprojected. What the
+        // blended queues drew carries no motion of its own, so their coverage
+        // is read as a mask that keeps the current frame there; the depth
+        // tells the sky, which the prepass gave no motion.
+        let temporal = config.smaa_temporal.then(|| {
+            let prepass = prepass.expect("SMAA 4x reprojects by the prepass's motion");
+            let read = ImageLayout::ShaderReadOnlyOptimal;
+            let history = kept(&mut builder, "smaa_history", SEPARATED_FORMAT, read);
+            let speed = kept(
+                &mut builder,
+                "smaa_speed",
+                SPEED_FORMAT,
+                ImageLayout::Undefined,
+            );
+            let speed_history = kept(&mut builder, "smaa_speed_history", SPEED_FORMAT, read);
+            let output = image(&mut builder, "tssmaa_color", SEPARATED_FORMAT);
+            let mut pass = builder
+                .pass("tssmaa_resolve", PassKind::Compute)
+                .access(color, Access::Sampled)
+                .access(history, Access::Sampled)
+                .access(speed_history, Access::Sampled)
+                .access(prepass.velocity, Access::Sampled)
+                .access(prepass.depth, Access::Sampled);
+            if let Some(transparency) = transparency {
+                pass = pass.access(transparency.reveal, Access::Sampled);
+            }
+            if let Some(refraction) = refraction {
+                pass = pass.access(refraction.accum, Access::Sampled);
+            }
+            let id = pass
+                .access(speed, Access::StorageWrite)
+                .access(output, Access::StorageWrite)
+                .build();
+            record(id, PassBody::TssmaaResolve, &mut bodies);
+            TemporalSmaaIds {
+                history,
+                speed,
+                speed_history,
+                output,
+            }
+        });
+
         SmaaIds {
             separated,
             edges,
@@ -3465,6 +3564,7 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
             color,
             area,
             search,
+            temporal,
         }
     });
 

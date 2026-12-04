@@ -969,6 +969,7 @@ impl VulkanRenderer {
             detail_depth: false,
             deferred_msaa: false,
             smaa: false,
+            smaa_temporal: false,
         };
         let frame = frame::declare(config).expect("the engine's frame must compile");
         let slots = image_slots(&frame.graph);
@@ -1208,6 +1209,9 @@ impl VulkanRenderer {
     /// of the next. Nothing here detects a cut; the caller knows it made one.
     pub fn reset_temporal_history(&self) {
         self.taa.reset();
+        if let Some(smaa) = &self.smaa {
+            smaa.reset();
+        }
     }
 
     /// What resolved the last frame, against what was asked for, and why the
@@ -2159,7 +2163,7 @@ impl VulkanRenderer {
     fn separates(&mut self, taa: &TaaSettings) -> bool {
         let asked = self.deferred()
             && self.deferred_settings.msaa
-            && self.deferred_settings.resolve == crate::scene::DeferredResolve::Smaa
+            && self.deferred_settings.resolve != crate::scene::DeferredResolve::Average
             && self.device.supports(Feature::DeferredMsaa);
         let refused = if !asked {
             None
@@ -2567,10 +2571,38 @@ impl VulkanRenderer {
                 && self.deferred_settings.msaa
                 && self.device.supports(Feature::DeferredMsaa),
             smaa,
+            smaa_temporal: smaa
+                && self.deferred_settings.resolve == crate::scene::DeferredResolve::Smaa4x,
         });
 
         self.follow_texture_bias();
 
+        // SMAA 4x's two pairs, this frame's halves and last frame's, as the
+        // images the frame imports them as.
+        if let Some(pass) = self.smaa.as_mut() {
+            let temporal = self.frame.ids.smaa.and_then(|ids| ids.temporal);
+            let views = pass.begin_frame(&self.device, temporal.is_some(), self.backend.extent());
+            if let (Some(ids), Some(views)) = (self.frame.ids.smaa, views) {
+                let temporal = temporal.expect("views only for a frame over time");
+                for (id, whole) in [
+                    (ids.color, views.color),
+                    (temporal.history, views.history),
+                    (temporal.speed, views.speed),
+                    (temporal.speed_history, views.speed_history),
+                ] {
+                    self.table.import(
+                        id,
+                        crate::gfx::images::ImageEntry {
+                            whole,
+                            levels: Vec::new(),
+                            layers: Vec::new(),
+                            extent: views.extent,
+                            mip_levels: 1,
+                        },
+                    );
+                }
+            }
+        }
         // The lookup tables the SMAA weights sample, as the images the frame
         // imports them as.
         if let (Some(ids), Some(pass)) = (self.frame.ids.smaa, self.smaa.as_ref()) {
@@ -2760,9 +2792,14 @@ impl VulkanRenderer {
         // Before anything records: this is where the frame's subpixel jitter is
         // chosen, and every pass that rasterises geometry has to be drawn with
         // the matrices it returns rather than deriving its own from `camera`.
-        let view = self
-            .taa
-            .begin_frame(&self.device, taa, camera, extents, vendor_resolve);
+        let view = self.taa.begin_frame(
+            &self.device,
+            taa,
+            camera,
+            extents,
+            vendor_resolve,
+            self.config.smaa_temporal,
+        );
         let upscale = upscaler::FrameInputs {
             jitter: view.jitter_pixels.to_array(),
             render,
@@ -3368,6 +3405,7 @@ impl VulkanRenderer {
                 &view,
                 lighting.sun.direction_to_light(),
                 frame_uniforms.expect("contact shadows read the geometry prepass"),
+                self.config.smaa_temporal,
             )
         });
 
@@ -4892,7 +4930,10 @@ impl FrameRecord<'_> {
                         ids.separated.map(|image| self.table.texture(image)),
                     );
             }
-            PassBody::SmaaEdges | PassBody::SmaaWeights | PassBody::SmaaBlend => {
+            PassBody::SmaaEdges
+            | PassBody::SmaaWeights
+            | PassBody::SmaaBlend
+            | PassBody::TssmaaResolve => {
                 let ids = self
                     .frame
                     .ids
@@ -4922,7 +4963,41 @@ impl FrameRecord<'_> {
                         );
                     }
                     PassBody::SmaaWeights => {
-                        pass.record_weights(self.device, encoder, edges, weights);
+                        let phase = ids.temporal.map(|_| self.view.smaa_phase);
+                        pass.record_weights(self.device, encoder, edges, weights, phase);
+                    }
+                    PassBody::TssmaaResolve => {
+                        let temporal = ids.temporal.expect("the resolve over time has its images");
+                        let prepass = self
+                            .frame
+                            .ids
+                            .prepass
+                            .expect("SMAA 4x reprojects by the prepass's motion");
+                        let inputs = smaa::ResolveInputs {
+                            color: self.table.texture(ids.color),
+                            history: self.table.texture(temporal.history),
+                            speed_history: self.table.texture(temporal.speed_history),
+                            velocity: self.table.texture(prepass.velocity),
+                            depth: self.table.texture(prepass.depth),
+                            reveal: self
+                                .frame
+                                .ids
+                                .transparency
+                                .map(|ids| self.table.texture(ids.reveal)),
+                            refraction: self
+                                .frame
+                                .ids
+                                .refraction
+                                .map(|ids| self.table.texture(ids.accum)),
+                        };
+                        pass.record_resolve(
+                            self.device,
+                            encoder,
+                            &self.view,
+                            &inputs,
+                            self.table.texture(temporal.speed),
+                            self.table.texture(temporal.output),
+                        );
                     }
                     _ => pass.record_blend(
                         self.device,
@@ -5752,7 +5827,7 @@ impl FrameRecord<'_> {
                         self.device,
                         encoder,
                         self.output_extent,
-                        self.table.texture(ids.color),
+                        self.table.texture(ids.display()),
                     );
             }
             PassBody::Tonemap | PassBody::Screenshot => {
@@ -5870,6 +5945,7 @@ impl FrameRecord<'_> {
             | PassBody::SmaaEdges
             | PassBody::SmaaWeights
             | PassBody::SmaaBlend
+            | PassBody::TssmaaResolve
             | PassBody::RefractionScene
             | PassBody::RefractionComposite
             | PassBody::TaaResolve

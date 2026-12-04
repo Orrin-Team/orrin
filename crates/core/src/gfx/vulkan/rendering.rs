@@ -710,6 +710,7 @@ pub(super) fn rendering_info(
         | PassBody::SmaaEdges
         | PassBody::SmaaWeights
         | PassBody::SmaaBlend
+        | PassBody::TssmaaResolve
         | PassBody::RefractionScene
         | PassBody::RefractionComposite
         | PassBody::TaaResolve

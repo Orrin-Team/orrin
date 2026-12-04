@@ -66,6 +66,13 @@ pub enum DeferredResolve {
     /// and no path-traced reference, on a device that can store the samples
     /// (`Feature::DeferredSmaa`); elsewhere `Average`, with a warning.
     Smaa,
+    /// `Smaa` and its temporal half, the reference's SMAA 4x: the projection
+    /// jittered over two phases, and each frame's S2x blended with the last
+    /// one's reprojected, so each pixel is resolved from four positions. Costs
+    /// a reprojection pass, two images kept from frame to frame, and a frame
+    /// of lag where the history is rejected, as a temporal resolve does.
+    /// Falls back as `Smaa` does.
+    Smaa4x,
 }
 
 impl Default for DeferredSettings {
