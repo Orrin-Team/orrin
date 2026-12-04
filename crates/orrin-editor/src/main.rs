@@ -82,6 +82,9 @@ fn main() {
                 }),
                 window_background: WindowBackgroundAppearance::Transparent,
                 window_min_size: Some(size(px(900.), px(560.))),
+                // GPUI holds an unfocused window to 30 frames a second, and the
+                // viewport is watched from beside the window being typed in.
+                inactive_frame_interval: None,
                 ..Default::default()
             };
             gpui_kit::open_window(options, cx, |window, cx| {
