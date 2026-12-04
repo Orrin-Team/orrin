@@ -23,14 +23,20 @@
 //!
 //! Every stage after the lit resolve is affine in the opaque colour at a
 //! pixel — a reflection adds what it found elsewhere, the blended queue mixes
-//! by its transmittance, the refraction puts its coverage over — so `T`, the
-//! share of the opaque colour that reaches `F`, makes that exact: the
-//! transparency's revealage times what the refraction left uncovered, one
-//! where the frame has neither. The lens and the shutter are affine too, but
-//! their `T` is not taken yet, so an edge inside a defocused or blurred region
-//! keeps its sharp samples' fringe over the blur. Where the edges leave a pixel
-//! clear, both samples are `F`, and the lit frame's second sample, which was
-//! never lit there, is not read.
+//! by its transmittance, the refraction puts its coverage over, the lens mixes
+//! its two fields over the sharp frame, the shutter averages taps along a
+//! streak — so `T`, the share of the pixel's own opaque colour that reaches
+//! `F`, makes that exact: the transparency's revealage, times what the
+//! refraction left uncovered, times what the depth-of-field composite kept of
+//! the sharp frame, times the motion-blur gather's weight on the pixel's own
+//! tap; one for each pass the frame does not run. The composite's share is
+//! recomputed from what it mixed by (`shaders/dof_weights.glsl`); the gather's
+//! depends on every tap, so the gather writes it beside its result
+//! (`ORRIN_SHARP_SHARE`) in a frame that separates. A sample's colour does reach
+//! its neighbours' fields and taps too; that light is blurred, and a sharp
+//! difference blurred away is what the factor stands for. Where the edges leave
+//! a pixel clear, both samples are `F`, and the lit frame's second sample,
+//! which was never lit there, is not read.
 //!
 //! **The display transform** is the tonemap's own, `shaders/tonemap.glsl`, so
 //! the frame's exposure, bloom and curve are applied here once and the tonemap
@@ -131,10 +137,12 @@ pub enum SmaaView {
     Weights = 2,
 }
 
-/// Which of the blended queues drew the frame: `deferred_separate.comp`'s
+/// Which of the passes that mix the opaque frame ran: `deferred_separate.comp`'s
 /// `queues` bits.
 const BLENDED: u32 = 1;
 const REFRACTED: u32 = 2;
+const FOCUSED: u32 = 4;
+const SHUTTERED: u32 = 8;
 
 /// What `deferred_separate` reads, as `declare` said it would.
 pub(super) struct SeparateInputs {
@@ -145,6 +153,18 @@ pub(super) struct SeparateInputs {
     pub bloom: TextureViewId,
     pub reveal: Option<TextureViewId>,
     pub refraction: Option<TextureViewId>,
+    pub dof: Option<DofInputs>,
+    /// The motion-blur gather's sharp share.
+    pub shutter: Option<TextureViewId>,
+}
+
+/// What the depth-of-field composite mixed by: the depth, its two fields and
+/// its push constants.
+pub(super) struct DofInputs {
+    pub depth: TextureViewId,
+    pub near: TextureViewId,
+    pub far: TextureViewId,
+    pub constants: [u32; 4],
 }
 
 /// The tonemap's three values, which the separation applies in its place.
@@ -254,14 +274,31 @@ impl SmaaPass {
                 texture(6, inputs.refraction.unwrap_or(inputs.edges)),
                 storage(7, targets[0]),
                 storage(8, targets[1]),
+                texture(9, inputs.dof.as_ref().map_or(inputs.edges, |dof| dof.depth)),
+                self.sampled(
+                    10,
+                    inputs.dof.as_ref().map_or(inputs.edges, |dof| dof.near),
+                    true,
+                ),
+                self.sampled(
+                    11,
+                    inputs.dof.as_ref().map_or(inputs.edges, |dof| dof.far),
+                    true,
+                ),
+                texture(12, inputs.shutter.unwrap_or(inputs.edges)),
             ],
         );
-        let queues = if inputs.reveal.is_some() { BLENDED } else { 0 }
-            | if inputs.refraction.is_some() {
-                REFRACTED
-            } else {
-                0
-            };
+        let queues = [
+            (inputs.reveal.is_some(), BLENDED),
+            (inputs.refraction.is_some(), REFRACTED),
+            (inputs.dof.is_some(), FOCUSED),
+            (inputs.shutter.is_some(), SHUTTERED),
+        ]
+        .into_iter()
+        .filter(|(ran, _)| *ran)
+        .fold(0, |bits, (_, bit)| bits | bit);
+        let [coc_scale, focus_distance, near, far] =
+            inputs.dof.as_ref().map_or([0; 4], |dof| dof.constants);
 
         encoder.bind_pipeline(self.separate);
         encoder.bind_group(0, set);
@@ -270,6 +307,10 @@ impl SmaaPass {
             display.auto_exposure as u32,
             display.bloom_strength.to_bits(),
             queues,
+            coc_scale,
+            focus_distance,
+            near,
+            far,
         ]);
         Self::dispatch(device, encoder, targets[0], 1);
     }

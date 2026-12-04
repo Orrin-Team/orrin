@@ -1182,6 +1182,9 @@ impl VulkanRenderer {
             if config.smaa && self.smaa.is_none() {
                 self.smaa = Some(smaa::SmaaPass::new(&self.device, config.color_format));
             }
+            if config.smaa && config.motion_blur {
+                self.motion_blur.build_sharp(&self.device);
+            }
         } else if !self.backend.is_stale(self.extents()) {
             return;
         }
@@ -4855,6 +4858,24 @@ impl FrameRecord<'_> {
                         .ids
                         .refraction
                         .map(|ids| self.table.texture(ids.accum)),
+                    dof: self.frame.ids.dof.map(|ids| smaa::DofInputs {
+                        depth: self.table.texture(
+                            self.frame
+                                .ids
+                                .prepass
+                                .expect("depth of field reads the geometry prepass")
+                                .depth,
+                        ),
+                        near: self.table.texture(ids.near),
+                        far: self.table.texture(ids.far),
+                        constants: self.dof.composite_constants(),
+                    }),
+                    shutter: self
+                        .frame
+                        .ids
+                        .motion_blur
+                        .and_then(|ids| ids.sharp)
+                        .map(|sharp| self.table.texture(sharp)),
                 };
                 let display = smaa::Display {
                     manual_exposure: self.hdr.manual_exposure,
@@ -5106,6 +5127,7 @@ impl FrameRecord<'_> {
                 let depth = self.table.texture(prepass.depth);
                 let neighbour = self.table.texture(ids.neighbour);
                 let target = self.table.texture(ids.output);
+                let sharp = ids.sharp.map(|sharp| self.table.texture(sharp));
 
                 self.motion_blur.record_gather(
                     self.device,
@@ -5116,6 +5138,7 @@ impl FrameRecord<'_> {
                     depth,
                     neighbour,
                     target,
+                    sharp,
                 );
             }
             PassBody::CullReset => {

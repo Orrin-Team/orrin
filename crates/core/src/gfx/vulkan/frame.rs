@@ -33,7 +33,7 @@ use super::contact_shadows::MASK_FORMAT;
 use super::dof::COC_TILE_SHIFT;
 use super::fog::{FOG_FORMAT, FROXEL_SHIFT, FROXEL_SLICES, LIGHT_SHIFT, LIGHT_STATE_FORMAT};
 use super::hdr::{HDR_FORMAT, HDR_WIDE_FORMAT};
-use super::motion_blur::TILE_SHIFT;
+use super::motion_blur::{SHARP_FORMAT, TILE_SHIFT};
 use super::occlusion::{OCCLUSION_FORMAT, OCCLUSION_LEVELS};
 use super::oit::{ACCUM_FORMAT, REVEAL_FORMAT};
 use super::outline::OUTLINE_MASK_FORMAT;
@@ -1229,6 +1229,9 @@ pub struct MotionBlurIds {
     pub tile: ResourceId,
     pub neighbour: ResourceId,
     pub output: ResourceId,
+    /// The share of each pixel of `output` that is its own colour, in a frame
+    /// that separates its samples (`vulkan::smaa`).
+    pub sharp: Option<ResourceId>,
 }
 
 pub struct Frame {
@@ -3178,21 +3181,32 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
             .build();
         record(id, PassBody::MotionBlurNeighbourMax, &mut bodies);
 
-        let id = builder
+        // Read back where the frame separates its samples, so a sample's
+        // departure from the pixel is smeared as the pixel was.
+        let sharp = config.smaa.then(|| {
+            builder.create_image(
+                "motion_blur_sharp",
+                ImageDesc::new(SHARP_FORMAT).extent(Extent::Output),
+            )
+        });
+        let mut gather = builder
             .pass("motion_blur_gather", PassKind::Compute)
             .access(source, Access::Sampled)
             .access(prepass.velocity, Access::Sampled)
             .access(prepass.depth, Access::Sampled)
             .access(neighbour, Access::Sampled)
-            .access(output, Access::StorageWrite)
-            .build();
-        record(id, PassBody::MotionBlurGather, &mut bodies);
+            .access(output, Access::StorageWrite);
+        if let Some(sharp) = sharp {
+            gather = gather.access(sharp, Access::StorageWrite);
+        }
+        record(gather.build(), PassBody::MotionBlurGather, &mut bodies);
 
         MotionBlurIds {
             source,
             tile,
             neighbour,
             output,
+            sharp,
         }
     });
     if let Some(motion_blur) = motion_blur {
@@ -3343,9 +3357,9 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
 
     // After the metering and the bloom, which read the single-sample frame,
     // and with them and its own samples rebuilds each sample's displayed
-    // colour (`vulkan::smaa`). What the blended queues let through of the
-    // opaque frame is the share of a sample's difference that reaches the
-    // picture, so it reads what they blended by.
+    // colour (`vulkan::smaa`). What the blended queues, the lens and the
+    // shutter let through of the opaque frame is the share of a sample's
+    // difference that reaches the picture, so it reads what they mixed by.
     let smaa = config.smaa.then(|| {
         let msaa = gbuffer
             .and_then(|gbuffer| gbuffer.msaa)
@@ -3370,6 +3384,20 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
         }
         if let Some(refraction) = refraction {
             pass = pass.access(refraction.accum, Access::Sampled);
+        }
+        // What the lens and the shutter kept of the pixel's own colour.
+        if let Some(dof) = dof {
+            pass = pass
+                .access(dof.near, Access::Sampled)
+                .access(dof.far, Access::Sampled);
+        }
+        if dof.is_some()
+            && let Some(prepass) = prepass
+        {
+            pass = pass.access(prepass.depth, Access::Sampled);
+        }
+        if let Some(sharp) = motion_blur.and_then(|ids| ids.sharp) {
+            pass = pass.access(sharp, Access::Sampled);
         }
         for image in separated {
             pass = pass.access(image, Access::StorageWrite);

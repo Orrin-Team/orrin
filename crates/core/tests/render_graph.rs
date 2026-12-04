@@ -2491,8 +2491,9 @@ fn the_two_sample_lighting_runs_from_the_sample_depth_to_the_lit_frames_resolve(
 /// both separated images and the geometric edges, the weights from those and
 /// the two lookup tables, which no barrier moves out of the sampled layout,
 /// and the blend from both images and their weights; the tonemap and the
-/// screenshot then read the blend's image and nothing else. The averaged frame
-/// declares none of it.
+/// screenshot then read the blend's image and nothing else. With depth of
+/// field and motion blur, the separation also reads what each kept of a
+/// pixel's own colour. The averaged frame declares none of it.
 #[test]
 fn a_frame_that_separates_its_samples_tonemaps_only_what_smaa_resolved() {
     use orrin_core::gfx::format::SampleCount;
@@ -2687,6 +2688,47 @@ fn a_frame_that_separates_its_samples_tonemaps_only_what_smaa_resolved() {
             );
         }
     }
+
+    // With the lens and the shutter, what each kept of the pixel's own
+    // colour: the composite's fields and the depth it mixed by, and the
+    // gather's sharp share, which it writes only here.
+    let blurred = FrameConfig {
+        dof: true,
+        motion_blur: true,
+        ..averaged
+    };
+    let frame = declare(FrameConfig {
+        smaa: true,
+        ..blurred
+    })
+    .unwrap();
+    let graph = &frame.graph;
+    assert!(graph.culled().is_empty(), "{graph}");
+    let order: Vec<&str> = graph
+        .order()
+        .iter()
+        .map(|&pass| graph.pass_name(pass))
+        .collect();
+    let accesses = |name: &str| {
+        let slot = order.iter().position(|&pass| pass == name).unwrap();
+        graph.accesses(graph.order()[slot]).to_vec()
+    };
+    let dof = frame.ids.dof.unwrap();
+    let sharp = frame.ids.motion_blur.unwrap().sharp.unwrap();
+    for resource in [dof.near, dof.far, frame.ids.prepass.unwrap().depth, sharp] {
+        assert!(
+            accesses("deferred_separate").contains(&(resource, Access::Sampled)),
+            "{}",
+            graph.resource_name(resource)
+        );
+    }
+    assert!(accesses("motion_blur_gather").contains(&(sharp, Access::StorageWrite)));
+    assert_eq!(
+        image_desc(graph, "motion_blur_sharp").unwrap().format,
+        Format::R32Float
+    );
+    let unseparated = declare(blurred).unwrap();
+    assert!(unseparated.ids.motion_blur.unwrap().sharp.is_none());
 
     let plain = declare(averaged).unwrap();
     assert!(plain.ids.smaa.is_none());

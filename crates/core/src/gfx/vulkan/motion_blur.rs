@@ -51,10 +51,18 @@ const MAX_BLUR_PIXELS: f32 = (2 << TILE_SHIFT) as f32;
 /// range.
 const UBO_WORDS: usize = 40;
 
+/// The share of each pixel's result that is its own colour, written by the
+/// gather's `ORRIN_SHARP_SHARE` variant: a fraction, and a storage format
+/// every device has.
+pub(super) const SHARP_FORMAT: crate::gfx::format::Format = crate::gfx::format::Format::R32Float;
+
 pub struct MotionBlurPass {
     tile_max_pipeline: PipelineId,
     neighbour_max_pipeline: PipelineId,
     gather_pipeline: PipelineId,
+    /// The gather that also writes the sharp share, built on the first frame
+    /// that separates its samples (`vulkan::smaa`).
+    sharp_pipeline: Option<PipelineId>,
     /// Nearest throughout. Velocity and depth interpolated across a silhouette
     /// describe a surface that is not there, and a tile maximum averaged with
     /// its neighbour is no longer a maximum.
@@ -90,6 +98,7 @@ impl MotionBlurPass {
             tile_max_pipeline,
             neighbour_max_pipeline,
             gather_pipeline,
+            sharp_pipeline: None,
             nearest_clamp,
             settings: MotionBlurSettings::default(),
             near: 0.1,
@@ -217,6 +226,18 @@ impl MotionBlurPass {
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// Builds the gather that writes the sharp share, once.
+    pub(super) fn build_sharp(&mut self, device: &Device) {
+        if self.sharp_pipeline.is_none() {
+            self.sharp_pipeline = Some(device.create_compute_pipeline(&ComputePipelineDesc {
+                shader: ShaderId::MotionBlurGatherCompSharp.into(),
+            }));
+        }
+    }
+
+    /// The gather into `target`, and where `sharp` is given, the share of
+    /// each pixel that is its own colour into it.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn record_gather(
         &self,
         device: &Device,
@@ -227,7 +248,14 @@ impl MotionBlurPass {
         depth: TextureViewId,
         neighbour: TextureViewId,
         target: TextureViewId,
+        sharp: Option<TextureViewId>,
     ) {
+        let pipeline = match sharp {
+            Some(_) => self
+                .sharp_pipeline
+                .expect("a frame that separates its samples builds the sharp gather"),
+            None => self.gather_pipeline,
+        };
         let sampled = |binding, view| Binding {
             binding,
             resource: BindingResource::SampledTexture {
@@ -235,26 +263,29 @@ impl MotionBlurPass {
                 sampler: self.nearest_clamp,
             },
         };
-        let set = device.create_transient_bind_group(
-            self.gather_pipeline,
-            0,
-            &[
-                sampled(0, color),
-                sampled(1, velocity),
-                sampled(2, depth),
-                sampled(3, neighbour),
-                Binding {
-                    binding: 4,
-                    resource: BindingResource::StorageTexture(target),
-                },
-                Binding {
-                    binding: 5,
-                    resource: BindingResource::UniformBuffer(self.uniforms(device, view)),
-                },
-            ],
-        );
+        let mut bindings = vec![
+            sampled(0, color),
+            sampled(1, velocity),
+            sampled(2, depth),
+            sampled(3, neighbour),
+            Binding {
+                binding: 4,
+                resource: BindingResource::StorageTexture(target),
+            },
+            Binding {
+                binding: 5,
+                resource: BindingResource::UniformBuffer(self.uniforms(device, view)),
+            },
+        ];
+        if let Some(sharp) = sharp {
+            bindings.push(Binding {
+                binding: 6,
+                resource: BindingResource::StorageTexture(sharp),
+            });
+        }
+        let set = device.create_transient_bind_group(pipeline, 0, &bindings);
 
-        builder.bind_pipeline(self.gather_pipeline);
+        builder.bind_pipeline(pipeline);
         builder.bind_group(0, set);
         dispatch_over(device, builder, target);
     }

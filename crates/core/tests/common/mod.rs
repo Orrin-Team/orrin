@@ -218,6 +218,24 @@ fn zoom_glass() -> CaptureSettings {
     }
 }
 
+/// Down onto the brushed sphere of the lobe row from four metres, the lens's
+/// focus, through a long lens, so the cube grid fifteen metres behind it is a
+/// few pixels out of focus: the default lens at the scene's own field of view
+/// blurs less than a pixel anywhere in the rig.
+fn zoom_dof() -> CaptureSettings {
+    CaptureSettings {
+        render_path: RenderPath::Deferred,
+        dof: true,
+        camera: Some(Camera {
+            position: Vec3::new(-2.9, 8.0, 16.5),
+            target: Vec3::new(-2.9, 6.0, 13.0),
+            fov_y: 20f32.to_radians(),
+            ..Camera::default()
+        }),
+        ..CaptureSettings::default()
+    }
+}
+
 /// Close on a stand of leaf cards from below, so their edges cross the sky,
 /// with the temporal resolve off; the forward one at its four samples.
 fn foliage_cutouts(render_path: RenderPath) -> CaptureSettings {
@@ -421,6 +439,32 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
                     ..CaptureSettings::default()
                 })
             },
+        ),
+        // The lens over the deferred frame, averaged and resolved by SMAA, on
+        // a sphere in focus against the cube grid defocused behind it: the
+        // grid's silhouettes are as soft in the second as in the first, each
+        // sample's difference from its pixel blurred as the pixel was rather
+        // than left as a sharp fringe over the blur, and the sphere's rim,
+        // in focus, has SMAA's edge.
+        (
+            "deferred-msaa-zoom-dof-taa-off",
+            two_samples(CaptureSettings {
+                taa: false,
+                ..zoom_dof()
+            }),
+        ),
+        ("deferred-smaa-zoom-dof", separated(zoom_dof())),
+        // The shutter over it. Nothing moves in a capture, so the gather keeps
+        // every pixel's own colour and this is `deferred-smaa-s2x` to the bit:
+        // what it proves is that a still frame's shutter leaves the samples
+        // alone.
+        (
+            "deferred-smaa-motion-blur",
+            separated(CaptureSettings {
+                render_path: RenderPath::Deferred,
+                motion_blur: true,
+                ..CaptureSettings::default()
+            }),
         ),
         // Silhouettes seen through blended glass, averaged and resolved by
         // SMAA: the second's edges under the pane step as much less as the

@@ -231,13 +231,20 @@ impl DofPass {
 
         builder.bind_pipeline(self.composite_pipeline);
         builder.bind_group(0, set);
-        builder.push_constants(&[
+        builder.push_constants(&self.composite_constants());
+        dispatch_over(device, builder, target);
+    }
+
+    /// The composite's push constants: the circle of confusion's scale, the
+    /// focus distance and the depth range. What a reader of how the composite
+    /// mixed (`vulkan::smaa`) is handed too.
+    pub(super) fn composite_constants(&self) -> [u32; 4] {
+        [
             self.coc_scale.to_bits(),
             self.settings.focus_distance.to_bits(),
             self.near.to_bits(),
             self.far.to_bits(),
-        ]);
-        dispatch_over(device, builder, target);
+        ]
     }
 
     fn sampled(&self, binding: u32, view: TextureViewId, sampler: SamplerId) -> Binding {
