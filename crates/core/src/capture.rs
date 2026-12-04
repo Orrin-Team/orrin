@@ -164,6 +164,10 @@ pub struct CaptureSettings {
     /// centimetre of relief gets its own vantage point rather than a bigger
     /// image.
     pub camera: Option<Camera>,
+    /// The camera carried round its target on the last frames, or held still.
+    /// A still cannot show what a history does to something moving; the last
+    /// frame of a steady turn can.
+    pub camera_motion: Option<CameraMotion>,
     /// The editor's wireframe draw mode, through the same overlay frame the
     /// editor hands the renderer, with nothing else in it.
     pub wireframe: Option<crate::gfx::vulkan::wireframe::Wireframe>,
@@ -199,6 +203,15 @@ pub struct CaptureSettings {
     pub decal_material: bool,
     /// The way the sun's light travels, or `None` for the scene's own.
     pub sun_direction: Option<glam::Vec3>,
+}
+
+/// The camera moved by `step`, in world units, before each of the last
+/// `frames` frames, still looking at its target: what is nearer than the
+/// target slides across the frame one way and what is farther the other.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CameraMotion {
+    pub step: glam::Vec3,
+    pub frames: u32,
 }
 
 /// A reflective finish for the rig's ground, all metal so the reflection is
@@ -248,6 +261,7 @@ impl Default for CaptureSettings {
             fog: None,
             scene: SceneChoice::default(),
             camera: None,
+            camera_motion: None,
             wireframe: None,
             surface_time: Some(0.0),
             floor: None,
@@ -589,7 +603,13 @@ pub fn render(
     renderer.set_deferred(settings.deferred);
     renderer.set_deferred_edges_view(settings.deferred_edges_view);
     renderer.set_smaa_view(settings.smaa_view);
-    for _ in 0..settings.frames.max(1) {
+    let frames = settings.frames.max(1);
+    for frame in 0..frames {
+        if let Some(motion) = settings.camera_motion
+            && frame + motion.frames >= frames
+        {
+            world.resource_mut::<Camera>().position += motion.step;
+        }
         // Extraction reads *world* transforms, and a freshly built scene has
         // only local ones — the propagation that derives them is a system, not
         // something spawning does. Without it every renderable fails the query

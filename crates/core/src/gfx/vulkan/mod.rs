@@ -2589,6 +2589,8 @@ impl VulkanRenderer {
                     (temporal.history, views.history),
                     (temporal.speed, views.speed),
                     (temporal.speed_history, views.speed_history),
+                    (temporal.depth, views.depth),
+                    (temporal.depth_history, views.depth_history),
                 ] {
                     self.table.import(
                         id,
@@ -4981,8 +4983,17 @@ impl FrameRecord<'_> {
                             color: self.table.texture(ids.color),
                             history: self.table.texture(temporal.history),
                             speed_history: self.table.texture(temporal.speed_history),
+                            depth_history: self.table.texture(temporal.depth_history),
                             velocity: self.table.texture(prepass.velocity),
                             depth: self.table.texture(prepass.depth),
+                            samples: self.table.texture(
+                                self.frame
+                                    .ids
+                                    .gbuffer
+                                    .and_then(|gbuffer| gbuffer.msaa)
+                                    .expect("a frame separates its samples only at two")
+                                    .depth,
+                            ),
                             reveal: self
                                 .frame
                                 .ids
@@ -4999,7 +5010,7 @@ impl FrameRecord<'_> {
                             encoder,
                             &self.view,
                             &inputs,
-                            self.table.texture(temporal.speed),
+                            [temporal.speed, temporal.depth].map(|image| self.table.texture(image)),
                             self.table.texture(temporal.output),
                         );
                     }

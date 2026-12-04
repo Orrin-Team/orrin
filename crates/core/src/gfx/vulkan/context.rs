@@ -281,9 +281,10 @@ impl VkContext {
         let deferred_smaa = probe_deferred_smaa(&physical_device);
         if !deferred_smaa {
             tracing::info!(
-                "deferred SMAA: off, the device cannot store {:?} or {:?}",
+                "deferred SMAA: off, the device cannot store {:?}, {:?} or {:?}",
                 super::smaa::SEPARATED_FORMAT,
-                super::smaa::SPEED_FORMAT
+                super::smaa::SPEED_FORMAT,
+                super::smaa::DEPTH_FORMAT
             );
         }
 
@@ -754,22 +755,26 @@ fn probe_deferred_msaa(physical_device: &Arc<PhysicalDevice>) -> Result<(), Stri
     Ok(())
 }
 
-/// Whether the separated samples' format, and SMAA 4x's speed beside them,
-/// can be written as storage images and sampled, which Vulkan's
-/// mandatory-format table does not promise for either.
+/// Whether the separated samples' format, and SMAA 4x's speed and distance
+/// beside them, can be written as storage images and sampled, which Vulkan's
+/// mandatory-format table does not promise for any of them.
 fn probe_deferred_smaa(physical_device: &Arc<PhysicalDevice>) -> bool {
     use vulkano::format::FormatFeatures;
-    [super::smaa::SEPARATED_FORMAT, super::smaa::SPEED_FORMAT]
-        .into_iter()
-        .all(|format| {
-            physical_device
-                .format_properties(vk_format(format))
-                .is_ok_and(|properties| {
-                    properties
-                        .optimal_tiling_features
-                        .contains(FormatFeatures::STORAGE_IMAGE | FormatFeatures::SAMPLED_IMAGE)
-                })
-        })
+    [
+        super::smaa::SEPARATED_FORMAT,
+        super::smaa::SPEED_FORMAT,
+        super::smaa::DEPTH_FORMAT,
+    ]
+    .into_iter()
+    .all(|format| {
+        physical_device
+            .format_properties(vk_format(format))
+            .is_ok_and(|properties| {
+                properties
+                    .optimal_tiling_features
+                    .contains(FormatFeatures::STORAGE_IMAGE | FormatFeatures::SAMPLED_IMAGE)
+            })
+    })
 }
 
 /// The device's queue families, read for [`transfer_slot`].

@@ -15,6 +15,7 @@ pub enum Format {
     Rgba8Unorm,
     Rgba8Srgb,
     Bgra8Srgb,
+    R16Float,
     Rg16Float,
     Rgba16Float,
     R32Float,
@@ -36,12 +37,13 @@ pub enum Format {
 }
 
 impl Format {
-    pub const ALL: [Format; 16] = [
+    pub const ALL: [Format; 17] = [
         Format::R8Unorm,
         Format::Rg8Unorm,
         Format::Rgba8Unorm,
         Format::Rgba8Srgb,
         Format::Bgra8Srgb,
+        Format::R16Float,
         Format::Rg16Float,
         Format::Rgba16Float,
         Format::R32Float,

@@ -2,7 +2,7 @@
 //! every A/B pair, with the reasoning for each beside it.
 
 use glam::Vec3;
-use orrin_core::capture::{CaptureSettings, Floor};
+use orrin_core::capture::{CameraMotion, CaptureSettings, Floor};
 use orrin_core::scene::entities::SceneChoice;
 use orrin_core::scene::{
     Camera, FogSettings, GiDebugView, GiGatherResolution, RayDebugView, RenderPath,
@@ -17,6 +17,30 @@ use orrin_core::scene::{
 /// exposure takes longer than any of that to come down to a room lit by one
 /// lamp, so a pair taken at two warm-ups is a pair at two exposures.
 const GI_FRAMES: u32 = 768;
+
+/// The camera carried sideways on the last four warm-up frames, so the
+/// history the last frame reads moved as it did.
+const TURN: CameraMotion = CameraMotion {
+    step: Vec3::new(0.5, 0.0, 0.0),
+    frames: 4,
+};
+
+/// The rig's own view, its target brought in to between the front sphere row
+/// and what stands behind it, turning round it: the spheres and the ground
+/// and cubes behind them slide apart at nearly one speed, some six pixels a
+/// frame between them, which the reference's change of speed cannot see.
+fn turning() -> CaptureSettings {
+    CaptureSettings {
+        render_path: RenderPath::Deferred,
+        camera: Some(Camera {
+            position: Vec3::new(0.0, 12.0, 22.0),
+            target: Vec3::new(0.0, 5.5, 10.1),
+            ..Camera::default()
+        }),
+        camera_motion: Some(TURN),
+        ..CaptureSettings::default()
+    }
+}
 
 /// Where both fog captures stand, shared so the pair differs in one field.
 ///
@@ -440,6 +464,14 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
                 ..CaptureSettings::default()
             }),
         ),
+        // The two of them on the last frame of a turn, the front spheres
+        // sliding one way over the ground and cubes behind them as those
+        // slide the other. Held against each other: on what each sphere
+        // uncovers, 4x shows what S2x shows, with no echo of the sphere that
+        // was there a frame ago but for a pixel or two at its old edge;
+        // everywhere else, 4x's edges.
+        ("deferred-smaa-4x-moving", four_x(turning())),
+        ("deferred-smaa-s2x-moving", separated(turning())),
         // Its first sample's edges, red on a pixel's left and green on its
         // top, over its colour dimmed: every silhouette outlined, the bright
         // sky's and the shadowed ground's alike, and the textures' insides

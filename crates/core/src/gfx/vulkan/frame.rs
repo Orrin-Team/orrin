@@ -41,8 +41,8 @@ use super::prepass::{MATERIAL_FORMAT, NORMAL_FORMAT, VELOCITY_FORMAT};
 use super::refraction::{ACCUM_FORMAT as REFRACTION_ACCUM_FORMAT, SCENE_LEVELS};
 use super::shadow::SHADOW_FORMAT;
 use super::smaa::{
-    AREA_EXTENT, AREA_FORMAT, EDGES_FORMAT, SEARCH_EXTENT, SEARCH_FORMAT, SEPARATED_FORMAT,
-    SPEED_FORMAT, WEIGHTS_FORMAT,
+    AREA_EXTENT, AREA_FORMAT, DEPTH_FORMAT as SMAA_DEPTH_FORMAT, EDGES_FORMAT, SEARCH_EXTENT,
+    SEARCH_FORMAT, SEPARATED_FORMAT, SPEED_FORMAT, WEIGHTS_FORMAT,
 };
 use super::ssao::AO_FORMAT;
 use super::ssr::{HIZ_FORMAT, HIZ_LEVELS, RAY_FORMAT, SOURCE_LEVELS};
@@ -893,8 +893,9 @@ impl SmaaIds {
 
 /// SMAA 4x's history and result. `SmaaIds::color` is then **imported**, one
 /// half of a ping-ponged pair with `history`, as `speed` is with
-/// `speed_history`, for the reason the TAA history is: the allocation written
-/// this frame is the one read as history next.
+/// `speed_history` and `depth` with `depth_history`, for the reason the TAA
+/// history is: the allocation written this frame is the one read as history
+/// next.
 #[derive(Clone, Copy, Debug)]
 pub struct TemporalSmaaIds {
     /// Last frame's S2x, not its resolved output: the reference's resolve is
@@ -904,6 +905,11 @@ pub struct TemporalSmaaIds {
     /// it: `sqrt(5 * |velocity|)`.
     pub speed: ResourceId,
     pub speed_history: ResourceId,
+    /// Each pixel's distance from the camera, negative where it was
+    /// responsive, this frame and last: what tells a surface the last frame
+    /// had hidden.
+    pub depth: ResourceId,
+    pub depth_history: ResourceId,
     /// The two frames blended, gamma-2 encoded: what the tonemap decodes.
     pub output: ResourceId,
 }
@@ -3449,9 +3455,9 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
         let weights = ["smaa_weights_0", "smaa_weights_1"]
             .map(|name| image(&mut builder, name, WEIGHTS_FORMAT));
         // Over time, the S2x is kept for the next frame, so it and the speed
-        // beside it are imported halves of ping-ponged pairs. Each half is
-        // entered `Undefined`, every texel written, and left where its twin
-        // enters as history.
+        // and distance beside it are imported halves of ping-ponged pairs.
+        // Each half is entered `Undefined`, every texel written, and left
+        // where its twin enters as history.
         let kept = |builder: &mut GraphBuilder, name, format, entry| {
             builder.import_image(
                 name,
@@ -3518,7 +3524,9 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
         // SMAA 4x: this frame's S2x and last frame's, reprojected. What the
         // blended queues drew carries no motion of its own, so their coverage
         // is read as a mask that keeps the current frame there; the depth
-        // tells the sky, which the prepass gave no motion.
+        // tells the sky, which the prepass gave no motion, and both samples'
+        // depths the surfaces a pixel shows, which are kept as the distances
+        // the next frame tells a hidden surface by.
         let temporal = config.smaa_temporal.then(|| {
             let prepass = prepass.expect("SMAA 4x reprojects by the prepass's motion");
             let read = ImageLayout::ShaderReadOnlyOptimal;
@@ -3530,14 +3538,23 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
                 ImageLayout::Undefined,
             );
             let speed_history = kept(&mut builder, "smaa_speed_history", SPEED_FORMAT, read);
+            let depth = kept(
+                &mut builder,
+                "smaa_depth",
+                SMAA_DEPTH_FORMAT,
+                ImageLayout::Undefined,
+            );
+            let depth_history = kept(&mut builder, "smaa_depth_history", SMAA_DEPTH_FORMAT, read);
             let output = image(&mut builder, "tssmaa_color", SEPARATED_FORMAT);
             let mut pass = builder
                 .pass("tssmaa_resolve", PassKind::Compute)
                 .access(color, Access::Sampled)
                 .access(history, Access::Sampled)
                 .access(speed_history, Access::Sampled)
+                .access(depth_history, Access::Sampled)
                 .access(prepass.velocity, Access::Sampled)
-                .access(prepass.depth, Access::Sampled);
+                .access(prepass.depth, Access::Sampled)
+                .access(msaa.depth, Access::Sampled);
             if let Some(transparency) = transparency {
                 pass = pass.access(transparency.reveal, Access::Sampled);
             }
@@ -3546,6 +3563,7 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
             }
             let id = pass
                 .access(speed, Access::StorageWrite)
+                .access(depth, Access::StorageWrite)
                 .access(output, Access::StorageWrite)
                 .build();
             record(id, PassBody::TssmaaResolve, &mut bodies);
@@ -3553,6 +3571,8 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
                 history,
                 speed,
                 speed_history,
+                depth,
+                depth_history,
                 output,
             }
         });

@@ -3810,21 +3810,17 @@ fn the_smaa_history_leaves_the_frame_where_the_next_one_expects_it() {
         plan.contains("smaa_color General->ShaderReadOnlyOptimal"),
         "the S2x must be read sampled by the resolve:\n{plan}",
     );
-    // The speed is written last, so the frame closes it into the layout its
-    // twin enters in; nothing else of the pairs is moved at the close.
+    // The speed and the distance are written last, so the frame closes them
+    // into the layout their twins enter in; nothing else of the pairs is
+    // moved at the close.
     let closing: Vec<_> = graph
         .final_barriers()
         .iter()
         .filter(|barrier| graph.resource_name(barrier.resource).starts_with("smaa_"))
         .map(|barrier| (graph.resource_name(barrier.resource), barrier.new_layout))
         .collect();
-    assert_eq!(
-        closing,
-        [(
-            "smaa_speed",
-            orrin_core::gfx::graph::ImageLayout::ShaderReadOnlyOptimal
-        )]
-    );
+    let read = orrin_core::gfx::graph::ImageLayout::ShaderReadOnlyOptimal;
+    assert_eq!(closing, [("smaa_speed", read), ("smaa_depth", read)]);
     let imported = |name: &str| {
         graph
             .imported_images()
@@ -3835,6 +3831,8 @@ fn the_smaa_history_leaves_the_frame_where_the_next_one_expects_it() {
     assert_eq!(imported("smaa_color"), imported("smaa_history"));
     assert_eq!(imported("smaa_speed"), imported("smaa_speed_history"));
     assert_eq!(imported("smaa_speed").format, Format::R8Unorm);
+    assert_eq!(imported("smaa_depth"), imported("smaa_depth_history"));
+    assert_eq!(imported("smaa_depth").format, Format::R16Float);
 
     let order: Vec<&str> = graph
         .order()
@@ -3851,11 +3849,17 @@ fn the_smaa_history_leaves_the_frame_where_the_next_one_expects_it() {
         (smaa.color, Access::Sampled),
         (temporal.history, Access::Sampled),
         (temporal.speed_history, Access::Sampled),
+        (temporal.depth_history, Access::Sampled),
         (prepass.velocity, Access::Sampled),
         (prepass.depth, Access::Sampled),
+        (
+            frame.ids.gbuffer.unwrap().msaa.unwrap().depth,
+            Access::Sampled,
+        ),
         (frame.ids.transparency.unwrap().reveal, Access::Sampled),
         (frame.ids.refraction.unwrap().accum, Access::Sampled),
         (temporal.speed, Access::StorageWrite),
+        (temporal.depth, Access::StorageWrite),
         (temporal.output, Access::StorageWrite),
     ];
     let key = |&(id, _): &(orrin_core::gfx::graph::ResourceId, Access)| format!("{id:?}");

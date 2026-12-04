@@ -103,6 +103,30 @@
 //!   history is ignored. A camera cut, a resize, a first frame and a frame
 //!   after one that did not resolve over time all start the history over:
 //!   that frame shows its own S2x.
+//! - **Hidden history.** The speed is a magnitude, so two surfaces sliding
+//!   apart at one speed — either side of the point a turning camera looks at
+//!   — leave it unchanged, and what one uncovers would take an echo of the
+//!   other. So the draft's depth is kept beside the speed: each pixel's
+//!   distance along the view axis, of the farther of its two samples, its
+//!   sign set where the pixel was responsive. An R16F of its own rather than
+//!   one RG16F with the speed: three bytes a pixel, not four, and the speed
+//!   stays the reference's eight bits; half precision is a step of 0.05%.
+//!   The resolve takes the pixel's nearer sample through the last view, where
+//!   it was had it held still, and drops the history if that is more than 2%
+//!   farther than the farthest kept in the 3x3 around the reprojected texel:
+//!   the surface was behind something there. Only farther: a nearer surface's
+//!   reprojection follows it. Nearer now, farther kept and a pixel round
+//!   because the phases move silhouettes and alpha-tested gaps a quarter
+//!   pixel between frames, and a still frame must blend them all; with one
+//!   sample's depth at each end, two pixels of foliage in a still capture
+//!   were rejected. A moving surface is judged as if still: one receding by
+//!   2% of its distance a frame loses its history to its S2x, never the
+//!   reverse. The sky is farther than anything rather than at the far plane,
+//!   whose distance a turn changes. A responsive history is dropped unless a
+//!   responsive pixel is still within one, so a pane that moved leaves no
+//!   edge behind and a still one keeps its 4x. What is left is the pixel or
+//!   two beside where the uncovering edge was: depth cannot tell it, and the
+//!   draft clamps nothing.
 //! - The contact shadows' dither cycles over the two phases in such a frame,
 //!   since the resolve averages two frames and no more, and holds still in an
 //!   S2x frame, which averages none.
@@ -170,6 +194,10 @@ const SUBSAMPLE_INDICES_4X: [[[f32; 4]; 2]; 2] = [
 /// useless anyway.
 pub(crate) const SPEED_FORMAT: Format = Format::R8Unorm;
 
+/// Each pixel's distance from the camera along its view axis, negative where
+/// it was responsive: what the next frame's resolve tells a hidden surface by.
+pub(crate) const DEPTH_FORMAT: Format = Format::R16Float;
+
 /// Side of the compute workgroups.
 const TILE: u32 = 8;
 
@@ -220,8 +248,11 @@ pub(super) struct ResolveInputs {
     pub color: TextureViewId,
     pub history: TextureViewId,
     pub speed_history: TextureViewId,
+    pub depth_history: TextureViewId,
     pub velocity: TextureViewId,
     pub depth: TextureViewId,
+    /// The G-buffer's depth at both samples.
+    pub samples: TextureViewId,
     pub reveal: Option<TextureViewId>,
     pub refraction: Option<TextureViewId>,
 }
@@ -247,7 +278,7 @@ pub struct SmaaPass {
     area: TextureViewId,
     search: TextureViewId,
     resolve: PipelineId,
-    /// SMAA 4x's two pairs, allocated on the first frame that resolves over
+    /// SMAA 4x's three pairs, allocated on the first frame that resolves over
     /// time and dropped when one does not.
     history: Option<History>,
     /// Which allocation of each pair this frame writes.
@@ -258,11 +289,19 @@ pub struct SmaaPass {
     reset_now: bool,
 }
 
-/// The S2x and the speed beside it, each a pair whose halves swap every frame.
+/// The S2x and the speed and distance beside it, each a pair whose halves
+/// swap every frame.
 struct History {
     color: [TextureViewId; 2],
     speed: [TextureViewId; 2],
+    depth: [TextureViewId; 2],
     extent: [u32; 2],
+}
+
+impl History {
+    fn views(self) -> impl Iterator<Item = TextureViewId> {
+        self.color.into_iter().chain(self.speed).chain(self.depth)
+    }
 }
 
 /// What SMAA 4x writes this frame and reads from the last.
@@ -271,6 +310,8 @@ pub(super) struct TemporalViews {
     pub history: TextureViewId,
     pub speed: TextureViewId,
     pub speed_history: TextureViewId,
+    pub depth: TextureViewId,
+    pub depth_history: TextureViewId,
     pub extent: [u32; 2],
 }
 
@@ -335,24 +376,14 @@ impl SmaaPass {
         extent: [u32; 2],
     ) -> Option<TemporalViews> {
         if !temporal {
-            for view in self
-                .history
-                .take()
-                .into_iter()
-                .flat_map(|h| h.color.into_iter().chain(h.speed))
-            {
+            for view in self.history.take().into_iter().flat_map(History::views) {
                 device.destroy_texture(view);
             }
             self.reset.store(true, Ordering::Relaxed);
             return None;
         }
         if self.history.as_ref().is_none_or(|h| h.extent != extent) {
-            for view in self
-                .history
-                .take()
-                .into_iter()
-                .flat_map(|h| h.color.into_iter().chain(h.speed))
-            {
+            for view in self.history.take().into_iter().flat_map(History::views) {
                 device.destroy_texture(view);
             }
             let allocate = |format| {
@@ -375,6 +406,7 @@ impl SmaaPass {
             self.history = Some(History {
                 color: allocate(SEPARATED_FORMAT),
                 speed: allocate(SPEED_FORMAT),
+                depth: allocate(DEPTH_FORMAT),
                 extent,
             });
             self.reset.store(true, Ordering::Relaxed);
@@ -388,6 +420,8 @@ impl SmaaPass {
             history: history.color[read],
             speed: history.speed[written],
             speed_history: history.speed[read],
+            depth: history.depth[written],
+            depth_history: history.depth[read],
             extent,
         })
     }
@@ -590,7 +624,8 @@ impl SmaaPass {
     }
 
     /// SMAA 4x: this frame's S2x `color` blended with last frame's reprojected,
-    /// into `output`, and this frame's speed into `speed` for the next.
+    /// into `output`, and this frame's speed and distance into `kept`'s two for
+    /// the next.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn record_resolve(
         &self,
@@ -598,10 +633,11 @@ impl SmaaPass {
         encoder: &mut Encoder,
         view: &FrameView,
         inputs: &ResolveInputs,
-        speed: TextureViewId,
+        kept: [TextureViewId; 2],
         output: TextureViewId,
     ) {
-        let mut words = [0u32; 36];
+        let [speed, depth] = kept;
+        let mut words = [0u32; 40];
         let matrices = [
             view.unjittered_view_proj.inverse().to_cols_array_2d(),
             view.prev_view_proj.to_cols_array_2d(),
@@ -616,6 +652,8 @@ impl SmaaPass {
             } else {
                 0
             };
+        words[36] = view.jitter.x.to_bits();
+        words[37] = view.jitter.y.to_bits();
         let uniforms = device.upload_uniform(&words);
         let texture = |binding, view| Binding {
             binding,
@@ -643,6 +681,12 @@ impl SmaaPass {
                 Binding {
                     binding: 9,
                     resource: BindingResource::UniformBuffer(uniforms),
+                },
+                texture(10, inputs.depth_history),
+                texture(12, inputs.samples),
+                Binding {
+                    binding: 11,
+                    resource: BindingResource::StorageTexture(depth),
                 },
             ],
         );
