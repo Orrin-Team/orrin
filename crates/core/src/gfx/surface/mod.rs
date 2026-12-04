@@ -121,7 +121,10 @@
 //!
 //! **The artifact** ([`SurfaceArtifact`]) is what an exported game loads: the
 //! parameter table, every variant's SPIR-V and MSL with its binding map, and the
-//! [`SOURCES_HASH`](super::shaders::SOURCES_HASH) it was compiled against. Its
+//! [`SOURCES_HASH`](super::shaders::SOURCES_HASH) it was compiled against, with
+//! whether the function may write emission: the deferred path draws such a
+//! material as emissive content whatever its record says, and only the
+//! source can tell, so it is read there by the scan above and carried. Its
 //! encoding is hand-written, little-endian and length-prefixed, behind a magic, a
 //! format version and an xxh3-64 over the payload that decode checks before it
 //! reads a single field. That is what proves SPIR-V read back from disk is the

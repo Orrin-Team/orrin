@@ -162,6 +162,9 @@ struct Entry {
     /// A twin failed to build on first use, so every material using this
     /// shader draws as standard until it is replaced.
     failed: bool,
+    /// Whether its function may write the emission
+    /// (`SurfaceArtifact::writes_emission`).
+    writes_emission: bool,
 }
 
 impl Entry {
@@ -257,11 +260,14 @@ impl SurfaceShaders {
     }
 
     /// `built_in` with its surface swapped for the shader that reads
-    /// `material`, if one does.
-    pub(super) fn variant(&self, material: u32, built_in: Variant) -> Variant {
+    /// `material`, if one does, and flagged on the `deferred` path where its
+    /// function may write emission the record has none of.
+    pub(super) fn variant(&self, material: u32, built_in: Variant, deferred: bool) -> Variant {
         match self.slot_of(material) {
             Some(slot) => Variant {
                 masked: built_in.masked,
+                flagged: built_in.flagged
+                    || (deferred && self.entries[slot as usize].writes_emission),
                 surface: Surface::Custom(slot),
             },
             None => built_in,
@@ -294,6 +300,7 @@ impl SurfaceShaders {
             modules,
             twins,
             failed: false,
+            writes_emission: artifact.writes_emission,
         });
         let handle = self.book.load(artifact.params.clone());
         debug_assert_eq!(handle.0 as usize + 1, self.entries.len());
@@ -329,6 +336,7 @@ impl SurfaceShaders {
         let old_modules = std::mem::replace(&mut entry.modules, modules);
         let old_twins = std::mem::replace(&mut entry.twins, twins);
         let was_failed = std::mem::replace(&mut entry.failed, false);
+        entry.writes_emission = artifact.writes_emission;
         for (_, pipeline) in old_twins {
             device.destroy_pipeline(pipeline);
         }

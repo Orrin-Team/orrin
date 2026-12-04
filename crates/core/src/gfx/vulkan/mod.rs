@@ -623,13 +623,17 @@ pub(crate) struct VkBackend {
 
 impl VulkanRenderer {
     /// The class `material`'s batches draw in: its built-in one, with the
-    /// surface swapped for a working surface shader that reads it.
+    /// surface swapped for a working surface shader that reads it, flagged
+    /// only on the deferred path.
     fn variant_of(&self, material: u32) -> cull::Variant {
+        let deferred = self.deferred();
         let built_in = self
             .materials
             .get(material as usize)
-            .map_or(cull::Variant::STANDARD, GpuMaterial::built_in_variant);
-        self.surfaces.variant(material, built_in)
+            .map_or(cull::Variant::STANDARD, |gpu| {
+                gpu.built_in_variant(deferred)
+            });
+        self.surfaces.variant(material, built_in, deferred)
     }
 
     /// Every material's class, for comparing across a change to `shader`.
@@ -2125,7 +2129,12 @@ impl VulkanRenderer {
                  the G-buffer is, so the deferred path draws as forward+"
             );
         }
+        let deferred = self.deferred();
         self.render_path = path;
+        // The flag is a class bit only the deferred path sets.
+        if self.deferred() != deferred {
+            self.cull.forget_classes();
+        }
     }
 
     /// What the deferred frames from here on draw into depth before their
@@ -3360,6 +3369,7 @@ impl VulkanRenderer {
             let materials = &self.materials;
             let surfaces = &self.surfaces;
             let casters = &self.shadow_casters;
+            let deferred = self.deferred();
             self.cull.prepare(
                 &self.device,
                 draws,
@@ -3371,8 +3381,10 @@ impl VulkanRenderer {
                 |material| {
                     let built_in = materials
                         .get(material as usize)
-                        .map_or(cull::Variant::STANDARD, GpuMaterial::built_in_variant);
-                    surfaces.variant(material, built_in)
+                        .map_or(cull::Variant::STANDARD, |gpu| {
+                            gpu.built_in_variant(deferred)
+                        });
+                    surfaces.variant(material, built_in, deferred)
                 },
                 |row| casters.flags(row),
                 cull_views.len() as u32,

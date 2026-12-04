@@ -297,26 +297,36 @@ impl Surface {
 /// so it has no flat twin. The depth-only shadow passes care only about
 /// `masked`; the prepass cares about `masked` and whether the surface is a
 /// loaded one.
+///
+/// `flagged` is the draft's "Allow Dual Normal" and "Allow Emissive" as one
+/// bit, since content with either is drawn alike: a material that writes the
+/// emissive target or a second direction in the basepass (`vulkan::gbuffer`).
+/// Set on the deferred path alone, so a forward frame's classes are the ones
+/// it would have without it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Variant {
     pub masked: bool,
+    pub flagged: bool,
     pub surface: Surface,
 }
 
-/// How many of a packed batch number's bits say its class. Eight, because the
-/// other twenty-four still count sixteen million batches *per class* — a batch
+/// How many of a packed batch number's bits say its class. Nine, because the
+/// other twenty-three still count eight million batches *per class* — a batch
 /// is a (mesh, material) pair ever drawn in that class, gaps included, so even
-/// a scene of forty thousand distinct pairs uses a four-hundredth of it — and
-/// eight is what leaves room for a project's surface shaders. Lock-stepped with
-/// `CLASS_SHIFT` in `cull.comp`.
-const CLASS_BITS: u32 = 8;
+/// a scene of forty thousand distinct pairs uses a two-hundredth of it — and
+/// nine is what leaves room for a project's surface shaders under each mask
+/// and flag. Lock-stepped with `CLASS_SHIFT` in `cull.comp`.
+const CLASS_BITS: u32 = 9;
 const CLASS_SHIFT: u32 = 32 - CLASS_BITS;
 const INDEX_MASK: u32 = (1 << CLASS_SHIFT) - 1;
 
-/// Every class a packed number can name: unmasked surfaces first, then masked.
+/// Every class a packed number can name: unmasked surfaces first, then masked,
+/// and under each mask the unflagged before the flagged.
 pub(super) const CLASSES: usize = 1 << CLASS_BITS;
-/// Surfaces per mask.
-const SURFACES: usize = CLASSES / 2;
+/// Classes per mask.
+const MASK_CLASSES: usize = CLASSES / 2;
+/// Surfaces per mask and flag.
+const SURFACES: usize = MASK_CLASSES / 2;
 const BUILT_IN_SURFACES: usize = 2;
 /// How many surface shaders may be loaded at once. Loading one more is an error
 /// rather than a silent fallback, because nothing else could tell its author
@@ -327,20 +337,26 @@ impl Variant {
     /// What a batch whose material is unknown draws as.
     pub(super) const STANDARD: Variant = Variant {
         masked: false,
+        flagged: false,
         surface: Surface::Flat,
     };
 
     /// The position of this variant's batches: by mask first, then by surface
     /// with flat before lobed, so a mask's classes are adjacent — the shadow
     /// passes draw each mask as one range — and the two built-in ones adjacent
-    /// within it, which is what lets the prepass draw them as one.
+    /// within it, which is what lets the prepass draw them as one. The flag
+    /// sits between the two, so a mask's flagged content is one range of its
+    /// own and the mask's still one.
     pub(super) fn class(self) -> usize {
-        usize::from(self.masked) * SURFACES + self.surface.index()
+        usize::from(self.masked) * MASK_CLASSES
+            + usize::from(self.flagged) * SURFACES
+            + self.surface.index()
     }
 
     fn of_class(class: usize) -> Self {
         Self {
-            masked: class >= SURFACES,
+            masked: class >= MASK_CLASSES,
+            flagged: class % MASK_CLASSES >= SURFACES,
             surface: Surface::of_index(class % SURFACES),
         }
     }
@@ -386,36 +402,44 @@ impl<'a> Draws<'a> {
 
     /// The view's multi-draws with every surface merged, one per mask — for the
     /// shadow passes, which take no surface shader and whose pipelines differ
-    /// only in whether they cut holes. `surface` is meaningless.
+    /// only in whether they cut holes. `surface` and `flagged` are
+    /// meaningless.
     pub(super) fn regions_by_mask(self) -> impl Iterator<Item = DrawRegion> + 'a {
         [false, true].into_iter().filter_map(move |masked| {
-            let first = usize::from(masked) * SURFACES;
+            let first = usize::from(masked) * MASK_CLASSES;
             let variant = Variant {
                 masked,
+                flagged: false,
                 surface: Surface::Flat,
             };
-            self.region(variant, first, first + SURFACES)
+            self.region(variant, first, first + MASK_CLASSES)
         })
     }
 
-    /// The view's multi-draws for the prepass: per mask, the two built-in
-    /// surfaces as one range, whose shader takes no lobe, then one range per
-    /// surface shader. A built-in region says `Surface::Flat`.
+    /// The view's multi-draws for the prepass: per mask and flag, the two
+    /// built-in surfaces as one range, whose shader takes no lobe, then one
+    /// range per surface shader. A built-in region says `Surface::Flat`.
     pub(super) fn regions_by_surface_shader(self) -> impl Iterator<Item = DrawRegion> + 'a {
-        [false, true].into_iter().flat_map(move |masked| {
-            let first = usize::from(masked) * SURFACES;
-            let built_in = self.region(
-                Variant {
-                    masked,
-                    surface: Surface::Flat,
-                },
-                first,
-                first + BUILT_IN_SURFACES,
-            );
-            let custom = (first + BUILT_IN_SURFACES..(first + SURFACES).min(self.frame.classes))
-                .filter_map(move |class| self.region(Variant::of_class(class), class, class + 1));
-            built_in.into_iter().chain(custom)
-        })
+        [(false, false), (false, true), (true, false), (true, true)]
+            .into_iter()
+            .flat_map(move |(masked, flagged)| {
+                let first = usize::from(masked) * MASK_CLASSES + usize::from(flagged) * SURFACES;
+                let built_in = self.region(
+                    Variant {
+                        masked,
+                        flagged,
+                        surface: Surface::Flat,
+                    },
+                    first,
+                    first + BUILT_IN_SURFACES,
+                );
+                let custom = (first + BUILT_IN_SURFACES
+                    ..(first + SURFACES).min(self.frame.classes))
+                    .filter_map(move |class| {
+                        self.region(Variant::of_class(class), class, class + 1)
+                    });
+                built_in.into_iter().chain(custom)
+            })
     }
 }
 
@@ -911,7 +935,17 @@ mod tests {
     use super::*;
 
     const fn variant(masked: bool, surface: Surface) -> Variant {
-        Variant { masked, surface }
+        Variant {
+            masked,
+            flagged: false,
+            surface,
+        }
+    }
+    const fn flagged(variant: Variant) -> Variant {
+        Variant {
+            flagged: true,
+            ..variant
+        }
     }
     const PLAIN: Variant = variant(false, Surface::Flat);
     const LOBED: Variant = variant(false, Surface::Lobed);
@@ -1071,7 +1105,7 @@ mod tests {
 
     /// The shadows draw every opaque batch with one pipeline per mask, so every
     /// surface of a mask is one range — one multi-draw each, however many
-    /// surface shaders the scene has.
+    /// surface shaders the scene has, flagged or not.
     #[test]
     fn a_shadow_pass_draws_one_range_per_mask() {
         let mut ids = BatchIds::default();
@@ -1083,6 +1117,8 @@ mod tests {
             (4, ROCK),
             (5, MASKED_ROCK),
             (6, MASKED),
+            (7, flagged(LOBED)),
+            (8, flagged(MASKED_ROCK)),
         ] {
             ids.id(0, material, variant);
         }
@@ -1091,12 +1127,12 @@ mod tests {
             .regions_by_mask()
             .map(|r| (r.variant.masked, r.range))
             .collect();
-        assert_eq!(merged, vec![(false, 0..4), (true, 4..7)]);
+        assert_eq!(merged, vec![(false, 0..5), (true, 5..9)]);
     }
 
     /// The prepass has one shader for both built-in surfaces and one per surface
-    /// shader: flat and lobed are one range per mask, each surface shader its
-    /// own.
+    /// shader: flat and lobed are one range per mask and flag, each surface
+    /// shader its own, and the flagged follow the unflagged of their mask.
     #[test]
     fn the_prepass_merges_the_built_in_surfaces_and_splits_the_loaded_ones() {
         let mut ids = BatchIds::default();
@@ -1108,6 +1144,9 @@ mod tests {
             (4, MASKED),
             (5, MASKED_LOBED),
             (6, MASKED_ROCK),
+            (7, flagged(PLAIN)),
+            (8, flagged(MOSS)),
+            (9, flagged(MASKED_LOBED)),
         ] {
             ids.id(0, material, variant);
         }
@@ -1122,8 +1161,11 @@ mod tests {
                 (PLAIN, 0..2),
                 (ROCK, 2..3),
                 (MOSS, 3..4),
-                (MASKED, 4..6),
-                (MASKED_ROCK, 6..7),
+                (flagged(PLAIN), 4..5),
+                (flagged(MOSS), 5..6),
+                (MASKED, 6..8),
+                (MASKED_ROCK, 8..9),
+                (flagged(MASKED), 9..10),
             ]
         );
     }
@@ -1169,15 +1211,24 @@ mod tests {
     }
 
     /// The bound on surface shaders is what the class bits leave: the last
-    /// slot, masked, is the last class, and the class and index of a packed
-    /// number at either extreme come back out unchanged.
+    /// slot, masked and flagged, is the last class, and the class and index of
+    /// a packed number at either extreme come back out unchanged. `cull.comp`
+    /// unpacks with the same shift.
     #[test]
     fn the_last_surface_shader_fits_the_class_bits() {
-        let last = variant(true, Surface::Custom(MAX_SURFACE_SHADERS as u32 - 1));
+        let last = flagged(variant(
+            true,
+            Surface::Custom(MAX_SURFACE_SHADERS as u32 - 1),
+        ));
         assert_eq!(last.class(), CLASSES - 1);
         assert_eq!(Variant::of_class(last.class()), last);
         assert_eq!(MAX_SURFACE_SHADERS, 126);
-        for class_number in [0, SURFACES, CLASSES - 1] {
+        assert!(
+            include_str!("../../../shaders/cull.comp")
+                .contains(&format!("const uint CLASS_SHIFT = {CLASS_SHIFT}u;")),
+            "CLASS_SHIFT in cull.comp is not {CLASS_SHIFT}"
+        );
+        for class_number in [0, SURFACES, MASK_CLASSES, CLASSES - 1] {
             let variant = Variant::of_class(class_number);
             assert_eq!(variant.class(), class_number);
             let packed = INDEX_MASK | ((class_number as u32) << CLASS_SHIFT);

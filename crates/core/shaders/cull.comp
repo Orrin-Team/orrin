@@ -126,7 +126,7 @@ layout(push_constant) uniform Push {
 } push;
 
 // Lock-stepped with `CLASS_SHIFT` in cull.rs.
-const uint CLASS_SHIFT = 24u;
+const uint CLASS_SHIFT = 23u;
 
 // The row of `commands` a packed batch number owns this frame.
 uint slot(uint packed) {
