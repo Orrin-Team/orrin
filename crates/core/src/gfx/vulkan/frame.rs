@@ -40,7 +40,10 @@ use super::outline::OUTLINE_MASK_FORMAT;
 use super::prepass::{MATERIAL_FORMAT, NORMAL_FORMAT, VELOCITY_FORMAT};
 use super::refraction::{ACCUM_FORMAT as REFRACTION_ACCUM_FORMAT, SCENE_LEVELS};
 use super::shadow::SHADOW_FORMAT;
-use super::smaa::SEPARATED_FORMAT;
+use super::smaa::{
+    AREA_EXTENT, AREA_FORMAT, EDGES_FORMAT, SEARCH_EXTENT, SEARCH_FORMAT, SEPARATED_FORMAT,
+    WEIGHTS_FORMAT,
+};
 use super::ssao::AO_FORMAT;
 use super::ssr::{HIZ_FORMAT, HIZ_LEVELS, RAY_FORMAT, SOURCE_LEVELS};
 use super::subsurface::SUBSURFACE_FORMAT;
@@ -305,10 +308,10 @@ pub struct FrameConfig {
     /// `deferred`; ignored by a forward frame, which multisamples by `msaa`
     /// alone.
     pub deferred_msaa: bool,
-    /// Whether that frame tone-maps its two samples apart into a pair of
-    /// display images the tonemap only decodes, in place of the temporal
-    /// resolve (see `vulkan::smaa`). Needs `deferred_msaa`, and excludes
-    /// `taa`, upscaling and the path-traced reference.
+    /// Whether that frame tone-maps its two samples apart and resolves them by
+    /// SMAA S2x into a display image the tonemap only decodes, in place of the
+    /// temporal resolve (see `vulkan::smaa`). Needs `deferred_msaa`, and
+    /// excludes `taa`, upscaling and the path-traced reference.
     pub smaa: bool,
 }
 
@@ -377,6 +380,12 @@ pub enum PassBody {
     /// Each of a two-sample frame's samples, tone-mapped apart, into an image
     /// of its own.
     DeferredSeparate,
+    /// SMAA's edges for both separated samples.
+    SmaaEdges,
+    /// SMAA's blending weights for both, at S2x's subsample offsets.
+    SmaaWeights,
+    /// Each blended by its weights, and the two averaged.
+    SmaaBlend,
     /// Reduces the depth this frame rasterised to a max pyramid, for the *next*
     /// frame's cull to test against.
     OcclusionHiz,
@@ -561,8 +570,9 @@ pub struct FrameIds {
     /// `None` when metering is off, along with the two passes that touch it.
     pub histogram: Option<ResourceId>,
     pub bloom: Option<BloomIds>,
-    /// The two display images a two-sample deferred frame separates its
-    /// samples into, which the tonemap reads in place of everything above.
+    /// The display images a two-sample deferred frame separates its samples
+    /// into and resolves by SMAA S2x, which the tonemap reads in place of
+    /// everything above.
     pub smaa: Option<SmaaIds>,
     /// Present whenever anything downstream needs depth, normals or motion —
     /// SSAO, TAA, motion blur, depth of field, or any combination of them.
@@ -849,11 +859,21 @@ impl BloomIds {
     }
 }
 
-/// What `deferred_separate` writes: each sample of a two-sample deferred frame
-/// through the display transform, gamma-2 encoded. See `vulkan::smaa`.
+/// The SMAA S2x of a two-sample deferred frame. See `vulkan::smaa`.
 #[derive(Clone, Copy, Debug)]
 pub struct SmaaIds {
+    /// Each sample through the display transform, gamma-2 encoded.
     pub separated: [ResourceId; 2],
+    /// Both samples' edges: the first's in `rg`, the second's in `ba`.
+    pub edges: ResourceId,
+    /// Each sample's blending weights.
+    pub weights: [ResourceId; 2],
+    /// The two blended and averaged, gamma-2 encoded: what the tonemap decodes.
+    pub color: ResourceId,
+    /// The reference's two lookup tables, which the renderer owns and never
+    /// writes: imported so the dispatch that samples them names them.
+    pub area: ResourceId,
+    pub search: ResourceId,
 }
 
 /// What the one geometry pass in front of shading leaves behind. Written
@@ -1248,8 +1268,8 @@ pub fn shadow_atlas_desc(resolution: u32) -> ImageDesc {
 }
 
 /// Declares what the tonemap and the screenshot read: the frame's colour, its
-/// exposure and its bloom, or in a frame that separates its samples the two
-/// images that already hold all three.
+/// exposure and its bloom, or in a frame that separates its samples the one
+/// image its SMAA resolved them into, which already holds all three.
 fn reads_display(
     pass: PassBuilder<'_>,
     scene_color: ResourceId,
@@ -1258,10 +1278,7 @@ fn reads_display(
     smaa: Option<SmaaIds>,
 ) -> PassBuilder<'_> {
     if let Some(smaa) = smaa {
-        return smaa
-            .separated
-            .into_iter()
-            .fold(pass, |pass, image| pass.access(image, Access::Sampled));
+        return pass.access(smaa.color, Access::Sampled);
     }
     // Reading `exposure` is also what orders this behind the metering: nothing
     // else connects the two, since tonemap and the histogram pass both only read
@@ -3358,7 +3375,69 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
             pass = pass.access(image, Access::StorageWrite);
         }
         record(pass.build(), PassBody::DeferredSeparate, &mut bodies);
-        SmaaIds { separated }
+
+        // SMAA S2x over the two, a dispatch each for the edges, the weights
+        // and the blend, every one covering both samples.
+        let image = |builder: &mut GraphBuilder, name, format| {
+            builder.create_image(name, ImageDesc::new(format).extent(Extent::Output))
+        };
+        let edges = image(&mut builder, "smaa_edges", EDGES_FORMAT);
+        let weights = ["smaa_weights_0", "smaa_weights_1"]
+            .map(|name| image(&mut builder, name, WEIGHTS_FORMAT));
+        let color = image(&mut builder, "smaa_color", SEPARATED_FORMAT);
+        // Constants uploaded once and never written: entered and left
+        // sampled, so no frame transitions them.
+        let table = |builder: &mut GraphBuilder, name, format, extent| {
+            builder.import_image(
+                name,
+                ImageDesc::new(format).extent(Extent::Fixed(extent)),
+                ImageLayout::ShaderReadOnlyOptimal,
+                ImageLayout::ShaderReadOnlyOptimal,
+            )
+        };
+        let area = table(&mut builder, "smaa_area", AREA_FORMAT, AREA_EXTENT);
+        let search = table(&mut builder, "smaa_search", SEARCH_FORMAT, SEARCH_EXTENT);
+
+        let mut pass = builder.pass("smaa_edges", PassKind::Compute);
+        for image in separated {
+            pass = pass.access(image, Access::Sampled);
+        }
+        let id = pass
+            .access(msaa.edges, Access::Sampled)
+            .access(edges, Access::StorageWrite)
+            .build();
+        record(id, PassBody::SmaaEdges, &mut bodies);
+
+        let mut pass = builder
+            .pass("smaa_weights", PassKind::Compute)
+            .access(edges, Access::Sampled)
+            .access(area, Access::Sampled)
+            .access(search, Access::Sampled);
+        for image in weights {
+            pass = pass.access(image, Access::StorageWrite);
+        }
+        record(pass.build(), PassBody::SmaaWeights, &mut bodies);
+
+        // The edges again for the debug views, which the frame picks as it
+        // records.
+        let mut pass = builder.pass("smaa_blend", PassKind::Compute);
+        for image in separated.into_iter().chain(weights) {
+            pass = pass.access(image, Access::Sampled);
+        }
+        let id = pass
+            .access(edges, Access::Sampled)
+            .access(color, Access::StorageWrite)
+            .build();
+        record(id, PassBody::SmaaBlend, &mut bodies);
+
+        SmaaIds {
+            separated,
+            edges,
+            weights,
+            color,
+            area,
+            search,
+        }
     });
 
     let tonemap = reads_display(

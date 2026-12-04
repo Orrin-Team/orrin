@@ -337,6 +337,7 @@ impl VkDriver {
             extent,
             vk_format(format),
             super::texture::MipPolicy::Generate,
+            &[],
         );
         self.insert_uploaded(prepared, true)
     }
@@ -558,6 +559,28 @@ impl VkDriver {
             extent,
             vk_format(format),
             super::texture::MipPolicy::None,
+            &[],
+        );
+        self.insert_uploaded(prepared, false)
+    }
+
+    /// As [`create_texture_2d`](Self::create_texture_2d), shared by every
+    /// queue family the frame is split across, so a dispatch on the async
+    /// queue samples it as one on the graphics queue does.
+    pub fn create_lookup_texture(
+        &self,
+        pixels: &[u8],
+        extent: [u32; 2],
+        format: Format,
+    ) -> TextureViewId {
+        let prepared = super::texture::prepare_texture(
+            &self.ctx,
+            self.uploads.staging(),
+            pixels,
+            extent,
+            vk_format(format),
+            super::texture::MipPolicy::None,
+            &self.ctx.shared_queue_families(),
         );
         self.insert_uploaded(prepared, false)
     }

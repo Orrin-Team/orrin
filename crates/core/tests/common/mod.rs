@@ -191,8 +191,8 @@ fn two_samples(settings: CaptureSettings) -> CaptureSettings {
     }
 }
 
-/// `settings` at two samples, each tone-mapped apart in place of the
-/// temporal resolve, whatever `taa` asks.
+/// `settings` at two samples, each tone-mapped apart and resolved by SMAA S2x
+/// in place of the temporal resolve, whatever `taa` asks.
 fn separated(settings: CaptureSettings) -> CaptureSettings {
     let settings = two_samples(settings);
     CaptureSettings {
@@ -382,23 +382,51 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
                 ..CaptureSettings::default()
             },
         ),
-        // `deferred-msaa-taa-off` with each sample tone-mapped apart and the
-        // two shown as their mean, the temporal resolve off because the
-        // separation replaces it although `taa` asks for it. Off the edges the
-        // pair should match to within the ten-bit encoding; on them a bright
-        // silhouette against something dark steps half way in displayed
-        // colour, where the average in light leans toward the bright side.
+        // `deferred-msaa-taa-off` resolved by SMAA S2x, each sample
+        // tone-mapped apart and blended along the edges SMAA finds in it, the
+        // temporal resolve off because SMAA replaces it although `taa` asks for
+        // it. Held against that, `deferred-taa-off`, `msaa.png` and
+        // `scene.png`: silhouettes smoother than the plain two samples, nearer
+        // forward's four, with no history to ghost; texture inside a surface as
+        // sharp as the average's.
         (
-            "deferred-smaa-separated",
+            "deferred-smaa-s2x",
             separated(CaptureSettings {
                 render_path: RenderPath::Deferred,
                 ..CaptureSettings::default()
             }),
         ),
-        // Silhouettes seen through blended glass, averaged and separated: the
-        // separated one's edges under the pane step as much less as the glass
-        // lets through, so no edge there is brighter or darker than the pane
-        // over its neighbours.
+        // Its first sample's edges, red on a pixel's left and green on its
+        // top, over its colour dimmed: every silhouette outlined, the bright
+        // sky's and the shadowed ground's alike, and the textures' insides
+        // mostly dark.
+        (
+            "deferred-smaa-edges",
+            CaptureSettings {
+                smaa_view: orrin_core::gfx::vulkan::SmaaView::Edges,
+                ..separated(CaptureSettings {
+                    render_path: RenderPath::Deferred,
+                    ..CaptureSettings::default()
+                })
+            },
+        ),
+        // And its blending weights: red for the horizontal edges' areas, green
+        // for the vertical ones', bright along a silhouette's long runs.
+        (
+            "deferred-smaa-weights",
+            CaptureSettings {
+                smaa_view: orrin_core::gfx::vulkan::SmaaView::Weights,
+                ..separated(CaptureSettings {
+                    render_path: RenderPath::Deferred,
+                    ..CaptureSettings::default()
+                })
+            },
+        ),
+        // Silhouettes seen through blended glass, averaged and resolved by
+        // SMAA: the second's edges under the pane step as much less as the
+        // glass lets through, so no edge there is brighter or darker than the
+        // pane over its neighbours, and the pane's own outline, which is no
+        // geometric edge, is still found by colour.
         (
             "deferred-msaa-zoom-glass-taa-off",
             two_samples(CaptureSettings {
@@ -738,10 +766,10 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
                 ..lobe_row(RenderPath::Deferred)
             }),
         ),
-        // Separated, against that: the cube grid's silhouettes refracted
-        // through the crystal and the frosted spheres carry no sample of their
-        // own, since the refraction covers them, and the rims of the opaque
-        // spheres against the grid step in displayed colour.
+        // Resolved by SMAA, against that: the cube grid's silhouettes
+        // refracted through the crystal and the frosted spheres carry no
+        // sample of their own, since the refraction covers them, and SMAA
+        // smooths them by colour as it does the opaque spheres' rims.
         (
             "deferred-smaa-zoom-lobes",
             separated(lobe_row(RenderPath::Deferred)),

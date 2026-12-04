@@ -256,6 +256,16 @@ impl MtlDriver {
         TextureViewId(self.textures.lock().unwrap().insert(super::Shared(texture)))
     }
 
+    /// Metal has one queue, so a table is a texture like any other.
+    pub fn create_lookup_texture(
+        &self,
+        pixels: &[u8],
+        extent: [u32; 2],
+        format: Format,
+    ) -> TextureViewId {
+        self.create_texture_2d(pixels, extent, format)
+    }
+
     /// A persistent single-level 2D texture holding `pixels`, tightly packed.
     pub fn create_texture_2d(
         &self,

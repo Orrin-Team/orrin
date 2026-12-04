@@ -707,6 +707,9 @@ pub(super) fn rendering_info(
         | PassBody::SubsurfaceComposite
         | PassBody::OitComposite
         | PassBody::DeferredSeparate
+        | PassBody::SmaaEdges
+        | PassBody::SmaaWeights
+        | PassBody::SmaaBlend
         | PassBody::RefractionScene
         | PassBody::RefractionComposite
         | PassBody::TaaResolve

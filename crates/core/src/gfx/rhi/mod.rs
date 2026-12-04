@@ -391,6 +391,19 @@ impl Device {
         device_dispatch!(self, driver => driver.create_texture_2d(pixels, extent, format))
     }
 
+    /// A persistent single-level 2D table of constants, as
+    /// [`create_texture_2d`](Self::create_texture_2d), that a dispatch on either
+    /// of the frame's queues may sample. Reachable from both queue families,
+    /// which costs a table this small nothing.
+    pub fn create_lookup_texture(
+        &self,
+        pixels: &[u8],
+        extent: [u32; 2],
+        format: Format,
+    ) -> TextureViewId {
+        device_dispatch!(self, driver => driver.create_lookup_texture(pixels, extent, format))
+    }
+
     /// Per-frame uniform data: valid for the frame being recorded, then retired
     /// with it. The words are the block's std140 bytes.
     /// Per-frame vertex data, valid for the frame being recorded.

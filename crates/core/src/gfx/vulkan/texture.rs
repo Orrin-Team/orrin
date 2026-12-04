@@ -262,6 +262,9 @@ pub(super) fn prepare_levels(
 
 /// Level 0 from `pixels`, and with [`MipPolicy::Generate`] — where the format can
 /// be blitted — the rest of the chain to be built from it once it is in.
+///
+/// `concurrent` names the queue families the image is shared between, or is
+/// empty for one owned by a family at a time.
 pub(super) fn prepare_texture(
     ctx: &VkContext,
     staging: &Arena,
@@ -269,6 +272,7 @@ pub(super) fn prepare_texture(
     extent: [u32; 2],
     format: Format,
     mips: MipPolicy,
+    concurrent: &[u32],
 ) -> Prepared {
     let physical = ctx.device.physical_device();
 
@@ -303,6 +307,11 @@ pub(super) fn prepare_texture(
             extent: [extent[0], extent[1], 1],
             mip_levels,
             usage: ImageUsage::TRANSFER_DST | ImageUsage::SAMPLED | ImageUsage::TRANSFER_SRC,
+            sharing: if concurrent.is_empty() {
+                vulkano::sync::Sharing::Exclusive
+            } else {
+                vulkano::sync::Sharing::Concurrent(concurrent.iter().copied().collect())
+            },
             ..Default::default()
         },
         AllocationCreateInfo {

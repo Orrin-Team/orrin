@@ -7,17 +7,12 @@ layout(location = 0) out vec4 f_color;
 
 #ifdef ORRIN_ENCODED
 
-// A two-sample deferred frame whose samples were tone-mapped apart
-// (`gfx/vulkan/smaa.rs`): exposure, bloom and the curve are already applied,
-// so this only decodes, and shows the two samples' mean.
-layout(set = 0, binding = 0) uniform sampler2D u_first;
-layout(set = 0, binding = 1) uniform sampler2D u_second;
+// A two-sample deferred frame resolved by SMAA S2x (`gfx/vulkan/smaa.rs`):
+// exposure, bloom and the curve are already applied, so this only decodes.
+layout(set = 0, binding = 0) uniform sampler2D u_encoded;
 
 void main() {
-    ivec2 pixel = ivec2(gl_FragCoord.xy);
-    vec3 first = display_decode(texelFetch(u_first, pixel, 0).rgb);
-    vec3 second = display_decode(texelFetch(u_second, pixel, 0).rgb);
-    f_color = vec4(0.5 * (first + second), 1.0);
+    f_color = vec4(display_decode(texelFetch(u_encoded, ivec2(gl_FragCoord.xy), 0).rgb), 1.0);
 }
 
 #else

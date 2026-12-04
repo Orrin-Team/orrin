@@ -162,6 +162,9 @@ shadow_vert_masked vertex shadow.vert ORRIN_MASKED=1
 skin_comp compute skin.comp
 skybox_frag fragment skybox.frag
 skybox_vert vertex skybox.vert
+smaa_blend_comp compute smaa_blend.comp
+smaa_edges_comp compute smaa_edges.comp
+smaa_weights_comp compute smaa_weights.comp
 ssao_frag fragment ssao.frag
 ssao_blur_frag fragment ssao_blur.frag
 ssr_resolve_comp compute ssr_resolve.comp

@@ -135,6 +135,9 @@ pub struct CaptureSettings {
     /// Whether a deferred capture at two samples paints the pixels whose
     /// samples are different surfaces (`VulkanRenderer::set_deferred_edges_view`).
     pub deferred_edges_view: bool,
+    /// What a deferred capture resolved by SMAA shows
+    /// (`VulkanRenderer::set_smaa_view`).
+    pub smaa_view: crate::gfx::vulkan::SmaaView,
     /// The air, or `None` for whatever the scene asked for.
     ///
     /// Overridden whole rather than by a flag, because the A/B the fog captures
@@ -241,6 +244,7 @@ impl Default for CaptureSettings {
             render_path: crate::scene::RenderPath::ForwardPlus,
             deferred: crate::scene::DeferredSettings::default(),
             deferred_edges_view: false,
+            smaa_view: crate::gfx::vulkan::SmaaView::Picture,
             fog: None,
             scene: SceneChoice::default(),
             camera: None,
@@ -584,6 +588,7 @@ pub fn render(
     renderer.set_render_path(settings.render_path);
     renderer.set_deferred(settings.deferred);
     renderer.set_deferred_edges_view(settings.deferred_edges_view);
+    renderer.set_smaa_view(settings.smaa_view);
     for _ in 0..settings.frames.max(1) {
         // Extraction reads *world* transforms, and a freshly built scene has
         // only local ones — the propagation that derives them is a system, not

@@ -109,8 +109,9 @@
 //!   `deferred_resolve` row. On a device without `Feature::DeferredMsaa` the
 //!   frame is the single-sample one, and the log says so.
 //! - `ORRIN_PERF_DEFERRED_SMAA=1`, with both of those, tone-maps the two
-//!   samples apart (`DeferredResolve::Smaa`): no `taa_resolve` row and a
-//!   `deferred_separate` one before the tonemap.
+//!   samples apart and resolves them by SMAA S2x (`DeferredResolve::Smaa`): no
+//!   `taa_resolve` row, and `deferred_separate`, `smaa_edges`, `smaa_weights`
+//!   and `smaa_blend` before the tonemap.
 //! - `ORRIN_PERF_UPSCALE` is `quality`, `balanced`, `performance` or `ultra`:
 //!   the scene rendered at that fraction of `ORRIN_PERF_EXTENT` and the
 //!   temporal resolve bringing it up. Every pass up to the resolve is then

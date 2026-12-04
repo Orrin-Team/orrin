@@ -2487,11 +2487,14 @@ fn the_two_sample_lighting_runs_from_the_sample_depth_to_the_lit_frames_resolve(
 /// resolve, and `deferred_separate` reads what the picture is made of after
 /// everything that makes it: the finished frame after the metering and the
 /// bloom, the lit frame's two samples and the edges, the exposure, and what the
-/// blended queues blended by. The tonemap and the screenshot then read its two
-/// images and nothing else, and nothing else touches them. The averaged frame
+/// blended queues blended by. SMAA's three dispatches follow, the edges from
+/// both separated images and the geometric edges, the weights from those and
+/// the two lookup tables, which no barrier moves out of the sampled layout,
+/// and the blend from both images and their weights; the tonemap and the
+/// screenshot then read the blend's image and nothing else. The averaged frame
 /// declares none of it.
 #[test]
-fn a_frame_that_separates_its_samples_tonemaps_only_what_the_separation_wrote() {
+fn a_frame_that_separates_its_samples_tonemaps_only_what_smaa_resolved() {
     use orrin_core::gfx::format::SampleCount;
     use orrin_core::gfx::graph::{Access, ImageLayout};
     let averaged = FrameConfig {
@@ -2564,6 +2567,77 @@ fn a_frame_that_separates_its_samples_tonemaps_only_what_the_separation_wrote() 
         assert_eq!(desc.samples, SampleCount::Sample1, "{name}");
     }
 
+    let smaa = frame.ids.smaa.unwrap();
+    let sorted = |mut accesses: Vec<(orrin_core::gfx::graph::ResourceId, Access)>| {
+        accesses.sort_by_key(key);
+        accesses
+    };
+    for (name, expected) in [
+        (
+            "smaa_edges",
+            vec![
+                (separated[0], Access::Sampled),
+                (separated[1], Access::Sampled),
+                (msaa.edges, Access::Sampled),
+                (smaa.edges, Access::StorageWrite),
+            ],
+        ),
+        (
+            "smaa_weights",
+            vec![
+                (smaa.edges, Access::Sampled),
+                (smaa.area, Access::Sampled),
+                (smaa.search, Access::Sampled),
+                (smaa.weights[0], Access::StorageWrite),
+                (smaa.weights[1], Access::StorageWrite),
+            ],
+        ),
+        (
+            "smaa_blend",
+            vec![
+                (separated[0], Access::Sampled),
+                (separated[1], Access::Sampled),
+                (smaa.weights[0], Access::Sampled),
+                (smaa.weights[1], Access::Sampled),
+                (smaa.edges, Access::Sampled),
+                (smaa.color, Access::StorageWrite),
+            ],
+        ),
+    ] {
+        assert_eq!(
+            sorted(graph.accesses(graph.order()[at(name)]).to_vec()),
+            sorted(expected),
+            "{name}"
+        );
+    }
+    for (before, after) in [
+        ("deferred_separate", "smaa_edges"),
+        ("smaa_edges", "smaa_weights"),
+        ("smaa_weights", "smaa_blend"),
+    ] {
+        assert!(at(before) < at(after), "{before} {after}: {order:?}");
+    }
+    for (name, format) in [
+        ("smaa_edges", Format::Rgba8Unorm),
+        ("smaa_weights_0", Format::Rgba8Unorm),
+        ("smaa_weights_1", Format::Rgba8Unorm),
+        ("smaa_color", Format::Rgb10A2Unorm),
+        ("smaa_area", Format::Rg8Unorm),
+        ("smaa_search", Format::R8Unorm),
+    ] {
+        assert_eq!(image_desc(graph, name).unwrap().format, format, "{name}");
+    }
+    // The tables are constants: no barrier in the frame changes their layout.
+    for (slot, name) in order.iter().enumerate() {
+        assert!(
+            graph.barriers_before(slot).iter().all(|barrier| {
+                ![smaa.area, smaa.search].contains(&barrier.resource)
+                    || barrier.new_layout == ImageLayout::ShaderReadOnlyOptimal
+            }),
+            "{name}"
+        );
+    }
+
     for (name, target) in [
         ("tonemap", frame.ids.swapchain_color),
         ("screenshot", frame.ids.screenshot.unwrap()),
@@ -2571,17 +2645,16 @@ fn a_frame_that_separates_its_samples_tonemaps_only_what_the_separation_wrote() 
         assert_eq!(
             graph.accesses(graph.order()[at(name)]),
             [
-                (separated[0], Access::Sampled),
-                (separated[1], Access::Sampled),
+                (smaa.color, Access::Sampled),
                 (target, Access::ColorAttachment),
             ],
             "{name}"
         );
-        assert!(at("deferred_separate") < at(name), "{name}: {order:?}");
+        assert!(at("smaa_blend") < at(name), "{name}: {order:?}");
         let read: Vec<_> = graph
             .barriers_before(at(name))
             .iter()
-            .filter(|barrier| separated.contains(&barrier.resource))
+            .filter(|barrier| barrier.resource == smaa.color)
             .map(|barrier| barrier.new_layout)
             .collect();
         assert!(
@@ -2592,7 +2665,7 @@ fn a_frame_that_separates_its_samples_tonemaps_only_what_the_separation_wrote() 
     }
     for (slot, &pass) in graph.order().iter().enumerate() {
         let name = graph.pass_name(pass);
-        if !["deferred_separate", "tonemap", "screenshot"].contains(&name) {
+        if !["deferred_separate", "smaa_edges", "smaa_blend"].contains(&name) {
             assert!(
                 !graph
                     .accesses(pass)

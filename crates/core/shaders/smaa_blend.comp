@@ -1,0 +1,77 @@
+#version 460
+
+// SMAA's neighbourhood blending of each separated sample by its own weights,
+// and their mean, S2x's resolve, into the frame the tonemap decodes
+// (`gfx/vulkan/smaa.rs`). The reference mixes a pixel with its neighbour in one
+// bilinear fetch of the gamma-encoded image; here the two texels are decoded
+// first and mixed in linear display light, as is the mean of the samples.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D u_first;
+layout(set = 0, binding = 1) uniform sampler2D u_second;
+layout(set = 0, binding = 2) uniform sampler2D u_first_weights;
+layout(set = 0, binding = 3) uniform sampler2D u_second_weights;
+layout(set = 0, binding = 4) uniform sampler2D u_edges;
+layout(set = 0, binding = 5, rgb10_a2) uniform writeonly image2D u_output;
+
+const uint VIEW_EDGES = 1u;
+const uint VIEW_WEIGHTS = 2u;
+
+layout(push_constant) uniform Push {
+    // A debug view of the first sample's edges or weights, in place of the
+    // picture: zero for none.
+    uint view;
+} push;
+
+#include "tonemap.glsl"
+
+ivec2 last;
+
+vec3 at(sampler2D color, ivec2 pixel) {
+    return display_decode(texelFetch(color, clamp(pixel, ivec2(0), last), 0).rgb);
+}
+
+// `SMAANeighborhoodBlendingPS` for one sample, with its bilinear fetches as
+// the mixes they stand for.
+vec3 blend(sampler2D color, sampler2D weights, ivec2 pixel) {
+    vec4 a;
+    a.x = texelFetch(weights, min(pixel + ivec2(1, 0), last), 0).a; // Right
+    a.y = texelFetch(weights, min(pixel + ivec2(0, 1), last), 0).g; // Bottom
+    a.wz = texelFetch(weights, pixel, 0).xz;                         // Top / Left
+
+    vec3 centre = at(color, pixel);
+    if (dot(a, vec4(1.0)) < 1e-5) {
+        return centre;
+    }
+    bool h = max(a.x, a.z) > max(a.y, a.w);
+    // Toward the right and the left neighbours, or the bottom and the top.
+    vec2 shift = h ? a.xz : a.yw;
+    ivec2 step_to = h ? ivec2(1, 0) : ivec2(0, 1);
+    vec2 weight = shift / dot(shift, vec2(1.0));
+    return weight.x * mix(centre, at(color, pixel + step_to), shift.x)
+         + weight.y * mix(centre, at(color, pixel - step_to), shift.y);
+}
+
+void main() {
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(u_output);
+    if (any(greaterThanEqual(pixel, size))) {
+        return;
+    }
+    last = size - 1;
+
+    vec3 color;
+    if (push.view == VIEW_EDGES) {
+        vec2 edges = texelFetch(u_edges, pixel, 0).rg;
+        color = edges == vec2(0.0) ? 0.25 * at(u_first, pixel) : vec3(edges, 0.0);
+    } else if (push.view == VIEW_WEIGHTS) {
+        vec4 weights = texelFetch(u_first_weights, pixel, 0);
+        color = weights == vec4(0.0) ? 0.25 * at(u_first, pixel)
+                                     : vec3(weights.r + weights.g, weights.b + weights.a, 0.0);
+    } else {
+        color = 0.5 * (blend(u_first, u_first_weights, pixel)
+                       + blend(u_second, u_second_weights, pixel));
+    }
+    imageStore(u_output, pixel, vec4(display_encode(color), 1.0));
+}

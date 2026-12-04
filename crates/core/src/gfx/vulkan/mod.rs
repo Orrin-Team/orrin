@@ -188,6 +188,7 @@ pub use context::upscaler_instance_extensions;
 pub use cull::MAX_SURFACE_SHADERS;
 pub use gizmo::GizmoVertex;
 pub use outline::OutlineItem;
+pub use smaa::SmaaView;
 pub use ui_window::UiSurface;
 
 /// Tightly packed sRGB RGBA8 rows, and the width and height they are rows of.
@@ -292,6 +293,9 @@ pub struct VulkanRenderer {
     /// Why the last frame that asked to separate its samples could not, so
     /// that each reason is warned of once.
     smaa_refused: Option<&'static str>,
+    /// What a frame that resolves by SMAA shows, as
+    /// [`set_smaa_view`](Self::set_smaa_view) left it.
+    smaa_view: SmaaView,
     ssao: SsaoPass,
     /// The short march toward the sun, and the visibility mask the forward pass
     /// multiplies its sun term by. Holds only a pipeline and the dither's frame
@@ -986,6 +990,7 @@ impl VulkanRenderer {
             deferred: None,
             smaa: None,
             smaa_refused: None,
+            smaa_view: SmaaView::Picture,
             ssao,
             contact_shadows,
             fog,
@@ -2131,6 +2136,12 @@ impl VulkanRenderer {
         self.deferred_edges_view = on;
     }
 
+    /// What a deferred frame resolved by SMAA shows: the picture, or as a
+    /// debug view its first sample's edges or blending weights.
+    pub fn set_smaa_view(&mut self, view: SmaaView) {
+        self.smaa_view = view;
+    }
+
     /// Whether the next frame takes the deferred path: asked for, and possible
     /// on this device. Where it is not, [`set_render_path`](Self::set_render_path)
     /// said so once.
@@ -2556,6 +2567,27 @@ impl VulkanRenderer {
         });
 
         self.follow_texture_bias();
+
+        // The lookup tables the SMAA weights sample, as the images the frame
+        // imports them as.
+        if let (Some(ids), Some(pass)) = (self.frame.ids.smaa, self.smaa.as_ref()) {
+            let (area, search) = pass.tables();
+            for (id, whole, extent) in [
+                (ids.area, area, smaa::AREA_EXTENT),
+                (ids.search, search, smaa::SEARCH_EXTENT),
+            ] {
+                self.table.import(
+                    id,
+                    crate::gfx::images::ImageEntry {
+                        whole,
+                        levels: Vec::new(),
+                        layers: Vec::new(),
+                        extent,
+                        mip_levels: 1,
+                    },
+                );
+            }
+        }
 
         // Atlases allocated for this frame hold nothing, whatever the plan
         // expected to find in them.
@@ -3517,6 +3549,7 @@ impl VulkanRenderer {
             deferred_edges_view: self.deferred_edges_view,
             deferred: self.deferred.as_ref(),
             smaa: self.smaa.as_ref(),
+            smaa_view: self.smaa_view,
             light_volumes: &self.light_volumes.volumes,
             deferred_sun: sun,
             refraction: &self.refraction,
@@ -4013,6 +4046,7 @@ struct FrameRecord<'a> {
     deferred_edges_view: bool,
     deferred: Option<&'a deferred::DeferredPass>,
     smaa: Option<&'a smaa::SmaaPass>,
+    smaa_view: SmaaView,
     /// This frame's planned volumes, in a deferred frame.
     light_volumes: &'a [crate::gfx::light_volumes::LightVolume],
     /// How a deferred frame lights the sun.
@@ -4837,6 +4871,49 @@ impl FrameRecord<'_> {
                         ids.separated.map(|image| self.table.texture(image)),
                     );
             }
+            PassBody::SmaaEdges | PassBody::SmaaWeights | PassBody::SmaaBlend => {
+                let ids = self
+                    .frame
+                    .ids
+                    .smaa
+                    .expect("the graph scheduled SMAA with no images");
+                let pass = self
+                    .smaa
+                    .expect("a frame that separates its samples builds the pass");
+                let separated = ids.separated.map(|image| self.table.texture(image));
+                let weights = ids.weights.map(|image| self.table.texture(image));
+                let edges = self.table.texture(ids.edges);
+                match body {
+                    PassBody::SmaaEdges => {
+                        let geometric = self
+                            .frame
+                            .ids
+                            .gbuffer
+                            .and_then(|gbuffer| gbuffer.msaa)
+                            .expect("a frame separates its samples only at two")
+                            .edges;
+                        pass.record_edges(
+                            self.device,
+                            encoder,
+                            separated,
+                            self.table.texture(geometric),
+                            edges,
+                        );
+                    }
+                    PassBody::SmaaWeights => {
+                        pass.record_weights(self.device, encoder, edges, weights);
+                    }
+                    _ => pass.record_blend(
+                        self.device,
+                        encoder,
+                        separated,
+                        weights,
+                        edges,
+                        self.table.texture(ids.color),
+                        self.smaa_view,
+                    ),
+                }
+            }
             PassBody::OitComposite => {
                 let ids = self
                     .frame
@@ -5652,7 +5729,7 @@ impl FrameRecord<'_> {
                         self.device,
                         encoder,
                         self.output_extent,
-                        ids.separated.map(|image| self.table.texture(image)),
+                        self.table.texture(ids.color),
                     );
             }
             PassBody::Tonemap | PassBody::Screenshot => {
@@ -5767,6 +5844,9 @@ impl FrameRecord<'_> {
             | PassBody::SubsurfaceComposite
             | PassBody::OitComposite
             | PassBody::DeferredSeparate
+            | PassBody::SmaaEdges
+            | PassBody::SmaaWeights
+            | PassBody::SmaaBlend
             | PassBody::RefractionScene
             | PassBody::RefractionComposite
             | PassBody::TaaResolve

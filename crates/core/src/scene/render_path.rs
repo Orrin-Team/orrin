@@ -59,8 +59,9 @@ pub enum DeferredResolve {
     /// post chain and the temporal resolve then take as any frame's.
     #[default]
     Average,
-    /// Each sample tone-mapped apart, the draft's MSAA separation, in place
-    /// of the temporal resolve (`vulkan::smaa`): no jitter and no history.
+    /// Each sample tone-mapped apart, the draft's MSAA separation, and the two
+    /// resolved by SMAA S2x in place of the temporal resolve
+    /// (`vulkan::smaa`): no jitter and no history.
     /// Only at native resolution, with the engine's own resolve asked for
     /// and no path-traced reference, on a device that can store the samples
     /// (`Feature::DeferredSmaa`); elsewhere `Average`, with a warning.

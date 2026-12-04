@@ -1,6 +1,6 @@
-//! The two-sample deferred frame's samples tone-mapped apart: the Threat
-//! Interactive draft's MSAA separation, which its SMAA S2x antialiases, behind
-//! [`DeferredResolve::Smaa`].
+//! The two-sample deferred frame's samples tone-mapped apart and resolved by
+//! SMAA S2x: the Threat Interactive draft's MSAA separation and the SMAA over
+//! it, behind [`DeferredResolve::Smaa`].
 //!
 //! **Why apart.** An edge pixel averaged in linear light and tone-mapped after
 //! is a bright sample's light spread over the pixel and then compressed: a lit
@@ -34,12 +34,46 @@
 //!
 //! **The display transform** is the tonemap's own, `shaders/tonemap.glsl`, so
 //! the frame's exposure, bloom and curve are applied here once and the tonemap
-//! node only decodes (`tonemap.frag`'s `ORRIN_ENCODED` variant), showing the
-//! mean of the two. Each image is RGB10A2 holding the square root of the
-//! display colour: gamma 2 spends the ten bits where a difference is seen,
-//! which is where the edge search that will read them looks, at half the bytes
-//! of a sixteen-bit float. Not a storage format Vulkan mandates, hence
-//! `Feature::DeferredSmaa`.
+//! node only decodes (`tonemap.frag`'s `ORRIN_ENCODED` variant) what SMAA
+//! resolved. Each image is RGB10A2 holding the square root of the display
+//! colour: gamma 2 spends the ten bits where a difference is seen, which is
+//! where SMAA's edge detection, written for gamma-encoded colour, looks, at
+//! half the bytes of a sixteen-bit float. Not a storage format Vulkan
+//! mandates, hence `Feature::DeferredSmaa`.
+//!
+//! **SMAA S2x** is the reference's (`shaders/smaa.glsl` is a port of
+//! `SMAA.hlsl`, MIT, iryoku/smaa, at its HIGH preset): SMAA 1x run on each
+//! separated sample and the two results averaged. Three dispatches, each over
+//! both samples, rather than the reference's three draws per sample: its
+//! edge pass `discard`s where a stencil would then skip the weights, which
+//! compute cannot do and does not need, and one dispatch reads each input once
+//! for the pair. `smaa_edges` packs the two samples' edges into one RGBA8,
+//! `smaa_weights` runs a layer of its dispatch per sample, and `smaa_blend`
+//! blends each sample by its own weights and averages them into `smaa_color`.
+//!
+//! - **Predication.** The colour threshold drops to 0.4 of itself across a
+//!   pixel edge with a pixel `deferred_edges` marks on either side, the
+//!   reference's predicated thresholding with an exact geometric mask in place
+//!   of its light buffer: a silhouette between two surfaces of nearly one
+//!   displayed colour, deep in shadow or blown out, is still found, while
+//!   texture inside a surface keeps the reference's threshold.
+//! - **Subsample indices.** The reference gives S2x's rows for D3D's standard
+//!   two-sample pattern: sample 0 a quarter pixel right of and below the
+//!   centre, sample 1 left and above. Vulkan's standard pattern has the same
+//!   samples in the same order, (0.75, 0.75) and (0.25, 0.25) with y down,
+//!   so the rows are taken as written; swapping them was measured to pull a
+//!   capture's edges away from forward's four samples. The lookup tables are
+//!   the reference's, rows top first, as a Vulkan image and the reference's
+//!   texture coordinates both are, so nothing is flipped.
+//! - **Blending decodes first.** The reference mixes a pixel with a neighbour
+//!   by one bilinear fetch of the gamma-encoded image; here the two texels
+//!   are decoded and mixed in linear display light, and so is the mean of the
+//!   samples, so a coverage is a coverage of light on the display.
+//!
+//! The two lookup tables are embedded and uploaded on the first frame that
+//! needs them, shared by both queue families since `smaa_weights` may run on
+//! the async queue, and imported into the graph as images that enter and
+//! leave sampled.
 //!
 //! **In place of the temporal resolve.** A frame that separates runs no TAA,
 //! no vendor upscaler and no jitter: the samples are the antialiasing, and a
@@ -48,7 +82,7 @@
 //! reference; anything else falls back to the averaged frame with one warning.
 //!
 //! Built on the first frame that separates, so a session that never does
-//! builds none of it.
+//! builds none of it and uploads no table.
 //!
 //! [`DeferredResolve::Smaa`]: crate::scene::DeferredResolve::Smaa
 
@@ -59,11 +93,43 @@ use crate::gfx::rhi::{
 };
 use crate::gfx::shaders::ShaderId;
 
-/// What each sample is stored in once displayed: `sqrt` of the display colour.
+/// What each sample is stored in once displayed, and the resolved frame:
+/// `sqrt` of the display colour.
 pub(crate) const SEPARATED_FORMAT: Format = Format::Rgb10A2Unorm;
 
-/// Side of the separation's compute workgroup.
+/// Both samples' edges, two channels each, exactly zero or one.
+pub(crate) const EDGES_FORMAT: Format = Format::Rgba8Unorm;
+pub(crate) const WEIGHTS_FORMAT: Format = Format::Rgba8Unorm;
+
+/// The reference's lookup tables, rows top first as a Vulkan image is.
+pub(crate) const AREA_FORMAT: Format = Format::Rg8Unorm;
+pub(crate) const AREA_EXTENT: [u32; 2] = [160, 560];
+pub(crate) const SEARCH_FORMAT: Format = Format::R8Unorm;
+pub(crate) const SEARCH_EXTENT: [u32; 2] = [64, 16];
+const AREA: &[u8] = include_bytes!("../../../assets/smaa/area.bin");
+const SEARCH: &[u8] = include_bytes!("../../../assets/smaa/search.bin");
+
+/// Each sample's `subsampleIndices`: the reference's S2x rows, which it gives
+/// for D3D's standard two-sample pattern, sample 0 a quarter pixel right and
+/// down of the centre and sample 1 left and up. Vulkan's standard pattern
+/// puts its samples in that order at those places, (0.75, 0.75) and (0.25,
+/// 0.25) with y down, so the rows are taken as they are.
+const SUBSAMPLE_INDICES: [[f32; 4]; 2] = [[1.0, 1.0, 1.0, 0.0], [2.0, 2.0, 2.0, 0.0]];
+
+/// Side of the compute workgroups.
 const TILE: u32 = 8;
+
+/// What a frame that resolves by SMAA shows in place of the picture, as a
+/// debug view: the first sample's edges or weights, over its colour dimmed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SmaaView {
+    #[default]
+    Picture = 0,
+    /// Red where a pixel has an edge on its left, green on its top.
+    Edges = 1,
+    /// Red for the weights of the edge on its top, green on its left.
+    Weights = 2,
+}
 
 /// Which of the blended queues drew the frame: `deferred_separate.comp`'s
 /// `queues` bits.
@@ -90,18 +156,26 @@ pub(super) struct Display {
 
 pub struct SmaaPass {
     separate: PipelineId,
+    edges: PipelineId,
+    weights: PipelineId,
+    blend: PipelineId,
     /// The tonemap's decoding variant, into the window's format.
     display: PipelineId,
-    /// Linear and clamped, as the tonemap samples the bloom.
+    /// Linear and clamped, as the tonemap samples the bloom and SMAA its
+    /// edges and area table.
     linear: SamplerId,
     nearest: SamplerId,
+    area: TextureViewId,
+    search: TextureViewId,
 }
 
 impl SmaaPass {
     pub fn new(device: &Device, swapchain_format: Format) -> Self {
-        let separate = device.create_compute_pipeline(&ComputePipelineDesc {
-            shader: ShaderId::DeferredSeparateComp.into(),
-        });
+        let compute = |shader: ShaderId| {
+            device.create_compute_pipeline(&ComputePipelineDesc {
+                shader: shader.into(),
+            })
+        };
         let display = device.create_graphics_pipeline(&GraphicsPipelineDesc::fullscreen(
             ShaderId::FullscreenVert,
             ShaderId::TonemapFragEncoded,
@@ -118,12 +192,26 @@ impl SmaaPass {
                 lod_bias: 0.0,
             })
         };
+        let table = |bytes: &[u8], extent: [u32; 2], format| {
+            device.create_lookup_texture(bytes, extent, format)
+        };
         Self {
-            separate,
+            separate: compute(ShaderId::DeferredSeparateComp),
+            edges: compute(ShaderId::SmaaEdgesComp),
+            weights: compute(ShaderId::SmaaWeightsComp),
+            blend: compute(ShaderId::SmaaBlendComp),
             display,
             linear: sampler(true),
             nearest: sampler(false),
+            area: table(AREA, AREA_EXTENT, AREA_FORMAT),
+            search: table(SEARCH, SEARCH_EXTENT, SEARCH_FORMAT),
         }
+    }
+
+    /// The two lookup tables, for the frame to register as the images it
+    /// imports by those names.
+    pub(super) fn tables(&self) -> (TextureViewId, TextureViewId) {
+        (self.area, self.search)
     }
 
     /// Each sample displayed into `targets`. A frame with neither blended
@@ -183,30 +271,127 @@ impl SmaaPass {
             display.bloom_strength.to_bits(),
             queues,
         ]);
-        let extent = device.view_extent(targets[0]);
-        encoder.dispatch([extent[0].div_ceil(TILE), extent[1].div_ceil(TILE), 1]);
+        Self::dispatch(device, encoder, targets[0], 1);
     }
 
-    /// The two decoded and averaged into the tonemap's target.
+    fn sampled(&self, binding: u32, view: TextureViewId, linear: bool) -> Binding {
+        Binding {
+            binding,
+            resource: BindingResource::SampledTexture {
+                view,
+                sampler: if linear { self.linear } else { self.nearest },
+            },
+        }
+    }
+
+    fn dispatch(device: &Device, encoder: &mut Encoder, target: TextureViewId, depth: u32) {
+        let extent = device.view_extent(target);
+        encoder.dispatch([extent[0].div_ceil(TILE), extent[1].div_ceil(TILE), depth]);
+    }
+
+    /// Both samples' edges, the threshold lowered across the geometric edges.
+    pub(super) fn record_edges(
+        &self,
+        device: &Device,
+        encoder: &mut Encoder,
+        separated: [TextureViewId; 2],
+        geometric: TextureViewId,
+        edges: TextureViewId,
+    ) {
+        let set = device.create_bind_group(
+            self.edges,
+            0,
+            &[
+                self.sampled(0, separated[0], false),
+                self.sampled(1, separated[1], false),
+                self.sampled(2, geometric, false),
+                Binding {
+                    binding: 3,
+                    resource: BindingResource::StorageTexture(edges),
+                },
+            ],
+        );
+        encoder.bind_pipeline(self.edges);
+        encoder.bind_group(0, set);
+        Self::dispatch(device, encoder, edges, 1);
+    }
+
+    /// Both samples' blending weights, one layer of the dispatch each.
+    pub(super) fn record_weights(
+        &self,
+        device: &Device,
+        encoder: &mut Encoder,
+        edges: TextureViewId,
+        weights: [TextureViewId; 2],
+    ) {
+        let set = device.create_bind_group(
+            self.weights,
+            0,
+            &[
+                self.sampled(0, edges, true),
+                self.sampled(1, self.area, true),
+                self.sampled(2, self.search, false),
+                Binding {
+                    binding: 3,
+                    resource: BindingResource::StorageTexture(weights[0]),
+                },
+                Binding {
+                    binding: 4,
+                    resource: BindingResource::StorageTexture(weights[1]),
+                },
+            ],
+        );
+        encoder.bind_pipeline(self.weights);
+        encoder.bind_group(0, set);
+        let indices: [u32; 8] =
+            std::array::from_fn(|word| SUBSAMPLE_INDICES[word / 4][word % 4].to_bits());
+        encoder.push_constants(&indices);
+        Self::dispatch(device, encoder, weights[0], 2);
+    }
+
+    /// Each sample blended by its weights and the two averaged into `color`,
+    /// or the debug view `view` in their place.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn record_blend(
+        &self,
+        device: &Device,
+        encoder: &mut Encoder,
+        separated: [TextureViewId; 2],
+        weights: [TextureViewId; 2],
+        edges: TextureViewId,
+        color: TextureViewId,
+        view: SmaaView,
+    ) {
+        let set = device.create_bind_group(
+            self.blend,
+            0,
+            &[
+                self.sampled(0, separated[0], false),
+                self.sampled(1, separated[1], false),
+                self.sampled(2, weights[0], false),
+                self.sampled(3, weights[1], false),
+                self.sampled(4, edges, false),
+                Binding {
+                    binding: 5,
+                    resource: BindingResource::StorageTexture(color),
+                },
+            ],
+        );
+        encoder.bind_pipeline(self.blend);
+        encoder.bind_group(0, set);
+        encoder.push_constants(&[view as u32]);
+        Self::dispatch(device, encoder, color, 1);
+    }
+
+    /// The resolved frame decoded into the tonemap's target.
     pub(super) fn record_display(
         &self,
         device: &Device,
         encoder: &mut Encoder,
         extent: [u32; 2],
-        separated: [TextureViewId; 2],
+        color: TextureViewId,
     ) {
-        let sampled = |binding, view| Binding {
-            binding,
-            resource: BindingResource::SampledTexture {
-                view,
-                sampler: self.nearest,
-            },
-        };
-        let set = device.create_bind_group(
-            self.display,
-            0,
-            &[sampled(0, separated[0]), sampled(1, separated[1])],
-        );
+        let set = device.create_bind_group(self.display, 0, &[self.sampled(0, color, false)]);
         encoder.set_viewport(Viewport {
             origin: [0.0, 0.0],
             extent: [extent[0] as f32, extent[1] as f32],
