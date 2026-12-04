@@ -953,8 +953,8 @@ pub struct TemporalSmaaIds {
     pub speed: ResourceId,
     pub speed_history: ResourceId,
     /// Each pixel's distance from the camera, negative where it was
-    /// responsive, this frame and last: what tells a surface the last frame
-    /// had hidden.
+    /// responsive, and its nearer sample's, this frame and last: what tells a
+    /// surface the last frame had hidden.
     pub depth: ResourceId,
     pub depth_history: ResourceId,
     /// The two frames blended, gamma-2 encoded: what the tonemap decodes.

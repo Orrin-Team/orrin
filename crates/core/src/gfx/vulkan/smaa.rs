@@ -112,9 +112,9 @@
 //!   — leave it unchanged, and what one uncovers would take an echo of the
 //!   other. So the draft's depth is kept beside the speed: each pixel's
 //!   distance along the view axis, of the farther of its two samples, its
-//!   sign set where the pixel was responsive. An R16F of its own rather than
-//!   one RG16F with the speed: three bytes a pixel, not four, and the speed
-//!   stays the reference's eight bits; half precision is a step of 0.05%.
+//!   sign set where the pixel was responsive, and of the nearer. An RG16F of
+//!   its own rather than one image with the speed, so the speed stays the
+//!   reference's eight bits; half precision is a step of 0.05%.
 //!   The resolve takes the pixel's nearer sample through the last view, where
 //!   it was had it held still, and drops the history if that is more than 2%
 //!   farther than the farthest kept in the 3x3 around the reprojected texel:
@@ -128,9 +128,20 @@
 //!   reverse. The sky is farther than anything rather than at the far plane,
 //!   whose distance a turn changes. A responsive history is dropped unless a
 //!   responsive pixel is still within one, so a pane that moved leaves no
-//!   edge behind and a still one keeps its 4x. What is left is the pixel or
-//!   two beside where the uncovering edge was: depth cannot tell it, and the
-//!   draft clamps nothing.
+//!   edge behind and a still one keeps its 4x.
+//! - **Echoes.** The farther kept and the pixel round let through the line
+//!   where an uncovering edge was: the old edge's own pixel, whose farther
+//!   sample is what is uncovered, and the one inside it, whose neighbour is.
+//!   So a history whose nearer sample is more than 2% nearer than the pixel's
+//!   is kept only if a nearer sample within a pixel now, through the last
+//!   view, is as near: a still edge, a quarter pixel away, keeps its 4x, and
+//!   one that moved on leaves nothing. It runs only where the history shows
+//!   an edge the pixel does not. What is left is SMAA's own blend: the S2x
+//!   mixed the old edge's colour into the pixel beyond it, whose depth is the
+//!   uncovered surface's alone, a fainter line that depth cannot tell, and
+//!   the draft clamps nothing. Testing the 3x3's nearest instead catches it,
+//!   but a still frame then needs a 5x5 round the pixel to keep its 4x,
+//!   which lets the line back wherever the edge moved two pixels or less.
 //! - The contact shadows' dither cycles over the two phases in such a frame,
 //!   since the resolve averages two frames and no more, and holds still in an
 //!   S2x frame, which averages none.
@@ -199,9 +210,10 @@ const SUBSAMPLE_INDICES_4X: [[[f32; 4]; 2]; 2] = [
 /// useless anyway.
 pub(crate) const SPEED_FORMAT: Format = Format::R8Unorm;
 
-/// Each pixel's distance from the camera along its view axis, negative where
-/// it was responsive: what the next frame's resolve tells a hidden surface by.
-pub(crate) const DEPTH_FORMAT: Format = Format::R16Float;
+/// Each pixel's distance from the camera along its view axis, its farther
+/// sample's negative where it was responsive and its nearer sample's: what
+/// the next frame's resolve tells a hidden surface and an old edge by.
+pub(crate) const DEPTH_FORMAT: Format = Format::Rg16Float;
 
 /// Side of the compute workgroups.
 const TILE: u32 = 8;

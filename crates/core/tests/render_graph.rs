@@ -4128,7 +4128,7 @@ fn the_smaa_history_leaves_the_frame_where_the_next_one_expects_it() {
     assert_eq!(imported("smaa_speed"), imported("smaa_speed_history"));
     assert_eq!(imported("smaa_speed").format, Format::R8Unorm);
     assert_eq!(imported("smaa_depth"), imported("smaa_depth_history"));
-    assert_eq!(imported("smaa_depth").format, Format::R16Float);
+    assert_eq!(imported("smaa_depth").format, Format::Rg16Float);
 
     let order: Vec<&str> = graph
         .order()
