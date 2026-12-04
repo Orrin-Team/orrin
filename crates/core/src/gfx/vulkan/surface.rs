@@ -76,13 +76,16 @@ pub(super) enum Twin {
         masked: bool,
     },
     /// The deferred path's basepass, which draws in the prepass's place, at
-    /// one sample or at two.
+    /// one sample or at two; `flagged` its node for flagged content, with
+    /// the emissive target and the second direction (`vulkan::gbuffer`).
     Basepass {
         masked: bool,
         msaa: bool,
+        flagged: bool,
     },
     /// The basepass's draw of what its depth prepass drew, under an equal
-    /// test. Never masked, since no cutout is prepassed.
+    /// test. Never masked, since no cutout is prepassed, and never flagged,
+    /// since no flagged content is.
     Prepassed {
         msaa: bool,
     },
@@ -128,15 +131,35 @@ impl Twin {
             Twin::Basepass {
                 masked: false,
                 msaa: false,
-            }
-            | Twin::Prepassed { msaa: false } => ShaderId::GbufferFrag,
+                flagged: true,
+            } => ShaderId::GbufferFrag,
             Twin::Basepass {
                 masked: true,
                 msaa: false,
+                flagged: true,
             } => ShaderId::GbufferFragMasked,
-            Twin::Basepass { msaa: true, .. } | Twin::Prepassed { msaa: true } => {
-                ShaderId::GbufferFragMsaa
+            Twin::Basepass {
+                msaa: true,
+                flagged: true,
+                ..
+            } => ShaderId::GbufferFragMsaa,
+            Twin::Basepass {
+                masked: false,
+                msaa: false,
+                flagged: false,
             }
+            | Twin::Prepassed { msaa: false } => ShaderId::GbufferFragMain,
+            Twin::Basepass {
+                masked: true,
+                msaa: false,
+                flagged: false,
+            } => ShaderId::GbufferFragMainMasked,
+            Twin::Basepass {
+                msaa: true,
+                flagged: false,
+                ..
+            }
+            | Twin::Prepassed { msaa: true } => ShaderId::GbufferFragMainMsaa,
             Twin::Transparency => ShaderId::OitFrag,
             Twin::Refraction => ShaderId::RefractionFrag,
             Twin::MaterialPreview { masked: false } => ShaderId::ForwardFrag,
@@ -348,19 +371,20 @@ impl SurfaceShaders {
     }
 
     /// Build every twin a material needs that its shader lacks: `wants` says
-    /// which twins a material is drawn by in this frame's shape. Returns
-    /// whether a shader failed, which moves its materials back to the standard
-    /// classes.
+    /// which twins a material is drawn by in this frame's shape, given
+    /// whether its shader may write emission. Returns whether a shader
+    /// failed, which moves its materials back to the standard classes.
     pub(super) fn ensure(
         &mut self,
-        wants: impl Fn(u32) -> [Option<Twin>; 4],
+        wants: impl Fn(u32, bool) -> [Option<Twin>; 4],
         build: &Builder<'_>,
     ) -> bool {
         let mut failed = false;
         let Self { entries, book, .. } = self;
         for (material, shader) in book.attached() {
-            for twin in wants(material.0).into_iter().flatten() {
-                let slot = shader.0;
+            let slot = shader.0;
+            let emits = entries[slot as usize].writes_emission;
+            for twin in wants(material.0, emits).into_iter().flatten() {
                 let entry = &mut entries[slot as usize];
                 if entry.failed || entry.twin(twin).is_some() {
                     continue;
@@ -591,7 +615,13 @@ mod tests {
         for msaa in [false, true] {
             twins.push(Twin::Prepassed { msaa });
             for masked in [false, true] {
-                twins.push(Twin::Basepass { masked, msaa });
+                for flagged in [false, true] {
+                    twins.push(Twin::Basepass {
+                        masked,
+                        msaa,
+                        flagged,
+                    });
+                }
             }
             for subsurface in [false, true] {
                 for masked in [false, true] {
@@ -624,14 +654,20 @@ mod tests {
             ShaderId::ForwardFrag,
             "multisampled, a cutout is cut by coverage, not by a test"
         );
-        assert_eq!(
-            Twin::Basepass {
-                masked: true,
-                msaa: true
-            }
-            .variant(),
-            ShaderId::GbufferFragMsaa,
-            "multisampled, a cutout is cut by coverage, not by a test"
-        );
+        for (flagged, plain) in [
+            (false, ShaderId::GbufferFragMainMsaa),
+            (true, ShaderId::GbufferFragMsaa),
+        ] {
+            assert_eq!(
+                Twin::Basepass {
+                    masked: true,
+                    msaa: true,
+                    flagged,
+                }
+                .variant(),
+                plain,
+                "multisampled, a cutout is cut by coverage, not by a test"
+            );
+        }
     }
 }

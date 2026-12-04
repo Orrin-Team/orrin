@@ -92,6 +92,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 decals: false,
                 decal_materials: false,
                 deferred_prepass: false,
+                deferred_flagged: false,
                 detail_depth: false,
                 deferred_msaa: false,
                 smaa: false,
@@ -146,6 +147,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 decals: false,
                 decal_materials: false,
                 deferred_prepass: false,
+                deferred_flagged: false,
                 detail_depth: false,
                 deferred_msaa: false,
                 smaa: false,
@@ -195,6 +197,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 decals: false,
                 decal_materials: false,
                 deferred_prepass: false,
+                deferred_flagged: false,
                 detail_depth: false,
                 deferred_msaa: false,
                 smaa: false,
@@ -250,6 +253,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 decals: false,
                 decal_materials: false,
                 deferred_prepass: false,
+                deferred_flagged: false,
                 detail_depth: false,
                 deferred_msaa: false,
                 smaa: false,
@@ -304,6 +308,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 decals: false,
                 decal_materials: false,
                 deferred_prepass: false,
+                deferred_flagged: false,
                 detail_depth: false,
                 deferred_msaa: false,
                 smaa: false,
@@ -356,6 +361,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 decals: false,
                 decal_materials: false,
                 deferred_prepass: false,
+                deferred_flagged: false,
                 detail_depth: false,
                 deferred_msaa: false,
                 smaa: false,
@@ -410,6 +416,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 decals: false,
                 decal_materials: false,
                 deferred_prepass: false,
+                deferred_flagged: false,
                 detail_depth: false,
                 deferred_msaa: false,
                 smaa: false,
@@ -463,6 +470,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 decals: false,
                 decal_materials: false,
                 deferred_prepass: false,
+                deferred_flagged: false,
                 detail_depth: false,
                 deferred_msaa: false,
                 smaa: false,
@@ -520,6 +528,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 decals: false,
                 decal_materials: false,
                 deferred_prepass: false,
+                deferred_flagged: false,
                 detail_depth: false,
                 deferred_msaa: false,
                 smaa: false,
@@ -574,6 +583,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 decals: false,
                 decal_materials: false,
                 deferred_prepass: false,
+                deferred_flagged: false,
                 detail_depth: false,
                 deferred_msaa: false,
                 smaa: false,
@@ -628,6 +638,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 decals: false,
                 decal_materials: false,
                 deferred_prepass: false,
+                deferred_flagged: false,
                 detail_depth: false,
                 deferred_msaa: false,
                 smaa: false,
@@ -682,6 +693,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 decals: false,
                 decal_materials: false,
                 deferred_prepass: false,
+                deferred_flagged: false,
                 detail_depth: false,
                 deferred_msaa: false,
                 smaa: false,
@@ -734,6 +746,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 decals: false,
                 decal_materials: false,
                 deferred_prepass: false,
+                deferred_flagged: false,
                 detail_depth: false,
                 deferred_msaa: false,
                 smaa: false,
@@ -788,6 +801,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 decals: false,
                 decal_materials: false,
                 deferred_prepass: false,
+                deferred_flagged: false,
                 detail_depth: false,
                 deferred_msaa: false,
                 smaa: false,
@@ -840,6 +854,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 decals: false,
                 decal_materials: false,
                 deferred_prepass: false,
+                deferred_flagged: false,
                 detail_depth: false,
                 deferred_msaa: false,
                 smaa: false,
@@ -893,6 +908,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 decals: false,
                 decal_materials: false,
                 deferred_prepass: false,
+                deferred_flagged: false,
                 detail_depth: false,
                 deferred_msaa: false,
                 smaa: false,
@@ -946,6 +962,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 decals: false,
                 decal_materials: false,
                 deferred_prepass: false,
+                deferred_flagged: false,
                 detail_depth: false,
                 deferred_msaa: false,
                 smaa: false,
@@ -1001,6 +1018,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 decals: false,
                 decal_materials: false,
                 deferred_prepass: false,
+                deferred_flagged: false,
                 detail_depth: false,
                 deferred_msaa: false,
                 smaa: false,
@@ -1054,6 +1072,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 decals: false,
                 decal_materials: false,
                 deferred_prepass: false,
+                deferred_flagged: false,
                 detail_depth: false,
                 deferred_msaa: false,
                 smaa: false,
@@ -1108,6 +1127,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 decals: false,
                 decal_materials: false,
                 deferred_prepass: false,
+                deferred_flagged: false,
                 detail_depth: false,
                 deferred_msaa: false,
                 smaa: false,
@@ -1160,6 +1180,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 decals: false,
                 decal_materials: false,
                 deferred_prepass: false,
+                deferred_flagged: false,
                 detail_depth: false,
                 deferred_msaa: false,
                 smaa: false,
@@ -1217,6 +1238,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 decals: false,
                 decal_materials: false,
                 deferred_prepass: false,
+                deferred_flagged: false,
                 detail_depth: false,
                 deferred_msaa: false,
                 smaa: false,
@@ -1270,6 +1292,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 decals: false,
                 decal_materials: false,
                 deferred_prepass: false,
+                deferred_flagged: false,
                 detail_depth: false,
                 deferred_msaa: false,
                 smaa: false,
@@ -1319,6 +1342,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 decals: false,
                 decal_materials: false,
                 deferred_prepass: false,
+                deferred_flagged: false,
                 detail_depth: false,
                 deferred_msaa: false,
                 smaa: false,
@@ -1380,6 +1404,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 decals: false,
                 decal_materials: false,
                 deferred_prepass: false,
+                deferred_flagged: false,
                 detail_depth: false,
                 deferred_msaa: false,
                 smaa: false,
@@ -1436,6 +1461,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 decals: false,
                 decal_materials: false,
                 deferred_prepass: false,
+                deferred_flagged: false,
                 detail_depth: false,
                 deferred_msaa: false,
                 smaa: false,
@@ -1485,6 +1511,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 decals: false,
                 decal_materials: false,
                 deferred_prepass: false,
+                deferred_flagged: false,
                 detail_depth: false,
                 deferred_msaa: false,
                 smaa: false,
@@ -1539,6 +1566,7 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 decals: false,
                 decal_materials: false,
                 deferred_prepass: false,
+                deferred_flagged: false,
                 detail_depth: false,
                 deferred_msaa: false,
                 smaa: false,
@@ -2009,6 +2037,87 @@ fn a_decals_material_is_cut_in_before_the_stencil_and_the_resolve() {
             .iter()
             .all(|&pass| frame.graph.pass_name(pass) != "deferred_decal_ids")
     );
+}
+
+/// Flagged content (the draft's basepass step 5/5) draws in a node of its own
+/// after the basepass and before every reader of the G-buffer, and is the only
+/// geometry that writes the emissive target; the basepass no longer attaches
+/// it. A frame with nothing flagged declares no such node, and the lighting is
+/// then the emissive's first writer, at one sample and at two.
+#[test]
+fn flagged_content_draws_after_the_basepass_and_alone_writes_the_emissive() {
+    use orrin_core::gfx::graph::Access;
+    for msaa in [false, true] {
+        let config = FrameConfig {
+            deferred: true,
+            decals: true,
+            decal_materials: true,
+            deferred_prepass: true,
+            deferred_msaa: msaa,
+            ..reference_config(false, true)
+        };
+        let frame = declare(FrameConfig {
+            deferred_flagged: true,
+            ..config
+        })
+        .unwrap();
+        let graph = &frame.graph;
+        let order: Vec<&str> = graph
+            .order()
+            .iter()
+            .map(|&pass| graph.pass_name(pass))
+            .collect();
+        let at = |name: &str| {
+            order
+                .iter()
+                .position(|&pass| pass == name)
+                .unwrap_or_else(|| panic!("{name} was not scheduled:\n{order:?}"))
+        };
+        assert!(at("deferred_prepass") < at("basepass"), "{order:?}");
+        assert!(at("basepass") < at("basepass_flagged"), "{order:?}");
+        for after in [
+            "deferred_decal_ids",
+            "deferred_decals",
+            "deferred_stencil",
+            "deferred_lighting",
+        ] {
+            assert!(at("basepass_flagged") < at(after), "{order:?}");
+        }
+
+        let gbuffer = frame.ids.gbuffer.expect("a deferred frame has a G-buffer");
+        let emissive = gbuffer.emissive;
+        let writers: Vec<&str> = graph
+            .order()
+            .iter()
+            .filter(|&&pass| {
+                graph
+                    .accesses(pass)
+                    .contains(&(emissive, Access::ColorAttachment))
+            })
+            .map(|&pass| graph.pass_name(pass))
+            .collect();
+        assert_eq!(writers, ["basepass_flagged", "deferred_lighting"], "{msaa}");
+
+        let frame = declare(FrameConfig {
+            deferred_flagged: false,
+            ..config
+        })
+        .unwrap();
+        let graph = &frame.graph;
+        let gbuffer = frame.ids.gbuffer.expect("a deferred frame has a G-buffer");
+        let emissive = gbuffer.emissive;
+        let writers: Vec<&str> = graph
+            .order()
+            .iter()
+            .filter(|&&pass| {
+                graph
+                    .accesses(pass)
+                    .contains(&(emissive, Access::ColorAttachment))
+            })
+            .map(|&pass| graph.pass_name(pass))
+            .collect();
+        assert_eq!(writers, ["deferred_lighting"], "{msaa}");
+    }
 }
 
 /// A deferred frame that imprints the depth bias has its resolve write the
@@ -3494,6 +3603,7 @@ fn the_shadow_atlas_is_sixteen_bit_and_the_camera_depth_is_not() {
         decals: false,
         decal_materials: false,
         deferred_prepass: false,
+        deferred_flagged: false,
         detail_depth: false,
         deferred_msaa: false,
         smaa: false,
@@ -3553,6 +3663,7 @@ fn reference_config(msaa: bool, presents: bool) -> FrameConfig {
         decals: false,
         decal_materials: false,
         deferred_prepass: false,
+        deferred_flagged: false,
         detail_depth: false,
         deferred_msaa: false,
         smaa: false,
@@ -3747,6 +3858,7 @@ fn an_empty_selection_runs_no_outline_and_no_gizmo() {
         decals: false,
         decal_materials: false,
         deferred_prepass: false,
+        deferred_flagged: false,
         detail_depth: false,
         deferred_msaa: false,
         smaa: false,
@@ -3829,6 +3941,7 @@ fn the_taa_history_leaves_the_frame_where_the_next_one_expects_it() {
         decals: false,
         decal_materials: false,
         deferred_prepass: false,
+        deferred_flagged: false,
         detail_depth: false,
         deferred_msaa: false,
         smaa: false,
@@ -4001,6 +4114,7 @@ fn the_fog_history_leaves_the_frame_where_the_next_one_expects_it() {
         decals: false,
         decal_materials: false,
         deferred_prepass: false,
+        deferred_flagged: false,
         detail_depth: false,
         deferred_msaa: false,
         smaa: false,
@@ -4076,6 +4190,7 @@ fn the_fog_volume_is_built_after_the_cascades_and_before_anything_shades() {
         decals: false,
         decal_materials: false,
         deferred_prepass: false,
+        deferred_flagged: false,
         detail_depth: false,
         deferred_msaa: false,
         smaa: false,
@@ -4160,6 +4275,7 @@ fn transparency_composites_after_the_reflections_and_before_the_resolve() {
         decals: false,
         decal_materials: false,
         deferred_prepass: false,
+        deferred_flagged: false,
         detail_depth: false,
         deferred_msaa: false,
         smaa: false,
@@ -4231,6 +4347,7 @@ fn the_gizmo_draws_over_the_tonemap() {
         decals: false,
         decal_materials: false,
         deferred_prepass: false,
+        deferred_flagged: false,
         detail_depth: false,
         deferred_msaa: false,
         smaa: false,
@@ -4352,6 +4469,7 @@ fn the_selection_outline_is_masked_then_drawn_under_the_gizmo() {
         decals: false,
         decal_materials: false,
         deferred_prepass: false,
+        deferred_flagged: false,
         detail_depth: false,
         deferred_msaa: false,
         smaa: false,
@@ -4443,6 +4561,7 @@ fn transparency_attaches_the_prepass_depth_read_only() {
         decals: false,
         decal_materials: false,
         deferred_prepass: false,
+        deferred_flagged: false,
         detail_depth: false,
         deferred_msaa: false,
         smaa: false,
@@ -4526,6 +4645,7 @@ fn the_diffusion_replaces_the_frame_the_forward_pass_withheld_light_from() {
         decals: false,
         decal_materials: false,
         deferred_prepass: false,
+        deferred_flagged: false,
         detail_depth: false,
         deferred_msaa: false,
         smaa: false,
@@ -4647,6 +4767,7 @@ fn refraction_composites_after_the_transparency_and_before_the_resolve() {
         decals: false,
         decal_materials: false,
         deferred_prepass: false,
+        deferred_flagged: false,
         detail_depth: false,
         deferred_msaa: false,
         smaa: false,
@@ -4731,6 +4852,7 @@ fn refraction_attaches_the_prepass_depth_read_only() {
         decals: false,
         decal_materials: false,
         deferred_prepass: false,
+        deferred_flagged: false,
         detail_depth: false,
         deferred_msaa: false,
         smaa: false,
@@ -4806,6 +4928,7 @@ fn the_optical_chain_runs_lens_then_shutter_then_sensor() {
         decals: false,
         decal_materials: false,
         deferred_prepass: false,
+        deferred_flagged: false,
         detail_depth: false,
         deferred_msaa: false,
         smaa: false,
@@ -4906,6 +5029,7 @@ fn any_single_consumer_keeps_the_geometry_prepass() {
         decals: false,
         decal_materials: false,
         deferred_prepass: false,
+        deferred_flagged: false,
         detail_depth: false,
         deferred_msaa: false,
         smaa: false,
@@ -5024,6 +5148,7 @@ fn nothing_draws_before_the_cull_pass_has_filled_the_commands() {
         decals: false,
         decal_materials: false,
         deferred_prepass: false,
+        deferred_flagged: false,
         detail_depth: false,
         deferred_msaa: false,
         smaa: false,
@@ -5683,6 +5808,7 @@ fn occlusion_base() -> FrameConfig {
         decals: false,
         decal_materials: false,
         deferred_prepass: false,
+        deferred_flagged: false,
         detail_depth: false,
         deferred_msaa: false,
         smaa: false,

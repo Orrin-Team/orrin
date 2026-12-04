@@ -295,6 +295,11 @@ pub struct FrameConfig {
     /// under an equal test (see `vulkan::gbuffer`). Ignored by a forward
     /// frame.
     pub deferred_prepass: bool,
+    /// Whether some material is flagged (`cull::Variant::flagged`), which a
+    /// deferred frame then draws in a node of its own after the basepass, the
+    /// one that writes the emissive target (see `vulkan::gbuffer`). Ignored by
+    /// a forward frame.
+    pub deferred_flagged: bool,
     /// Whether a deferred frame's resolve writes the detail depth, the
     /// basepass's with the parallax relief imprinted, for the contact shadows
     /// and the ambient occlusion to read in its place (see `vulkan::gbuffer`).
@@ -353,8 +358,11 @@ pub enum PassBody {
     GeometryPrepass,
     /// The large unmasked surfaces into the basepass's depth alone.
     DeferredPrepass,
-    /// Every opaque surface into the G-buffer, in the prepass's place.
+    /// Every opaque surface into the G-buffer, in the prepass's place, but
+    /// flagged content.
     Basepass,
+    /// The flagged content, into every target of the G-buffer.
+    BasepassFlagged,
     /// Each decal blended into the G-buffer the basepass wrote.
     DeferredDecals,
     /// The material of each decal that names one, cut out into the G-buffer.
@@ -595,6 +603,9 @@ pub struct FrameIds {
     /// Whether the basepass draws over the depth a prepass of its own left,
     /// rather than clearing it.
     pub deferred_prepass: bool,
+    /// Whether flagged content draws after the basepass, clearing the
+    /// emissive target, which the lighting otherwise clears.
+    pub deferred_flagged: bool,
     /// The specular light the deferred lighting writes beside the diffuse it
     /// adds onto the G-buffer's emissive.
     pub deferred_specular: Option<ResourceId>,
@@ -1946,6 +1957,7 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
     let hdr_color = builder.create_image("hdr_color", ImageDesc::new(color_format));
 
     let deferred_prepass = config.deferred_prepass && gbuffer.is_some();
+    let deferred_flagged = config.deferred_flagged && gbuffer.is_some();
     match (prepass, gbuffer) {
         (Some(prepass), None) => {
             let id = indirect(
@@ -1993,11 +2005,32 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
             .access(drawn.normal, Access::ColorAttachment)
             .access(drawn.albedo, Access::ColorAttachment)
             .access(drawn.surface, Access::ColorAttachment)
-            .access(drawn.emissive, Access::ColorAttachment)
             .access(drawn.dual_normal, Access::ColorAttachment)
             .access(drawn.depth, Access::DepthAttachment)
             .build();
             record(id, PassBody::Basepass, &mut bodies);
+
+            // The draft's basepass step 5/5: flagged content over what the
+            // basepass left, and the only geometry that writes the emissive.
+            if deferred_flagged {
+                let id = indirect(
+                    builder
+                        .pass("basepass_flagged", PassKind::Inline)
+                        .arena(skin, ArenaRead::Prepass)
+                        .access(object_transforms, Access::StorageRead)
+                        .access(instance_index, Access::StorageRead),
+                    draw_commands,
+                )
+                .access(drawn.velocity, Access::ColorAttachment)
+                .access(drawn.normal, Access::ColorAttachment)
+                .access(drawn.albedo, Access::ColorAttachment)
+                .access(drawn.surface, Access::ColorAttachment)
+                .access(drawn.emissive, Access::ColorAttachment)
+                .access(drawn.dual_normal, Access::ColorAttachment)
+                .access(drawn.depth, Access::DepthAttachment)
+                .build();
+                record(id, PassBody::BasepassFlagged, &mut bodies);
+            }
 
             // Before the stencil and the resolve, which read the shading model
             // and `f0` from what this leaves.
@@ -3886,6 +3919,7 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
             prepass,
             gbuffer,
             deferred_prepass,
+            deferred_flagged,
             deferred_specular,
             shadow_mask,
             shadow_mask_stencil,

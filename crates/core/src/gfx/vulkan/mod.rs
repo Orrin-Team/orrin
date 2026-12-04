@@ -659,6 +659,7 @@ impl VulkanRenderer {
                 surface::Twin::Basepass {
                     masked: false,
                     msaa: self.config.deferred_msaa,
+                    flagged: false,
                 }
             } else {
                 surface::Twin::Prepass { masked: false }
@@ -975,6 +976,7 @@ impl VulkanRenderer {
             decals: false,
             decal_materials: false,
             deferred_prepass: false,
+            deferred_flagged: false,
             detail_depth: false,
             deferred_msaa: false,
             smaa: false,
@@ -2604,6 +2606,9 @@ impl VulkanRenderer {
                     .take(crate::gfx::MAX_DECALS)
                     .any(|decal| decal.material.is_some()),
             deferred_prepass: self.camera_split != CameraSplit::Whole,
+            deferred_flagged: deferred
+                && (0..self.materials.len() as u32)
+                    .any(|material| self.variant_of(material).flagged),
             detail_depth: deferred && self.deferred_settings.detail_depth,
             deferred_msaa,
             smaa,
@@ -2991,10 +2996,12 @@ impl VulkanRenderer {
                 .as_ref()
                 .map(|(_, request)| request.subject.material.0);
             let (materials, blends) = (&self.materials, &self.blends);
-            let wants = |material: u32| {
+            let wants = |material: u32, writes_emission: bool| {
                 use crate::gfx::BlendMode;
                 use surface::Twin;
                 let masked = materials[material as usize].is_masked();
+                // As `variant_of` flags it, on the deferred path this is.
+                let flagged = materials[material as usize].is_flagged() || writes_emission;
                 let preview =
                     (previewed == Some(material)).then_some(Twin::MaterialPreview { masked });
                 match blends[material as usize] {
@@ -3008,11 +3015,12 @@ impl VulkanRenderer {
                             Twin::Basepass {
                                 masked,
                                 msaa: deferred_msaa,
+                                flagged,
                             }
                         } else {
                             Twin::Prepass { masked }
                         }),
-                        (prepassed && !masked).then_some(Twin::Prepassed {
+                        (deferred && prepassed && !masked && !flagged).then_some(Twin::Prepassed {
                             msaa: deferred_msaa,
                         }),
                         preview,
@@ -4062,13 +4070,16 @@ impl TwinPasses<'_> {
             Twin::Prepass { masked } => self.prepass.build_twin(self.device, masked, fragment),
             // A twin is asked for only in a frame shaped like it, and a
             // deferred frame builds the pass first.
-            Twin::Basepass { masked, msaa } => {
-                self.basepass(msaa)?
-                    .build_twin(self.device, masked, false, fragment)
-            }
+            Twin::Basepass {
+                masked,
+                msaa,
+                flagged,
+            } => self
+                .basepass(msaa)?
+                .build_twin(self.device, masked, false, flagged, fragment),
             Twin::Prepassed { msaa } => {
                 self.basepass(msaa)?
-                    .build_twin(self.device, false, true, fragment)
+                    .build_twin(self.device, false, true, false, fragment)
             }
             Twin::Transparency => self.oit.build_twin(self.device, fragment),
             Twin::Refraction => self.refraction.build_twin(self.device, fragment),
@@ -4400,9 +4411,10 @@ impl FrameRecord<'_> {
         match self.frame.bodies[pass_id.index()] {
             // A shadow view records one multi-draw per pipeline variant, which
             // the dispatch filled; its cost does not grow with what it casts.
-            PassBody::GeometryPrepass | PassBody::Basepass | PassBody::Forward => {
-                self.draws.len() as u32
-            }
+            PassBody::GeometryPrepass
+            | PassBody::Basepass
+            | PassBody::BasepassFlagged
+            | PassBody::Forward => self.draws.len() as u32,
             PassBody::OitAccumulate => self.transparent.len() as u32,
             PassBody::RefractionDraw => self.refractive.len() as u32,
             _ => 0,
@@ -5460,13 +5472,14 @@ impl FrameRecord<'_> {
                         self.prepass_object_set.unwrap(),
                     );
             }
-            PassBody::Basepass => {
+            PassBody::Basepass | PassBody::BasepassFlagged => {
                 self.gbuffer
                     .expect("a deferred frame builds its basepass")
                     .record(
                         self.device,
                         encoder,
                         self.basepass_draws(),
+                        matches!(body, PassBody::BasepassFlagged),
                         self.render_extent,
                         self.frame_uniforms.unwrap(),
                         self.decal_block,

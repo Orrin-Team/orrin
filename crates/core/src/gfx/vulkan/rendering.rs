@@ -305,6 +305,12 @@ pub(super) fn rendering_info(
         // one that does blurs it across the silhouette and masks its taps by
         // the zero radius the sky clears to.
         //
+        // The emissive is not the basepass's at all, but flagged content's
+        // (`vulkan::gbuffer`), which leaves every other surface's unwritten:
+        // so whichever of the flagged node and the lighting attaches it first
+        // clears it to zero, the emission and the radius of every surface
+        // that has neither, in every frame.
+        //
         // At two samples these are the two-sample targets, cleared alike:
         // the multisampled resolve copies the velocity's and the normal's
         // clears on, and the stencil reads the surface's sample by sample.
@@ -324,7 +330,6 @@ pub(super) fn rendering_info(
             let gbuffer = ids
                 .drawn_gbuffer()
                 .expect("a basepass without its G-buffer");
-            let emissive = images.texture(gbuffer.emissive);
             let depth = images.texture(gbuffer.depth);
             RenderTargets {
                 colors: vec![
@@ -332,10 +337,6 @@ pub(super) fn rendering_info(
                     cleared(images.texture(gbuffer.normal), [0.5, 0.5, 1.0, 0.0]),
                     cleared(images.texture(gbuffer.albedo), [0.0; 4]),
                     cleared(images.texture(gbuffer.surface), [0.0; 4]),
-                    match ids.subsurface {
-                        Some(_) => cleared(emissive, [0.0; 4]),
-                        None => written_where_read(emissive),
-                    },
                     written_where_read(images.texture(gbuffer.dual_normal)),
                 ],
                 depth: Some(if ids.deferred_prepass {
@@ -343,6 +344,23 @@ pub(super) fn rendering_info(
                 } else {
                     depth_written(depth, crate::gfx::depth::CLEAR)
                 }),
+            }
+        }
+        // Over what the basepass left, but the emissive, cleared as above.
+        PassBody::BasepassFlagged => {
+            let gbuffer = ids
+                .drawn_gbuffer()
+                .expect("flagged content without its G-buffer");
+            RenderTargets {
+                colors: vec![
+                    drawn_over(images.texture(gbuffer.velocity)),
+                    drawn_over(images.texture(gbuffer.normal)),
+                    drawn_over(images.texture(gbuffer.albedo)),
+                    drawn_over(images.texture(gbuffer.surface)),
+                    cleared(images.texture(gbuffer.emissive), [0.0; 4]),
+                    drawn_over(images.texture(gbuffer.dual_normal)),
+                ],
+                depth: Some(depth_drawn_over(images.texture(gbuffer.depth))),
             }
         }
         // Blended over what the basepass wrote, and kept for the resolve and
@@ -452,7 +470,8 @@ pub(super) fn rendering_info(
                 },
             }
         }
-        // The diffuse light onto the emissive the basepass left. The specular
+        // The diffuse light onto the emissive flagged content left, or onto
+        // zero where none was drawn. The specular
         // is not cleared: each model's ambient draw writes it unblended over
         // that model's pixels, every frame, before anything adds to it, and
         // the composite reads it only where the stencil has a model. The
@@ -464,7 +483,11 @@ pub(super) fn rendering_info(
                 .expect("the lighting without its specular target");
             RenderTargets {
                 colors: vec![
-                    drawn_over(images.texture(gbuffer.emissive)),
+                    if ids.deferred_flagged {
+                        drawn_over(images.texture(gbuffer.emissive))
+                    } else {
+                        cleared(images.texture(gbuffer.emissive), [0.0; 4])
+                    },
                     written_where_read(images.texture(specular)),
                 ],
                 depth: Some(depth_stencil_marked(images.texture(gbuffer.depth))),

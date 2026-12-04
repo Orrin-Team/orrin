@@ -42,6 +42,8 @@
 //! second normal, and the emissive in a frame without diffusion, keep
 //! whatever the image held, since only draws stencil-tested to the surfaces
 //! read them, and the decals, which discard the sky by its depth first.
+//! The emissive is now cleared in every frame, by whichever of
+//! `basepass_flagged` and the lighting writes it first (below).
 //!
 //! **The second normal** is the draft's "dual normal and skin mask". It is
 //! where a per-pixel *direction* reaches lighting: the basepass reads the
@@ -96,6 +98,24 @@
 //! prepassed surfaces at one depth both pass the equal test and the later
 //! wins, and a small surface at a prepassed one's depth fails the nearer test
 //! and loses, where in one pass the earlier drawn won either way.
+//!
+//! **Flagged content** is the draft's basepass step 5/5, for the materials
+//! its artist flags "Allow Emissive" or "Allow Dual Normal": here those whose
+//! record emits or whose model keeps a direction in the second normal, or
+//! whose surface function may write emission (`cull::Variant::flagged`, set
+//! on this path alone). The basepass draws the rest through the
+//! `ORRIN_GBUFFER_MAIN` variant of `gbuffer.frag`, with no emissive output and
+//! no coat or anisotropy branch, into five targets; `basepass_flagged` then
+//! draws the flagged, cutouts first, nearer-tested and written, into all six,
+//! clearing the emissive as it attaches it, since no other surface writes it.
+//! A frame where nothing loaded is flagged declares no such node, and the
+//! lighting clears the emissive instead. Flagged content is in no depth
+//! prepass, so it draws its motion in this node: the draft's motion prepass
+//! for it is not built. The split is the draft's way of keeping the main
+//! basepass to the fewest outputs; this engine's six are under every
+//! device's limit, so what it buys is the shader the common surface runs.
+//! Its one visible effect is the order of exact ties between a flagged and an
+//! unflagged surface, which the later node's nearer test gives the earlier.
 //!
 //! **The decals** are the draft's direct G-buffer decal pass
 //! (`deferred_decals`), in place of the basepass stamping them: no D-buffer
@@ -342,6 +362,36 @@ pub(super) const MSAA_COLOR_FORMATS: [Format; 6] = [
     DUAL_NORMAL_FORMAT,
 ];
 
+/// What unflagged content writes, in the order the `ORRIN_GBUFFER_MAIN`
+/// variant declares its outputs: all but the emissive target.
+const MAIN_FORMATS: [Format; 5] = [
+    VELOCITY_FORMAT,
+    NORMAL_FORMAT,
+    ALBEDO_FORMAT,
+    SURFACE_FORMAT,
+    DUAL_NORMAL_FORMAT,
+];
+
+/// The same at two samples.
+const MSAA_MAIN_FORMATS: [Format; 5] = [
+    VELOCITY_FORMAT,
+    NORMAL_FORMAT,
+    ALBEDO_FORMAT,
+    MSAA_SURFACE_FORMAT,
+    DUAL_NORMAL_FORMAT,
+];
+
+/// A two-sample cutout's writes, the velocity's reserved alpha masked off, for
+/// as many targets as its pipeline has.
+const COVERAGE_WRITES: [ColorMask; 6] = [
+    ColorMask::Rgb,
+    ColorMask::All,
+    ColorMask::All,
+    ColorMask::All,
+    ColorMask::All,
+    ColorMask::All,
+];
+
 /// What `deferred_msaa_resolve.frag` writes, in its order; the last only in
 /// the variant that writes the detail depth.
 const MSAA_RESOLVE_FORMATS: [Format; 5] = [
@@ -379,7 +429,9 @@ const PREPASSED_DEPTH: DepthTest = DepthTest {
 /// What differs between the geometry drawn at one sample and at two.
 struct Shape {
     samples: SampleCount,
+    /// Flagged content's targets, then the rest's.
     color_formats: &'static [Format; 6],
+    main_formats: &'static [Format; 5],
     /// The targets a decal's material is cut into, in the order the
     /// `ORRIN_DECAL_ID` variant declares its outputs.
     decal_id_formats: [Format; 2],
@@ -387,6 +439,9 @@ struct Shape {
     /// The cutouts': at two samples the plain shader, which writes the
     /// coverage alpha to coverage spends instead of testing.
     masked: ShaderId,
+    /// The two above for unflagged content.
+    main: ShaderId,
+    main_masked: ShaderId,
     decal: ShaderId,
     decal_id: ShaderId,
 }
@@ -394,9 +449,12 @@ struct Shape {
 const ONE_SAMPLE: Shape = Shape {
     samples: SampleCount::Sample1,
     color_formats: &COLOR_FORMATS,
+    main_formats: &MAIN_FORMATS,
     decal_id_formats: [SURFACE_FORMAT, DUAL_NORMAL_FORMAT],
     basepass: ShaderId::GbufferFrag,
     masked: ShaderId::GbufferFragMasked,
+    main: ShaderId::GbufferFragMain,
+    main_masked: ShaderId::GbufferFragMainMasked,
     decal: ShaderId::GbufferDecalFrag,
     decal_id: ShaderId::GbufferDecalFragId,
 };
@@ -404,28 +462,38 @@ const ONE_SAMPLE: Shape = Shape {
 const TWO_SAMPLES: Shape = Shape {
     samples: MSAA_SAMPLES,
     color_formats: &MSAA_COLOR_FORMATS,
+    main_formats: &MSAA_MAIN_FORMATS,
     decal_id_formats: [MSAA_SURFACE_FORMAT, DUAL_NORMAL_FORMAT],
     basepass: ShaderId::GbufferFragMsaa,
     masked: ShaderId::GbufferFragMsaa,
+    main: ShaderId::GbufferFragMainMsaa,
+    main_masked: ShaderId::GbufferFragMainMsaa,
     decal: ShaderId::GbufferDecalFragMsaa,
     decal_id: ShaderId::GbufferDecalFragIdMsaa,
 };
 
 /// The basepass pipeline, built-in or a surface shader's twin of it; a
-/// `masked` one is two-sided, for the reason the prepass has its own pair.
+/// `masked` one is two-sided, for the reason the prepass has its own pair,
+/// and a `flagged` one writes every target.
 fn pipeline_desc(
     shape: &'static Shape,
     fragment: crate::gfx::rhi::ShaderRef,
     masked: bool,
+    flagged: bool,
 ) -> GraphicsPipelineDesc<'static> {
     // At two samples a cutout spends them by the coverage its shader writes
     // into the velocity's reserved alpha, which is masked off the target so
     // the reserved zero stays.
     let coverage = masked && shape.samples != SampleCount::Sample1;
+    let color_formats: &'static [Format] = if flagged {
+        shape.color_formats
+    } else {
+        shape.main_formats
+    };
     GraphicsPipelineDesc {
         vertex: ShaderId::GbufferVert.into(),
         fragment,
-        color_formats: shape.color_formats,
+        color_formats,
         depth_format: Some(PREPASS_DEPTH_FORMAT),
         vertex_streams: &[PositionVertex::STREAM, SurfaceVertex::STREAM],
         cull: if masked {
@@ -446,14 +514,7 @@ fn pipeline_desc(
         blend: Blend::None,
         topology: Topology::Triangles,
         color_writes: if coverage {
-            ColorWrites::Masked(&[
-                ColorMask::Rgb,
-                ColorMask::All,
-                ColorMask::All,
-                ColorMask::All,
-                ColorMask::All,
-                ColorMask::All,
-            ])
+            ColorWrites::Masked(&COVERAGE_WRITES[..color_formats.len()])
         } else {
             ColorWrites::All
         },
@@ -474,6 +535,13 @@ pub(super) struct BasepassDraws<'a> {
     pub large: Option<Draws<'a>>,
 }
 
+/// A camera half's regions of one side of the flag.
+fn flag_regions(view: Option<Draws<'_>>, flagged: bool) -> impl Iterator<Item = DrawRegion> + '_ {
+    view.into_iter()
+        .flat_map(Draws::regions_by_surface_shader)
+        .filter(move |region| region.variant.flagged == flagged)
+}
+
 pub(super) struct GbufferPass {
     shape: &'static Shape,
     pipeline: PipelineId,
@@ -481,6 +549,8 @@ pub(super) struct GbufferPass {
     masked_pipeline: PipelineId,
     /// The unmasked pipeline under [`PREPASSED_DEPTH`].
     prepassed: PipelineId,
+    /// The first two for flagged content, writing every target.
+    flagged: [PipelineId; 2],
     /// The prepass's: positions in, depth out, through the basepass's own
     /// transform so the two agree to the bit.
     depth: PipelineId,
@@ -505,10 +575,10 @@ impl GbufferPass {
     /// first frame drawn at it.
     pub fn new(device: &Device, prepass: &GeometryPrepass, msaa: bool) -> Self {
         let shape = if msaa { &TWO_SAMPLES } else { &ONE_SAMPLE };
-        let pipeline = |fragment: ShaderId, masked| {
+        let pipeline = |fragment: ShaderId, masked, flagged| {
             device.create_graphics_pipeline(&GraphicsPipelineDesc {
                 layout_from: Some(prepass.layout_source()),
-                ..pipeline_desc(shape, fragment.into(), masked)
+                ..pipeline_desc(shape, fragment.into(), masked, flagged)
             })
         };
         let resolve_desc = |fragment, formats, depth_format| GraphicsPipelineDesc {
@@ -584,17 +654,21 @@ impl GbufferPass {
             color_formats: &[],
             vertex_streams: &[PositionVertex::STREAM],
             layout_from: Some(prepass.layout_source()),
-            ..pipeline_desc(shape, ShaderId::ShadowFrag.into(), false)
+            ..pipeline_desc(shape, ShaderId::ShadowFrag.into(), false, false)
         });
         Self {
             shape,
-            pipeline: pipeline(shape.basepass, false),
-            masked_pipeline: pipeline(shape.masked, true),
+            pipeline: pipeline(shape.main, false, false),
+            masked_pipeline: pipeline(shape.main_masked, true, false),
             prepassed: device.create_graphics_pipeline(&GraphicsPipelineDesc {
                 layout_from: Some(prepass.layout_source()),
                 depth_test: Some(PREPASSED_DEPTH),
-                ..pipeline_desc(shape, shape.basepass.into(), false)
+                ..pipeline_desc(shape, shape.main.into(), false, false)
             }),
+            flagged: [
+                pipeline(shape.basepass, false, true),
+                pipeline(shape.masked, true, true),
+            ],
             depth,
             decal_first: [
                 decal_first,
@@ -618,21 +692,22 @@ impl GbufferPass {
     }
 
     /// A surface shader's twin of the plain, the masked or the prepassed
-    /// pipeline: the same state with `fragment`, the prepass's four sets
-    /// lifted, and set 5 for the parameters.
+    /// pipeline, or of a flagged one: the same state with `fragment`, the
+    /// prepass's four sets lifted, and set 5 for the parameters.
     pub(super) fn build_twin(
         &self,
         device: &Device,
         masked: bool,
         prepassed: bool,
+        flagged: bool,
         fragment: crate::gfx::rhi::ShaderModuleId,
     ) -> Result<PipelineId, String> {
-        let built_in = if masked {
-            self.masked_pipeline
-        } else {
-            self.pipeline
+        let built_in = match (flagged, masked) {
+            (true, masked) => self.flagged[usize::from(masked)],
+            (false, true) => self.masked_pipeline,
+            (false, false) => self.pipeline,
         };
-        let desc = pipeline_desc(self.shape, fragment.into(), masked);
+        let desc = pipeline_desc(self.shape, fragment.into(), masked, flagged);
         device.try_create_graphics_pipeline(&GraphicsPipelineDesc {
             layout_prefix_from: Some((built_in, PREPASS_SETS)),
             depth_test: if prepassed {
@@ -644,8 +719,8 @@ impl GbufferPass {
         })
     }
 
-    /// Draw the large half's unmasked commands into the basepass's depth
-    /// alone. The sets are the basepass's first two, since the transform is
+    /// Draw the large half's unmasked, unflagged commands into the
+    /// basepass's depth alone. The sets are the basepass's first two, since the transform is
     /// all it reads.
     #[allow(
         clippy::too_many_arguments,
@@ -672,8 +747,8 @@ impl GbufferPass {
         encoder.bind_group(1, object_set);
         encoder.bind_geometry(true);
         for region in large
-            .regions_by_mask()
-            .filter(|region| !region.variant.masked)
+            .regions_by_flag()
+            .filter(|region| !region.variant.masked && !region.variant.flagged)
         {
             encoder.draw_indexed_indirect(region.commands, region.range);
         }
@@ -702,6 +777,9 @@ impl GbufferPass {
     /// written as nearer, and last what the prepass drew, under an equal test.
     /// `frame` is the prepass's camera block and `decals` the block its layout
     /// holds beside it, which the basepass leaves unread.
+    ///
+    /// Unflagged content alone, or with `flagged` the flagged content alone,
+    /// which no prepass drew: its cutouts and then the rest, each nearer.
     #[allow(
         clippy::too_many_arguments,
         reason = "a pass records from the frame's bindings; a params struct only renames the list"
@@ -711,6 +789,7 @@ impl GbufferPass {
         device: &Device,
         encoder: &mut Encoder,
         draws: BasepassDraws<'_>,
+        flagged: bool,
         extent: [u32; 2],
         frame: BufferId,
         decals: BufferId,
@@ -746,7 +825,11 @@ impl GbufferPass {
                     if prepassed {
                         Twin::Prepassed { msaa }
                     } else {
-                        Twin::Basepass { masked, msaa }
+                        Twin::Basepass {
+                            masked,
+                            msaa,
+                            flagged,
+                        }
                     },
                 ),
                 _ => None,
@@ -758,7 +841,9 @@ impl GbufferPass {
                 }
                 None => bind_all(
                     encoder,
-                    if prepassed {
+                    if flagged {
+                        self.flagged[usize::from(masked)]
+                    } else if prepassed {
                         self.prepassed
                     } else if masked {
                         self.masked_pipeline
@@ -770,23 +855,25 @@ impl GbufferPass {
             encoder.draw_indexed_indirect(region.commands, region.range);
         };
 
-        let large = || {
-            draws
-                .large
-                .into_iter()
-                .flat_map(Draws::regions_by_surface_shader)
-        };
-        for region in large().filter(|region| region.variant.masked) {
+        let regions = |view| flag_regions(view, flagged);
+        if flagged {
+            for masked in [true, false] {
+                for region in regions(draws.large)
+                    .chain(regions(draws.small))
+                    .filter(|region| region.variant.masked == masked)
+                {
+                    draw(encoder, region, false);
+                }
+            }
+            return;
+        }
+        for region in regions(draws.large).filter(|region| region.variant.masked) {
             draw(encoder, region, false);
         }
-        for region in draws
-            .small
-            .into_iter()
-            .flat_map(Draws::regions_by_surface_shader)
-        {
+        for region in regions(draws.small) {
             draw(encoder, region, false);
         }
-        for region in large().filter(|region| !region.variant.masked) {
+        for region in regions(draws.large).filter(|region| !region.variant.masked) {
             draw(encoder, region, true);
         }
     }

@@ -50,6 +50,10 @@
 //!   with a parameter and the time in it: what the feature costs in use, from
 //!   the extra classes, the twins and the parameter buffer. Needs the default
 //!   `shader-compiler` feature.
+//! - `ORRIN_PERF_FLAGGED=<percent>` gives that share of the `ORRIN_STRESS`
+//!   cubes a material the deferred path draws as flagged content, half of
+//!   them emissive and half anisotropic: the `basepass_flagged` row's load,
+//!   against the `basepass` it takes from.
 //! - `ORRIN_PERF_MOTION=1` plays the scene rather than photographing it: every
 //!   `Spin` turns and the camera walks a circle at about walking pace. Without
 //!   it nothing in the frame changes from one to the next, which is the one
@@ -176,6 +180,45 @@ fn read_every_material_through_a_surface_shader(_: &mut VulkanRenderer) {
     panic!("ORRIN_PERF_SURFACE needs the shader-compiler feature");
 }
 
+/// `percent` of every hundred stress cubes moved onto a glowing clay or an
+/// anisotropic one, alternately.
+fn flag_stress_cubes(world: &mut World, renderer: &mut VulkanRenderer, percent: usize) {
+    use orrin_core::gfx::{Material, RenderBackend};
+    use orrin_core::scene::Name;
+    let base = Material {
+        base_color: glam::Vec3::splat(0.6),
+        roughness: 0.6,
+        ..Material::default()
+    };
+    let materials = [
+        renderer.load_material(&Material {
+            emissive: glam::Vec3::new(200.0, 120.0, 60.0),
+            ..base
+        }),
+        renderer.load_material(&Material {
+            anisotropy: 0.8,
+            ..base
+        }),
+    ];
+    let cubes: Vec<_> = world
+        .entities()
+        .filter_map(|entity| {
+            let index = world
+                .get::<Name>(entity)?
+                .as_str()
+                .strip_prefix("Stress Cube ")?
+                .parse::<usize>()
+                .ok()?;
+            (index % 100 < percent).then_some((entity, index))
+        })
+        .collect();
+    let count = cubes.len();
+    for (entity, index) in cubes {
+        world.insert(entity, materials[index % 2]);
+    }
+    println!("{count} stress cubes flagged");
+}
+
 /// Frames whose numbers are thrown away: the temporal resolve has no history on
 /// its first, auto-exposure adapts over several, and the graph compiles on the
 /// first one it sees.
@@ -299,6 +342,10 @@ fn frame_cost() {
         }
     }
 
+    let flagged = env_usize("ORRIN_PERF_FLAGGED", 0);
+    if flagged > 0 {
+        flag_stress_cubes(&mut world, &mut renderer, flagged);
+    }
     if env_usize("ORRIN_PERF_SURFACE", 0) != 0 {
         read_every_material_through_a_surface_shader(&mut renderer);
     }

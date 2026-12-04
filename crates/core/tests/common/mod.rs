@@ -218,6 +218,14 @@ fn zoom_shadow_edges() -> CaptureSettings {
 }
 
 /// `settings` with the deferred path's G-buffer at two samples.
+/// `settings` with the leaf cards glowing.
+fn glowing(settings: CaptureSettings) -> CaptureSettings {
+    CaptureSettings {
+        glowing_leaves: true,
+        ..settings
+    }
+}
+
 fn two_samples(settings: CaptureSettings) -> CaptureSettings {
     CaptureSettings {
         deferred: orrin_core::scene::DeferredSettings {
@@ -818,6 +826,22 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
         (
             "deferred-msaa-zoom-foliage-cutouts",
             two_samples(foliage_cutouts(RenderPath::Deferred)),
+        ),
+        // The same cards glowing green, so they are emissive cutouts, which
+        // the deferred path draws after the rest of the G-buffer rather than
+        // among it: against the forward one, the cards and their edges should
+        // differ as the plain three do, and by nothing more.
+        (
+            "zoom-foliage-cutouts-glowing",
+            glowing(foliage_cutouts(RenderPath::ForwardPlus)),
+        ),
+        (
+            "deferred-zoom-foliage-cutouts-glowing",
+            glowing(foliage_cutouts(RenderPath::Deferred)),
+        ),
+        (
+            "deferred-msaa-zoom-foliage-cutouts-glowing",
+            glowing(two_samples(foliage_cutouts(RenderPath::Deferred))),
         ),
         // The only place the cutout's *caster* pipeline is visible. A leaf card
         // is a quad, so with the plain depth-only pipeline it casts the shadow of

@@ -110,6 +110,9 @@ gbuffer_decal_frag_id_msaa fragment gbuffer_decal.frag ORRIN_DECAL_ID=1 ORRIN_MS
 gbuffer_decal_frag_msaa fragment gbuffer_decal.frag ORRIN_MSAA=1
 gbuffer_decal_vert vertex gbuffer_decal.vert
 gbuffer_frag fragment gbuffer.frag
+gbuffer_frag_main fragment gbuffer.frag ORRIN_GBUFFER_MAIN=1
+gbuffer_frag_main_masked fragment gbuffer.frag ORRIN_GBUFFER_MAIN=1 ORRIN_MASKED=1
+gbuffer_frag_main_msaa fragment gbuffer.frag ORRIN_GBUFFER_MAIN=1 ORRIN_ALPHA_TO_COVERAGE=1 ORRIN_SURFACE_UNORM=1
 gbuffer_frag_masked fragment gbuffer.frag ORRIN_MASKED=1
 gbuffer_frag_msaa fragment gbuffer.frag ORRIN_ALPHA_TO_COVERAGE=1 ORRIN_SURFACE_UNORM=1
 gbuffer_vert vertex prepass.vert ORRIN_GBUFFER=1

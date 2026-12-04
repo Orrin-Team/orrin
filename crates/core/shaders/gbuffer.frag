@@ -9,6 +9,10 @@
 // (`gbuffer_decal.frag`) before the resolve reads it. Each declaration below
 // is the prepass's, at the prepass's binding, since this pipeline draws with
 // the prepass's layout and descriptor sets.
+//
+// The `ORRIN_GBUFFER_MAIN` variant is the basepass's for unflagged content
+// (`gfx/vulkan/gbuffer.rs`): no emission and no second direction, so it has
+// no emissive output and its second normal is the next location along.
 
 layout(location = 0) in vec3 v_view_normal;
 layout(location = 1) in vec3 v_view_tangent;
@@ -25,8 +29,12 @@ layout(location = 10) flat in uint v_channels;
 layout(location = 0) out vec4 f_velocity;
 layout(location = 1) out vec4 f_normal;
 layout(location = 2) out vec4 f_albedo;
+#ifdef ORRIN_GBUFFER_MAIN
+layout(location = 4) out vec4 f_dual_normal;
+#else
 layout(location = 4) out vec4 f_emissive;
 layout(location = 5) out vec4 f_dual_normal;
+#endif
 
 #include "material.glsl"
 layout(set = 2, binding = 0, std430) readonly buffer Materials {
@@ -139,6 +147,7 @@ void main() {
     uint model = shading_model(m.tex_flags.y);
     vec3 second = view_normal;
     uint kind = model == SHADING_MODEL_SUBSURFACE ? GBUFFER_DUAL_SUBSURFACE : GBUFFER_DUAL_NORMAL;
+#ifndef ORRIN_GBUFFER_MAIN
     if (model == SHADING_MODEL_CLEAR_COAT) {
         second = normalize(TBN * tangent_normal(sample_tex(m.tex_indices_ext.y, uv)));
     } else if (model == SHADING_MODEL_ANISOTROPY) {
@@ -152,6 +161,7 @@ void main() {
         second = normalize(stretch - view_normal * dot(view_normal, stretch));
         kind = GBUFFER_DUAL_DIRECTION;
     }
+#endif
 
 #ifdef ORRIN_MASKED
     // The prepass's cut, on the same line: see `prepass.frag`.
@@ -173,9 +183,11 @@ void main() {
     packed.specular_kernel = specular_kernel;
     f_surface = gbuffer_encode_surface(packed);
 
+#ifndef ORRIN_GBUFFER_MAIN
     // A zero alpha, which the subsurface model's ambient draw adds the
     // diffusion's radius onto, by the material its stencil says is here.
     f_emissive = vec4(o.emissive, 0.0);
+#endif
 
     // The prepass's motion, written the prepass's way.
     if (v_previous_clip.w <= 0.0) {

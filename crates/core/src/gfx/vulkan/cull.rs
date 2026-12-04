@@ -416,6 +416,23 @@ impl<'a> Draws<'a> {
         })
     }
 
+    /// The view's multi-draws with every surface merged, one per mask and
+    /// flag — for the deferred depth prepass, which draws only the unflagged
+    /// of one mask with one pipeline. `surface` is meaningless.
+    pub(super) fn regions_by_flag(self) -> impl Iterator<Item = DrawRegion> + 'a {
+        [(false, false), (false, true), (true, false), (true, true)]
+            .into_iter()
+            .filter_map(move |(masked, flagged)| {
+                let first = usize::from(masked) * MASK_CLASSES + usize::from(flagged) * SURFACES;
+                let variant = Variant {
+                    masked,
+                    flagged,
+                    surface: Surface::Flat,
+                };
+                self.region(variant, first, first + SURFACES)
+            })
+    }
+
     /// The view's multi-draws for the prepass: per mask and flag, the two
     /// built-in surfaces as one range, whose shader takes no lobe, then one
     /// range per surface shader. A built-in region says `Surface::Flat`.
@@ -1105,7 +1122,8 @@ mod tests {
 
     /// The shadows draw every opaque batch with one pipeline per mask, so every
     /// surface of a mask is one range — one multi-draw each, however many
-    /// surface shaders the scene has, flagged or not.
+    /// surface shaders the scene has, flagged or not; the deferred depth
+    /// prepass's, one per mask and flag.
     #[test]
     fn a_shadow_pass_draws_one_range_per_mask() {
         let mut ids = BatchIds::default();
@@ -1128,6 +1146,19 @@ mod tests {
             .map(|r| (r.variant.masked, r.range))
             .collect();
         assert_eq!(merged, vec![(false, 0..5), (true, 5..9)]);
+        let by_flag: Vec<_> = draws(&frame, 0)
+            .regions_by_flag()
+            .map(|r| ((r.variant.masked, r.variant.flagged), r.range))
+            .collect();
+        assert_eq!(
+            by_flag,
+            vec![
+                ((false, false), 0..4),
+                ((false, true), 4..5),
+                ((true, false), 5..8),
+                ((true, true), 8..9),
+            ]
+        );
     }
 
     /// The prepass has one shader for both built-in surfaces and one per surface

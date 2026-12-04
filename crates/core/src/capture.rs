@@ -201,6 +201,9 @@ pub struct CaptureSettings {
     /// reflection no tint of the ground could give, for the deferred path to
     /// cut in where the decal lands.
     pub decal_material: bool,
+    /// The leaf cards made to glow green, so a cutout is drawn as
+    /// emissive content, which the deferred path draws apart from the rest.
+    pub glowing_leaves: bool,
     /// The way the sun's light travels, or `None` for the scene's own.
     pub sun_direction: Option<glam::Vec3>,
     /// The display curve, or `None` for the scene's own. A scene that names
@@ -284,6 +287,7 @@ impl Default for CaptureSettings {
             restricted_lamp: false,
             restricted_sun: false,
             decal_material: false,
+            glowing_leaves: false,
             sun_direction: None,
             tone_curve: None,
             exposure_compensation: 0.0,
@@ -393,6 +397,9 @@ pub fn prepare(world: &mut World, renderer: &mut VulkanRenderer, settings: &Capt
     }
     if settings.decal_material {
         coat_decals(world, renderer);
+    }
+    if settings.glowing_leaves {
+        light_leaves(world, renderer);
     }
     if let Some(direction) = settings.sun_direction {
         turn_sun(world, direction);
@@ -568,6 +575,21 @@ fn coat_decals(world: &mut World, renderer: &mut VulkanRenderer) {
             .unwrap()
             .material = Some(coat);
     }
+}
+
+fn light_leaves(world: &World, renderer: &mut VulkanRenderer) {
+    use crate::gfx::RenderBackend;
+    let foliage = world
+        .resource::<crate::scene::Assets>()
+        .material("foliage")
+        .expect("the scene has the foliage material");
+    let mut material = world
+        .resource::<crate::scene::AssetPreviews>()
+        .material(foliage)
+        .expect("the foliage material has its preview")
+        .material;
+    material.emissive = glam::Vec3::new(8.0, 30.0, 4.0);
+    renderer.update_material(foliage, &material);
 }
 
 fn refinish_sweep(world: &World, renderer: &mut VulkanRenderer) {
