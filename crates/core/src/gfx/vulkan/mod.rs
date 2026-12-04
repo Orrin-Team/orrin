@@ -3405,7 +3405,11 @@ impl VulkanRenderer {
                 &view,
                 lighting.sun.direction_to_light(),
                 frame_uniforms.expect("contact shadows read the geometry prepass"),
-                self.config.smaa_temporal,
+                match (self.config.smaa, self.config.smaa_temporal) {
+                    (_, true) => Some(2),
+                    (true, false) => Some(1),
+                    (false, false) => None,
+                },
             )
         });
 

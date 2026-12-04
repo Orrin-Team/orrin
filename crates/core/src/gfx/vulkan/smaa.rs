@@ -104,7 +104,8 @@
 //!   after one that did not resolve over time all start the history over:
 //!   that frame shows its own S2x.
 //! - The contact shadows' dither cycles over the two phases in such a frame,
-//!   since the resolve averages two frames and no more.
+//!   since the resolve averages two frames and no more, and holds still in an
+//!   S2x frame, which averages none.
 //!
 //! The two lookup tables are embedded and uploaded on the first frame that
 //! needs them, shared by both queue families since `smaa_weights` may run on
