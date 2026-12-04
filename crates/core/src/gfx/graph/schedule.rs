@@ -97,10 +97,13 @@ pub(super) fn segments(order: &[PassId], passes: &[PassDecl], async_compute: boo
     let dispatches = (tail_start..order.len())
         .take_while(|&slot| kind(slot) == PassKind::Compute)
         .count();
-    if dispatches == 0 {
+    let tail_end = tail_start + dispatches;
+    // A tail is what a head and the trailing draw stand either side of. With
+    // no draw ahead of them the dispatches are the frame's beginning, which
+    // its own draws wait for, and there is no other frame's work to overlap.
+    if dispatches == 0 || tail_start == 0 || tail_end == order.len() {
         return whole();
     }
-    let tail_end = tail_start + dispatches;
 
     let mut segments = Vec::with_capacity(3);
     if tail_start > 0 {

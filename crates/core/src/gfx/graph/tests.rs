@@ -789,6 +789,35 @@ fn a_frame_that_did_not_ask_for_a_second_queue_is_one_graphics_segment() {
     assert_eq!(graph.segments()[0].passes, 0..2);
 }
 
+/// Dispatches with no draw ahead of them are the frame's beginning, which its
+/// own draws wait for, so they are not a tail and the frame stays whole. Cut
+/// in two, it is a plan the renderer has no submission order for.
+#[test]
+fn dispatches_ahead_of_every_draw_are_not_a_tail() {
+    let mut builder = GraphBuilder::new();
+    builder.request_async_compute();
+    let target = builder.import_image(
+        "target",
+        image(),
+        ImageLayout::Undefined,
+        ImageLayout::PresentSrc,
+    );
+    let visible = builder.create_image("visible", image());
+    builder
+        .pass("cull", PassKind::Compute)
+        .access(visible, Access::StorageWrite)
+        .build();
+    builder
+        .pass("draw", PassKind::Inline)
+        .access(visible, Access::Sampled)
+        .access(target, Access::ColorAttachment)
+        .build();
+
+    let graph = compile(builder).unwrap();
+    assert_eq!(graph.segments().len(), 1);
+    assert_eq!(graph.segments()[0].queue, Queue::Graphics);
+}
+
 /// The shape the split exists to produce: the frame's graphics head, the
 /// compute tail behind it, and the one graphics pass that puts the result on
 /// the swapchain. Three segments and exactly one queue change in the middle,
