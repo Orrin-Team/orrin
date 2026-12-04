@@ -144,6 +144,62 @@ const SCALED: [&str; 8] = [
     "gi",
 ];
 
+/// A field of `RenderSettings` that picks one of an enum's unit variants. The
+/// rows under Advanced can only name the one chosen: a reflected value carries
+/// its variant, not its type's others, so the ones a scene is meant to switch
+/// between are listed here.
+struct Choice {
+    label: &'static str,
+    path: &'static [&'static str],
+    /// The variant as saved, and as shown.
+    variants: &'static [(&'static str, &'static str)],
+    /// Offered only on the deferred path, which alone reads it.
+    deferred: bool,
+}
+
+const RENDER_PATH: &[&str] = &["render_path"];
+const DEFERRED: &str = "Deferred";
+
+const CHOICES: [Choice; 3] = [
+    Choice {
+        label: "Render path",
+        path: RENDER_PATH,
+        variants: &[("ForwardPlus", "Forward+"), (DEFERRED, "Deferred")],
+        deferred: false,
+    },
+    Choice {
+        label: "Resolve",
+        path: &["deferred", "resolve"],
+        variants: &[
+            ("Average", "Average"),
+            ("Smaa", "SMAA S2x"),
+            ("Smaa4x", "SMAA 4x"),
+        ],
+        deferred: true,
+    },
+    Choice {
+        label: "Tone curve",
+        path: &["exposure", "curve"],
+        variants: &[("Aces", "ACES"), ("GranTurismo", "Gran Turismo")],
+        deferred: false,
+    },
+];
+
+/// The variant of the unit enum at `path`.
+fn variant_mut<'a>(value: &'a mut Value, path: &[&str]) -> Option<&'a mut String> {
+    let mut at = value;
+    for field in path {
+        let Value::Struct(members) = at else {
+            return None;
+        };
+        at = &mut members.iter_mut().find(|(name, _)| name == field)?.1;
+    }
+    match at {
+        Value::Enum { variant, fields } if fields.is_empty() => Some(variant),
+        _ => None,
+    }
+}
+
 fn flag_mut<'a>(value: &'a mut Value, path: [&str; 2]) -> Option<&'a mut bool> {
     let Value::Struct(members) = value else {
         return None;
@@ -162,11 +218,12 @@ fn flag(value: &Value, path: [&str; 2]) -> Option<bool> {
     flag_mut(&mut value.clone(), path).map(|on| *on)
 }
 
-/// The Render tab: a quality preset, then each effect with its switch and
-/// what it costs on this GPU now, from the profiler's per-pass timings —
-/// Unreal's scalability with RenderDoc's numbers beside it. Every field of the
-/// scene's `RenderSettings` is under Advanced. All of it is one undoable edit
-/// of that component.
+/// The Render tab: the render path and the other choices between an enum's
+/// variants, a quality preset, then each effect with its switch and what it
+/// costs on this GPU now, from the profiler's per-pass timings — Unreal's
+/// scalability with RenderDoc's numbers beside it. Every field of the scene's
+/// `RenderSettings` is under Advanced. All of it is one undoable edit of that
+/// component.
 pub fn render_settings(
     workspace: &mut Workspace,
     window: &mut Window,
@@ -272,6 +329,51 @@ pub fn render_settings(
                 )),
         );
 
+    let chosen =
+        |path: &[&str]| variant_mut(&mut value.clone(), path).map(|variant| variant.clone());
+    let deferred = chosen(RENDER_PATH).as_deref() == Some(DEFERRED);
+    let choices: Vec<AnyElement> = CHOICES
+        .iter()
+        .enumerate()
+        .filter(|(_, choice)| deferred || !choice.deferred)
+        .filter_map(|(index, choice)| {
+            let current = chosen(choice.path)?;
+            let buttons = choice.variants.iter().map(|&(variant, shown)| {
+                let (base, id, path) = (value.clone(), id.clone(), choice.path);
+                Button::new(SharedString::from(format!("choice-{index}-{variant}")))
+                    .label(shown)
+                    .ghost()
+                    .xsmall()
+                    .selected(current == variant)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let mut value = base.clone();
+                        if let Some(slot) = variant_mut(&mut value, path) {
+                            *slot = variant.to_owned();
+                        }
+                        this.session.state.edit(entity, id.clone(), value);
+                        cx.notify();
+                    }))
+            });
+            Some(
+                h_flex()
+                    .h(theme::ROW)
+                    .px_3()
+                    .gap_1()
+                    .items_center()
+                    .child(
+                        div()
+                            .w(px(84.))
+                            .flex_none()
+                            .truncate()
+                            .text_color(theme::muted())
+                            .child(choice.label),
+                    )
+                    .children(buttons)
+                    .into_any_element(),
+            )
+        })
+        .collect();
+
     let weak = cx.entity().downgrade();
     let rows: Vec<AnyElement> = EFFECTS
         .iter()
@@ -374,6 +476,7 @@ pub fn render_settings(
                 .pt_1()
                 .pb_3()
                 .children(sky(entity, &id, &value, cx))
+                .children(choices)
                 .child(presets)
                 .children(rows)
                 .when(!timing, |this| {
