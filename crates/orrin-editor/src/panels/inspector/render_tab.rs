@@ -180,7 +180,11 @@ const CHOICES: [Choice; 3] = [
     Choice {
         label: "Tone curve",
         path: &["exposure", "curve"],
-        variants: &[("Aces", "ACES"), ("GranTurismo", "Gran Turismo")],
+        variants: &[
+            ("ByRenderPath", "By render path"),
+            ("Aces", "ACES"),
+            ("GranTurismo", "Gran Turismo"),
+        ],
         deferred: false,
     },
 ];

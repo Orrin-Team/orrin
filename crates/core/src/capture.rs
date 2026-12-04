@@ -28,7 +28,7 @@ use crate::scene::entities::SceneChoice;
 use crate::scene::{
     BloomSettings, Camera, ContactShadowSettings, DecalSettings, DofSettings, EnvironmentSettings,
     FogSettings, HdrSettings, MotionBlurSettings, RefractionSettings, ShadowDebugView,
-    ShadowSettings, SsaoSettings, SsrSettings, SubsurfaceSettings, TaaSettings,
+    ShadowSettings, SsaoSettings, SsrSettings, SubsurfaceSettings, TaaSettings, ToneCurveChoice,
     TransparencySettings,
 };
 use crate::systems::{self, FrameGeometry};
@@ -203,7 +203,9 @@ pub struct CaptureSettings {
     pub decal_material: bool,
     /// The way the sun's light travels, or `None` for the scene's own.
     pub sun_direction: Option<glam::Vec3>,
-    /// The display curve, or `None` for the scene's own.
+    /// The display curve, or `None` for the scene's own. A scene that names
+    /// none is displayed through ACES on either path, not the one its path
+    /// would pick: the pairs against forward are taken through one curve.
     pub tone_curve: Option<crate::scene::ToneCurve>,
     /// Stops added to the scene's exposure compensation: a bright pair of
     /// captures takes its lights up the curves' shoulders without the scene
@@ -400,8 +402,10 @@ pub fn prepare(world: &mut World, renderer: &mut VulkanRenderer, settings: &Capt
     }
     {
         let mut hdr = world.resource_mut::<HdrSettings>();
-        if let Some(curve) = settings.tone_curve {
-            hdr.curve = curve;
+        match settings.tone_curve {
+            Some(curve) => hdr.curve = curve.into(),
+            None if hdr.curve == ToneCurveChoice::ByRenderPath => hdr.curve = ToneCurveChoice::Aces,
+            None => {}
         }
         hdr.exposure_compensation += settings.exposure_compensation;
     }

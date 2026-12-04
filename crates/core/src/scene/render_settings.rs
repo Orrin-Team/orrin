@@ -230,7 +230,7 @@ fn apply(world: &World, settings: &RenderSettings) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scene::{DeferredResolve, register_components};
+    use crate::scene::{DeferredResolve, ToneCurve, ToneCurveChoice, register_components};
     use orrin_registry::Registry;
 
     fn renderer() -> World {
@@ -288,7 +288,8 @@ mod tests {
     /// detail depth could be turned off has it on, as it ships; one saved
     /// before the G-buffer could be multisampled draws it at one sample and
     /// averages, whatever a new scene's default, and one saved before the
-    /// display curve could be chosen keeps ACES.
+    /// display curve could be chosen follows its path, ACES on forward+, while
+    /// one that names ACES keeps it on the deferred path too.
     #[test]
     fn settings_saved_before_their_newer_fields_existed_still_load() {
         let mut registry = Registry::new();
@@ -299,7 +300,7 @@ mod tests {
         let saved = crate::scene::save(&mut world, &registry);
         assert!(saved.contains("render_path"), "{saved}");
         assert!(saved.contains("prepass_size"), "{saved}");
-        assert!(saved.contains("curve = Aces"), "{saved}");
+        assert!(saved.contains("curve = ByRenderPath"), "{saved}");
         assert!(saved.contains("depth_limit"), "{saved}");
         let older: String = saved
             .lines()
@@ -322,6 +323,22 @@ mod tests {
         let settings = loaded.get::<RenderSettings>(entity).unwrap();
         assert_eq!(settings.render_path, RenderPath::ForwardPlus);
         assert_eq!(*settings, foggy());
+        let curve = settings.exposure.curve;
+        assert_eq!(curve.resolve(RenderPath::ForwardPlus), ToneCurve::Aces);
+        assert_eq!(curve.resolve(RenderPath::Deferred), ToneCurve::GranTurismo);
+
+        let mut aces = foggy();
+        aces.render_path = RenderPath::Deferred;
+        aces.exposure.curve = ToneCurveChoice::Aces;
+        let mut world = World::new();
+        with_settings(&mut world, aces);
+        let saved = crate::scene::save(&mut world, &registry);
+        assert!(saved.contains("curve = Aces"), "{saved}");
+        let mut loaded = World::new();
+        crate::scene::load(&saved, &mut loaded, &registry).unwrap();
+        let entity = source(&loaded).expect("the settings entity came back");
+        let curve = loaded.get::<RenderSettings>(entity).unwrap().exposure.curve;
+        assert_eq!(curve.resolve(RenderPath::Deferred), ToneCurve::Aces);
 
         // A new scene's deferred frame is the draft's, two samples resolved
         // by SMAA 4x; an older one, which has neither field, is not.

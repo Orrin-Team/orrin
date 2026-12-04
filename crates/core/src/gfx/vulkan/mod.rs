@@ -2794,9 +2794,14 @@ impl VulkanRenderer {
         self.ssao.power = ssao.power;
         self.hdr.manual_exposure = hdr.manual_exposure();
         self.hdr.auto_exposure = hdr.auto_exposure;
-        self.hdr.set_curve(&self.device, hdr.curve);
+        let curve = hdr.curve.resolve(if deferred {
+            crate::scene::RenderPath::Deferred
+        } else {
+            crate::scene::RenderPath::ForwardPlus
+        });
+        self.hdr.set_curve(&self.device, curve);
         if let Some(smaa) = &mut self.smaa {
-            smaa.build_curve(&self.device, hdr.curve);
+            smaa.build_curve(&self.device, curve);
         }
         self.exposure.begin_frame(hdr, dt);
         self.bloom.begin_frame(bloom, hdr);
