@@ -12,14 +12,13 @@ pub struct SurfaceShaderHandle(pub u32);
 
 /// The built-in fragment shaders whose pipelines a renderer draws a surface
 /// shader's materials with, and so the variants an artifact must carry.
-pub const DRAWN_VARIANTS: [ShaderId; 12] = [
+pub const DRAWN_VARIANTS: [ShaderId; 11] = [
     ShaderId::ForwardFrag,
     ShaderId::ForwardFragAlphaTest,
     ShaderId::ForwardSssFrag,
     ShaderId::ForwardSssFragAlphaTest,
     ShaderId::GbufferFrag,
     ShaderId::GbufferFragMasked,
-    ShaderId::GbufferFragMaskedMsaa,
     ShaderId::GbufferFragMsaa,
     ShaderId::OitFrag,
     ShaderId::PrepassFrag,

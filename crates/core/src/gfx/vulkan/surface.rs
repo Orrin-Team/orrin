@@ -123,7 +123,8 @@ impl Twin {
             Twin::Prepass { masked: false } => ShaderId::PrepassFrag,
             Twin::Prepass { masked: true } => ShaderId::PrepassFragMasked,
             // At two samples the surface target is a UNORM one, which the
-            // integers are written into through a variant of their own.
+            // integers are written into through a variant of their own; a
+            // cutout there spends its samples as the forward pass's do.
             Twin::Basepass {
                 masked: false,
                 msaa: false,
@@ -133,15 +134,9 @@ impl Twin {
                 masked: true,
                 msaa: false,
             } => ShaderId::GbufferFragMasked,
-            Twin::Basepass {
-                masked: false,
-                msaa: true,
+            Twin::Basepass { msaa: true, .. } | Twin::Prepassed { msaa: true } => {
+                ShaderId::GbufferFragMsaa
             }
-            | Twin::Prepassed { msaa: true } => ShaderId::GbufferFragMsaa,
-            Twin::Basepass {
-                masked: true,
-                msaa: true,
-            } => ShaderId::GbufferFragMaskedMsaa,
             Twin::Transparency => ShaderId::OitFrag,
             Twin::Refraction => ShaderId::RefractionFrag,
             Twin::MaterialPreview { masked: false } => ShaderId::ForwardFrag,
@@ -619,6 +614,15 @@ mod tests {
             }
             .variant(),
             ShaderId::ForwardFrag,
+            "multisampled, a cutout is cut by coverage, not by a test"
+        );
+        assert_eq!(
+            Twin::Basepass {
+                masked: true,
+                msaa: true
+            }
+            .variant(),
+            ShaderId::GbufferFragMsaa,
             "multisampled, a cutout is cut by coverage, not by a test"
         );
     }

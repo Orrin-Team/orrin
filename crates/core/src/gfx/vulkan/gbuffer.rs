@@ -214,15 +214,32 @@
 //! **Two samples** are the draft's: every G-buffer target and the basepass's
 //! depth at two, behind [`DeferredSettings::msaa`] and `Feature::DeferredMsaa`.
 //! The depth prepass, the basepass and both decal nodes draw into two-sample
-//! twins of their targets, through pipelines built at two samples from the
-//! same descriptions, so the prepass's equal test holds sample by sample. A
-//! cutout is still cut by its test. The surface target is a sixteen-bit UNORM
-//! at two samples: an integer target multisampled needs
-//! `framebufferIntegerColorSampleCounts` above one, which many drivers do not
-//! report, and the UNORM carries the same integers exactly (`gbuffer.glsl`),
-//! so every writer of it at two samples is a variant that stores them so, a
-//! surface shader's twin included. A decal reads sample 0's depth at that
-//! sample's location and writes every sample of a pixel its box covers.
+//! twins of their targets, through pipelines built at two samples from the same
+//! descriptions, so the prepass's equal test holds sample by sample. The
+//! surface target is a sixteen-bit UNORM at two samples: an integer target
+//! multisampled needs `framebufferIntegerColorSampleCounts` above one, which
+//! many drivers do not report, and the UNORM carries the same integers exactly
+//! (`gbuffer.glsl`), so every writer of it at two samples is a variant that
+//! stores them so, a surface shader's twin included.
+//!
+//! A cutout spends its two samples on its coverage, as the forward pass's
+//! multisampled cutouts spend four, rather than being cut by a test: its
+//! pipeline turns alpha to coverage on over the plain shader, which writes
+//! forward's `mask_coverage` into output 0's alpha, the velocity target's
+//! reserved one, masked off the target so the zero stays; the draft's
+//! alpha-tested content on alpha to coverage. A cutout's partly covered pixel
+//! holds two surfaces, which the edges mark, so its samples are lit apart. Not
+//! a coverage of its own per sample from the alpha's derivatives: without
+//! `gl_SampleMask` that is a shader run once a sample, which the basepass's
+//! cutouts would pay on every pixel they cover.
+//!
+//! Both decal nodes draw a sample at a time, their variants reading the depth
+//! at `gl_SampleID`, so each sample is put back at its own location, tested
+//! against the box and stamped or left on its own: a decal on the ground
+//! reaches the ground's sample behind a silhouette and not the other. The
+//! per-pixel draw that writes both samples through `gl_SampleMask` would be a
+//! pixel's cost rather than two, but a pipeline whose shader declares it is one
+//! vulkano 0.35 panics on.
 //!
 //! Then `deferred_msaa_resolve`, after both decal nodes and in the resolve's
 //! place, hands the passes that read the G-buffer at one sample what they
@@ -348,6 +365,8 @@ struct Shape {
     /// `ORRIN_DECAL_ID` variant declares its outputs.
     decal_id_formats: [Format; 3],
     basepass: ShaderId,
+    /// The cutouts': at two samples the plain shader, which writes the
+    /// coverage alpha to coverage spends instead of testing.
     masked: ShaderId,
     decal: ShaderId,
     decal_id: ShaderId,
@@ -368,24 +387,33 @@ const TWO_SAMPLES: Shape = Shape {
     color_formats: &MSAA_COLOR_FORMATS,
     decal_id_formats: [MSAA_SURFACE_FORMAT, DUAL_NORMAL_FORMAT, EMISSIVE_FORMAT],
     basepass: ShaderId::GbufferFragMsaa,
-    masked: ShaderId::GbufferFragMaskedMsaa,
+    masked: ShaderId::GbufferFragMsaa,
     decal: ShaderId::GbufferDecalFragMsaa,
     decal_id: ShaderId::GbufferDecalFragIdMsaa,
 };
 
-/// The basepass pipeline, built-in or a surface shader's twin of it.
+/// The basepass pipeline, built-in or a surface shader's twin of it; a
+/// `masked` one is two-sided, for the reason the prepass has its own pair.
 fn pipeline_desc(
     shape: &'static Shape,
     fragment: crate::gfx::rhi::ShaderRef,
-    cull: CullMode,
+    masked: bool,
 ) -> GraphicsPipelineDesc<'static> {
+    // At two samples a cutout spends them by the coverage its shader writes
+    // into the velocity's reserved alpha, which is masked off the target so
+    // the reserved zero stays.
+    let coverage = masked && shape.samples != SampleCount::Sample1;
     GraphicsPipelineDesc {
         vertex: ShaderId::GbufferVert.into(),
         fragment,
         color_formats: shape.color_formats,
         depth_format: Some(PREPASS_DEPTH_FORMAT),
         vertex_streams: &[PositionVertex::STREAM, SurfaceVertex::STREAM],
-        cull,
+        cull: if masked {
+            CullMode::None
+        } else {
+            CullMode::Back
+        },
         depth_test: Some(DepthTest {
             write: true,
             compare: crate::gfx::depth::NEARER,
@@ -394,11 +422,22 @@ fn pipeline_desc(
         partial_texture_set: Some(PREPASS_SETS - 1),
         dynamic_depth_bias: false,
         samples: shape.samples,
-        alpha_to_coverage: false,
+        alpha_to_coverage: coverage,
         immutable_samplers: &[],
         blend: Blend::None,
         topology: Topology::Triangles,
-        color_writes: ColorWrites::All,
+        color_writes: if coverage {
+            ColorWrites::Masked(&[
+                ColorMask::Rgb,
+                ColorMask::All,
+                ColorMask::All,
+                ColorMask::All,
+                ColorMask::All,
+                ColorMask::All,
+            ])
+        } else {
+            ColorWrites::All
+        },
         attachment_blends: &[],
         layout_from: None,
         layout_prefix_from: None,
@@ -419,7 +458,7 @@ pub(super) struct BasepassDraws<'a> {
 pub(super) struct GbufferPass {
     shape: &'static Shape,
     pipeline: PipelineId,
-    /// Two-sided with a cut, for the reason the prepass has its own pair.
+    /// Two-sided with a cut, or at two samples with alpha to coverage.
     masked_pipeline: PipelineId,
     /// The unmasked pipeline under [`PREPASSED_DEPTH`].
     prepassed: PipelineId,
@@ -447,10 +486,10 @@ impl GbufferPass {
     /// first frame drawn at it.
     pub fn new(device: &Device, prepass: &GeometryPrepass, msaa: bool) -> Self {
         let shape = if msaa { &TWO_SAMPLES } else { &ONE_SAMPLE };
-        let pipeline = |fragment: ShaderId, cull| {
+        let pipeline = |fragment: ShaderId, masked| {
             device.create_graphics_pipeline(&GraphicsPipelineDesc {
                 layout_from: Some(prepass.layout_source()),
-                ..pipeline_desc(shape, fragment.into(), cull)
+                ..pipeline_desc(shape, fragment.into(), masked)
             })
         };
         let resolve_desc = |fragment, formats, depth_format| GraphicsPipelineDesc {
@@ -529,16 +568,16 @@ impl GbufferPass {
             color_formats: &[],
             vertex_streams: &[PositionVertex::STREAM],
             layout_from: Some(prepass.layout_source()),
-            ..pipeline_desc(shape, ShaderId::ShadowFrag.into(), CullMode::Back)
+            ..pipeline_desc(shape, ShaderId::ShadowFrag.into(), false)
         });
         Self {
             shape,
-            pipeline: pipeline(shape.basepass, CullMode::Back),
-            masked_pipeline: pipeline(shape.masked, CullMode::None),
+            pipeline: pipeline(shape.basepass, false),
+            masked_pipeline: pipeline(shape.masked, true),
             prepassed: device.create_graphics_pipeline(&GraphicsPipelineDesc {
                 layout_from: Some(prepass.layout_source()),
                 depth_test: Some(PREPASSED_DEPTH),
-                ..pipeline_desc(shape, shape.basepass.into(), CullMode::Back)
+                ..pipeline_desc(shape, shape.basepass.into(), false)
             }),
             depth,
             decal_first: [
@@ -572,12 +611,12 @@ impl GbufferPass {
         prepassed: bool,
         fragment: crate::gfx::rhi::ShaderModuleId,
     ) -> Result<PipelineId, String> {
-        let (built_in, cull) = if masked {
-            (self.masked_pipeline, CullMode::None)
+        let built_in = if masked {
+            self.masked_pipeline
         } else {
-            (self.pipeline, CullMode::Back)
+            self.pipeline
         };
-        let desc = pipeline_desc(self.shape, fragment.into(), cull);
+        let desc = pipeline_desc(self.shape, fragment.into(), masked);
         device.try_create_graphics_pipeline(&GraphicsPipelineDesc {
             layout_prefix_from: Some((built_in, PREPASS_SETS)),
             depth_test: if prepassed {

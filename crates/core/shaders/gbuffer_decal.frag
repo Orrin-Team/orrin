@@ -17,10 +17,12 @@
 // material: that material cut into the integer target and the two it must
 // agree with, where the coverage reaches a half.
 //
-// The `ORRIN_MSAA` variants draw into the G-buffer at two samples. They read
-// the depth of sample 0 and put the position back at that sample's standard
-// location, so it is a point the basepass rasterised; a draw then writes every
-// sample of the pixel the box covers.
+// The `ORRIN_MSAA` variants draw into the G-buffer at two samples, a sample
+// at a time: they read the depth at `gl_SampleID`, which by the Vulkan spec
+// shades the draw once a sample, and put the position back at that sample's
+// standard location, so each sample is tested against the box, stamped or
+// discarded on its own. The neighbours are read at the same sample, at their
+// own locations, so a step is still one pixel wide.
 
 layout(push_constant) uniform Push {
     // After the vertex stage's matrix.
@@ -63,9 +65,9 @@ layout(set = 3, binding = 1) uniform sampler u_sampler;
 
 #ifdef ORRIN_MSAA
 layout(set = 4, binding = 0) uniform texture2DMS u_depth;
-const vec2 DEPTH_SAMPLE = vec2(0.75);
+#define DEPTH_SAMPLE gbuffer_sample_location(gl_SampleID)
 float depth_at(ivec2 pixel) {
-    return texelFetch(u_depth, pixel, 0).r;
+    return texelFetch(u_depth, pixel, gl_SampleID).r;
 }
 ivec2 depth_size() {
     return textureSize(u_depth);
@@ -120,9 +122,10 @@ void main() {
     }
 
     // A world step to the nearer neighbour on each axis, in `dFdx`'s place:
-    // across a quad the box's fragments may sit on different surfaces, and
-    // the nearer neighbour is on this one. The texture's gradients and the
-    // receiver's facing both come from them.
+    // across a quad the box's fragments may sit on different surfaces, as may
+    // a neighbour's same sample at a silhouette, and the nearer neighbour is
+    // on this one. The texture's gradients and the receiver's facing both
+    // come from them.
     vec3 right = position_at(min(pixel + ivec2(1, 0), last), size) - P;
     vec3 left = P - position_at(max(pixel - ivec2(1, 0), ivec2(0)), size);
     vec3 below = position_at(min(pixel + ivec2(0, 1), last), size) - P;

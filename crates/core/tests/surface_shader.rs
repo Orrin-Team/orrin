@@ -276,7 +276,6 @@ fn the_variants_are_exactly_the_manifest_rows_that_run_the_custom_function() {
             "forward_sss_frag_alpha_test",
             "gbuffer_frag",
             "gbuffer_frag_masked",
-            "gbuffer_frag_masked_msaa",
             "gbuffer_frag_msaa",
             "oit_frag",
             "prepass_frag",

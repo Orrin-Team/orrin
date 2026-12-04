@@ -33,6 +33,10 @@ layout(set = 2, binding = 0, std430) readonly buffer Materials {
     GpuMaterial materials[];
 };
 
+#ifdef ORRIN_ALPHA_TO_COVERAGE
+#include "mask_coverage.glsl"
+#endif
+
 // Keep in sync with MAX_TEXTURES in gfx/mod.rs.
 const int MAX_TEXTURES = 192;
 layout(set = 3, binding = 0) uniform texture2D u_textures[MAX_TEXTURES];
@@ -111,6 +115,16 @@ void main() {
 #endif
     SurfaceOut o = resolve_surface(m, i);
 
+#ifdef ORRIN_ALPHA_TO_COVERAGE
+    // Output 0's alpha, which the two-sample cutout pipeline's alpha to
+    // coverage spends the samples by, as the forward pass's multisampled
+    // cutouts do; that pipeline keeps it off the target, and every other
+    // draw writes the reserved zero.
+    float coverage = (m.tex_flags.y & MATERIAL_MASKED) != 0u ? mask_coverage(o.alpha) : 0.0;
+#else
+    const float coverage = 0.0;
+#endif
+
     vec3 view_normal = normalize(TBN * o.normal);
 
     // A rotation keeps a normal's derivatives' lengths, so the view-space
@@ -166,10 +180,10 @@ void main() {
 
     // The prepass's motion, written the prepass's way.
     if (v_previous_clip.w <= 0.0) {
-        f_velocity = vec4(1e3, 1e3, 0.0, 0.0);
+        f_velocity = vec4(1e3, 1e3, 0.0, coverage);
         return;
     }
     vec2 now = (v_clip.xy / v_clip.w) * 0.5 + 0.5;
     vec2 before = (v_previous_clip.xy / v_previous_clip.w) * 0.5 + 0.5;
-    f_velocity = vec4(now - before, 0.0, 0.0);
+    f_velocity = vec4(now - before, 0.0, coverage);
 }

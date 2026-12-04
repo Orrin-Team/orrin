@@ -191,6 +191,22 @@ fn two_samples(settings: CaptureSettings) -> CaptureSettings {
     }
 }
 
+/// Close on a stand of leaf cards from below, so their edges cross the sky,
+/// with the temporal resolve off; the forward one at its four samples.
+fn foliage_cutouts(render_path: RenderPath) -> CaptureSettings {
+    CaptureSettings {
+        camera: Some(Camera {
+            position: Vec3::new(-13.5, 1.2, 10.0),
+            target: Vec3::new(-10.6, 2.6, 6.0),
+            ..Camera::default()
+        }),
+        render_path,
+        taa: false,
+        msaa: render_path == RenderPath::ForwardPlus,
+        ..CaptureSettings::default()
+    }
+}
+
 /// Close on the parallax wall and nearly face on, under a sun turned to travel
 /// almost along it, down and across: about 72 degrees off its normal, so a
 /// block's upper and side edges would shadow the joints below and beside them.
@@ -507,6 +523,54 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
                 ..CaptureSettings::default()
             },
         ),
+        // Both at two samples, against their single-sample twins. Each decal
+        // is tested a sample at a time, so where a cube or a leaf stands over
+        // a crater the ground's sample beside the silhouette is stamped as the
+        // ground round it is: a bright or bare line along that edge is a
+        // sample the box test kept to the other's answer. The leaf cards spend
+        // their two samples on their coverage, so their edges step through
+        // three levels where one sample had two.
+        (
+            "deferred-msaa-zoom-decals-foliage",
+            two_samples(CaptureSettings {
+                camera: Some(Camera {
+                    position: Vec3::new(-16.5, 3.2, 15.5),
+                    target: Vec3::new(-10.5, 0.4, 5.5),
+                    ..Camera::default()
+                }),
+                render_path: RenderPath::Deferred,
+                ..CaptureSettings::default()
+            }),
+        ),
+        (
+            "deferred-msaa-zoom-decal-material",
+            two_samples(CaptureSettings {
+                camera: Some(Camera {
+                    position: Vec3::new(-16.5, 3.2, 15.5),
+                    target: Vec3::new(-10.5, 0.4, 5.5),
+                    ..Camera::default()
+                }),
+                render_path: RenderPath::Deferred,
+                decal_material: true,
+                ..CaptureSettings::default()
+            }),
+        ),
+        // Close on the leaf cards against the sky with the temporal resolve
+        // off, so a cutout's edge is the samples alone: forward's four spent
+        // by alpha to coverage, the deferred path's one cut by its test, and
+        // its two spent by coverage as forward spends four.
+        (
+            "zoom-foliage-cutouts",
+            foliage_cutouts(RenderPath::ForwardPlus),
+        ),
+        (
+            "deferred-zoom-foliage-cutouts",
+            foliage_cutouts(RenderPath::Deferred),
+        ),
+        (
+            "deferred-msaa-zoom-foliage-cutouts",
+            two_samples(foliage_cutouts(RenderPath::Deferred)),
+        ),
         // The only place the cutout's *caster* pipeline is visible. A leaf card
         // is a quad, so with the plain depth-only pipeline it casts the shadow of
         // a rectangle — the single most obvious way foliage goes wrong, and one
@@ -582,10 +646,7 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
         // The same at two samples, against `deferred-zoom-shadow-edges.png`:
         // the same penumbrae, every lamp's shadow looked up per sample, and
         // each cube's silhouette over the floor smooth, each sample in its own
-        // sun shadow. A decal still tests a pixel's first sample alone, so in
-        // `deferred-msaa-taa-off.png` the floor's second sample behind a
-        // silhouette inside a dark decal keeps the bare floor: a lit line along
-        // the top of the cube right of centre.
+        // sun shadow.
         (
             "deferred-msaa-zoom-shadow-edges",
             two_samples(zoom_shadow_edges()),
