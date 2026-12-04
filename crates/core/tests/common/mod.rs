@@ -241,8 +241,6 @@ fn separated(settings: CaptureSettings) -> CaptureSettings {
     }
 }
 
-/// `settings` resolved by SMAA 4x: S2x over a two-phase jitter, each frame
-/// blended with the last.
 /// `settings` displayed through the Gran Turismo curve in place of ACES.
 fn gran_turismo(settings: CaptureSettings) -> CaptureSettings {
     CaptureSettings {
@@ -261,6 +259,8 @@ fn bright_lamp(curve: ToneCurve) -> CaptureSettings {
     }
 }
 
+/// `settings` resolved by SMAA 4x: S2x over a two-phase jitter, each frame
+/// blended with the last.
 fn four_x(settings: CaptureSettings) -> CaptureSettings {
     let settings = separated(settings);
     CaptureSettings {
@@ -331,7 +331,7 @@ fn parallax_raking(render_path: RenderPath, detail_depth: bool) -> CaptureSettin
         render_path,
         deferred: orrin_core::scene::DeferredSettings {
             detail_depth,
-            ..Default::default()
+            ..CaptureSettings::default().deferred
         },
         sun_direction: Some(Vec3::new(-0.64, -0.77, -0.04)),
         camera: Some(Camera {
@@ -431,7 +431,7 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
                 render_path: RenderPath::Deferred,
                 deferred: orrin_core::scene::DeferredSettings {
                     msaa: true,
-                    ..Default::default()
+                    ..CaptureSettings::default().deferred
                 },
                 ..CaptureSettings::default()
             },
@@ -453,7 +453,7 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
                 taa: false,
                 deferred: orrin_core::scene::DeferredSettings {
                     msaa: true,
-                    ..Default::default()
+                    ..CaptureSettings::default().deferred
                 },
                 ..CaptureSettings::default()
             },
@@ -468,7 +468,7 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
                 taa: false,
                 deferred: orrin_core::scene::DeferredSettings {
                     msaa: true,
-                    ..Default::default()
+                    ..CaptureSettings::default().deferred
                 },
                 deferred_edges_view: true,
                 ..CaptureSettings::default()

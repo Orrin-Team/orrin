@@ -261,7 +261,13 @@ impl Default for CaptureSettings {
             upscaler: crate::scene::Upscaler::BuiltIn,
             upscaler_debug_view: false,
             render_path: crate::scene::RenderPath::ForwardPlus,
-            deferred: crate::scene::DeferredSettings::default(),
+            // One sample, averaged: the pairs against forward are taken here,
+            // and each capture names what it turns on.
+            deferred: crate::scene::DeferredSettings {
+                msaa: false,
+                resolve: crate::scene::DeferredResolve::Average,
+                ..Default::default()
+            },
             deferred_edges_view: false,
             smaa_view: crate::gfx::vulkan::SmaaView::Picture,
             fog: None,

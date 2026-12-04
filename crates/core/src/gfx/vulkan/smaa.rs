@@ -80,11 +80,11 @@
 //!   are decoded and mixed in linear display light, and so is the mean of the
 //!   samples, so a coverage is a coverage of light on the display.
 //!
-//! **SMAA 4x** (`DeferredResolve::Smaa4x`) is the reference's S2x over time,
-//! the draft's TSSMAA: the projection is jittered over two phases even though
-//! the temporal resolve is off, and `tssmaa_resolve` blends this frame's S2x
-//! half and half with the last frame's, reprojected, so a pixel is resolved
-//! from four sample positions.
+//! **SMAA 4x** (`DeferredResolve::Smaa4x`, a new scene's) is the reference's
+//! S2x over time, the draft's TSSMAA: the projection is jittered over two
+//! phases even though the temporal resolve is off, and `tssmaa_resolve`
+//! blends this frame's S2x half and half with the last frame's, reprojected,
+//! so a pixel is resolved from four sample positions.
 //!
 //! - **The jitters** are the reference's 4x table. Its camera jitters, (0.125,
 //!   0.125) and then (-0.125, -0.125) with y up, move the samples a pixel

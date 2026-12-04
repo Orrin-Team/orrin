@@ -293,6 +293,9 @@ pub struct VulkanRenderer {
     /// Why the last frame that asked to separate its samples could not, so
     /// that each reason is warned of once.
     smaa_refused: Option<&'static str>,
+    /// Whether the last frame asked for a two-sample G-buffer the device
+    /// cannot draw, so that it is warned of once.
+    msaa_refused: bool,
     /// What a frame that resolves by SMAA shows, as
     /// [`set_smaa_view`](Self::set_smaa_view) left it.
     smaa_view: SmaaView,
@@ -991,6 +994,7 @@ impl VulkanRenderer {
             deferred: None,
             smaa: None,
             smaa_refused: None,
+            msaa_refused: false,
             smaa_view: SmaaView::Picture,
             ssao,
             contact_shadows,
@@ -2124,15 +2128,6 @@ impl VulkanRenderer {
     /// What the deferred frames from here on draw into depth before their
     /// basepass, and at how many samples.
     pub fn set_deferred(&mut self, settings: crate::scene::DeferredSettings) {
-        if settings.msaa
-            && !self.deferred_settings.msaa
-            && !self.device.supports(Feature::DeferredMsaa)
-        {
-            tracing::warn!(
-                "this device cannot draw the G-buffer at two samples and read each of them, \
-                 so the deferred path draws at one"
-            );
-        }
         self.deferred_settings = settings;
     }
 
@@ -2155,6 +2150,22 @@ impl VulkanRenderer {
     fn deferred(&self) -> bool {
         self.render_path == crate::scene::RenderPath::Deferred
             && self.device.supports(Feature::Stencil)
+    }
+
+    /// Whether the next frame draws its G-buffer at two samples, as
+    /// `DeferredSettings::msaa` asks. Where a deferred frame asks and the
+    /// device cannot, says so once, and the frame draws one.
+    fn multisamples(&mut self) -> bool {
+        let asked = self.deferred() && self.deferred_settings.msaa;
+        let refused = asked && !self.device.supports(Feature::DeferredMsaa);
+        if refused && !self.msaa_refused {
+            tracing::warn!(
+                "this device cannot draw the G-buffer at two samples and read each of them, \
+                 so the deferred path draws at one"
+            );
+        }
+        self.msaa_refused = refused;
+        asked && !refused
     }
 
     /// Whether the next frame is drawn deferred at two samples and tone-maps
@@ -2460,6 +2471,7 @@ impl VulkanRenderer {
         // Everything else about this call — how many objects, which camera, what
         // exposure — flows through the same compiled schedule.
         let deferred = self.deferred();
+        let deferred_msaa = self.multisamples();
         // Whether a mesh is marked is asked only where the size alone leaves
         // the prepass empty.
         self.camera_split = if deferred {
@@ -2566,10 +2578,7 @@ impl VulkanRenderer {
                     .any(|decal| decal.material.is_some()),
             deferred_prepass: self.camera_split != CameraSplit::Whole,
             detail_depth: deferred && self.deferred_settings.detail_depth,
-            // Where it cannot, `set_deferred` said so once.
-            deferred_msaa: deferred
-                && self.deferred_settings.msaa
-                && self.device.supports(Feature::DeferredMsaa),
+            deferred_msaa,
             smaa,
             smaa_temporal: smaa
                 && self.deferred_settings.resolve == crate::scene::DeferredResolve::Smaa4x,

@@ -230,7 +230,7 @@ fn apply(world: &World, settings: &RenderSettings) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scene::register_components;
+    use crate::scene::{DeferredResolve, register_components};
     use orrin_registry::Registry;
 
     fn renderer() -> World {
@@ -286,8 +286,9 @@ mod tests {
     /// to be drawn forward+ as it was then; nor any deferred prepass size,
     /// and takes the default. One saved with the prepass size but before the
     /// detail depth could be turned off has it on, as it ships; one saved
-    /// before the G-buffer could be multisampled draws it at one sample, and
-    /// one saved before the display curve could be chosen keeps ACES.
+    /// before the G-buffer could be multisampled draws it at one sample and
+    /// averages, whatever a new scene's default, and one saved before the
+    /// display curve could be chosen keeps ACES.
     #[test]
     fn settings_saved_before_their_newer_fields_existed_still_load() {
         let mut registry = Registry::new();
@@ -322,22 +323,29 @@ mod tests {
         assert_eq!(settings.render_path, RenderPath::ForwardPlus);
         assert_eq!(*settings, foggy());
 
+        // A new scene's deferred frame is the draft's, two samples resolved
+        // by SMAA 4x; an older one, which has neither field, is not.
         let mut flat = foggy();
+        assert!(flat.deferred.msaa);
+        assert_eq!(flat.deferred.resolve, DeferredResolve::Smaa4x);
         flat.deferred.detail_depth = false;
-        flat.deferred.msaa = true;
         let mut world = World::new();
         with_settings(&mut world, flat);
         let saved = crate::scene::save(&mut world, &registry);
         // The forward path's `msaa` is saved false beside it.
         let older: String = saved
             .lines()
-            .filter(|line| !line.contains("detail_depth") && !line.contains("msaa = true"))
+            .filter(|line| {
+                !line.contains("detail_depth")
+                    && !line.contains("msaa = true")
+                    && line.trim() != "resolve = Smaa4x"
+            })
             .map(|line| format!("{line}\n"))
             .collect();
         assert_eq!(
             saved.lines().count() - older.lines().count(),
-            2,
-            "the detail depth or the samples were never saved:\n{saved}"
+            3,
+            "the detail depth, the samples or the resolve were never saved:\n{saved}"
         );
         let mut loaded = World::new();
         crate::scene::load(&older, &mut loaded, &registry).unwrap();
@@ -345,6 +353,7 @@ mod tests {
         let settings = loaded.get::<RenderSettings>(entity).unwrap();
         assert!(settings.deferred.detail_depth);
         assert!(!settings.deferred.msaa);
+        assert_eq!(settings.deferred.resolve, DeferredResolve::Average);
         assert_eq!(
             settings.deferred.prepass_size,
             foggy().deferred.prepass_size

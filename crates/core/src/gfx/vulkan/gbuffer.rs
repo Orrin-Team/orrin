@@ -222,7 +222,8 @@
 //! forward picture.
 //!
 //! **Two samples** are the draft's: every G-buffer target and the basepass's
-//! depth at two, behind [`DeferredSettings::msaa`] and `Feature::DeferredMsaa`.
+//! depth at two, behind [`DeferredSettings::msaa`], on in a new scene, and
+//! `Feature::DeferredMsaa`.
 //! The depth prepass, the basepass and both decal nodes draw into two-sample
 //! twins of their targets, through pipelines built at two samples from the same
 //! descriptions, so the prepass's equal test holds sample by sample. The

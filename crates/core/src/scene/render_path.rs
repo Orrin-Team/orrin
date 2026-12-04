@@ -26,7 +26,8 @@ pub enum RenderPath {
 /// and is drawn once. Cutouts are never drawn into it, since a depth-only cut
 /// pays the texture read the prepass exists to save. `MeshLighting::
 /// always_prepass` marks a mesh large whatever its size. Read only by a
-/// deferred frame.
+/// deferred frame. The default is the draft's frame: the G-buffer at two
+/// samples, resolved by SMAA 4x.
 #[derive(Clone, Copy, Debug, PartialEq, Reflect)]
 pub struct DeferredSettings {
     /// The share of the view's height a surface's bounds must span to be
@@ -44,15 +45,22 @@ pub struct DeferredSettings {
     /// the device can (`Feature::DeferredMsaa`); one where it cannot, with a
     /// warning. Not the forward path's `TaaSettings::msaa`. A pixel's second
     /// sample is lit only where its two are different surfaces, and `resolve`
-    /// says how the two become the picture.
+    /// says how the two become the picture. On in a new scene; a scene saved
+    /// before it existed reads `false`, the one sample it was drawn at.
     #[reflect(default)]
     pub msaa: bool,
     /// How a frame drawn at two samples resolves them. Ignored at one.
+    /// `Smaa4x` in a new scene, the draft's; a scene saved before it existed
+    /// reads the type's default, `Average`.
     #[reflect(default)]
     pub resolve: DeferredResolve,
 }
 
 /// How a deferred frame at two samples turns them into the picture.
+///
+/// The type's default is `Average`, not the draft's `Smaa4x` that
+/// `DeferredSettings::default` asks for, because `#[reflect(default)]` reads
+/// it into a scene saved before the field existed, which resolved that way.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Reflect)]
 pub enum DeferredResolve {
     /// The two averaged in linear light into the frame's colour, which the
@@ -80,8 +88,8 @@ impl Default for DeferredSettings {
         Self {
             prepass_size: 0.05,
             detail_depth: true,
-            msaa: false,
-            resolve: DeferredResolve::Average,
+            msaa: true,
+            resolve: DeferredResolve::Smaa4x,
         }
     }
 }
