@@ -217,7 +217,6 @@ fn zoom_shadow_edges() -> CaptureSettings {
     }
 }
 
-/// `settings` with the deferred path's G-buffer at two samples.
 /// `settings` with the leaf cards glowing.
 fn glowing(settings: CaptureSettings) -> CaptureSettings {
     CaptureSettings {
@@ -226,6 +225,7 @@ fn glowing(settings: CaptureSettings) -> CaptureSettings {
     }
 }
 
+/// `settings` with the deferred path's G-buffer at two samples.
 fn two_samples(settings: CaptureSettings) -> CaptureSettings {
     CaptureSettings {
         deferred: orrin_core::scene::DeferredSettings {
