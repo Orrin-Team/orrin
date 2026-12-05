@@ -36,8 +36,8 @@ use orrin_core::scene::entities::{spawn_directional_light, spawn_mesh};
 use orrin_core::scene::{
     AmbientLight, BloomSettings, Camera, ContactShadowSettings, CpuMesh, DofSettings,
     EnvironmentSettings, FogSettings, HdrSettings, MaterialBlends, MaterialHandle, MeshBounds,
-    MotionBlurSettings, RefractionSettings, SsaoSettings, SsrSettings, SubsurfaceSettings,
-    TaaSettings, ToneCurveChoice, Transform, TransparencySettings,
+    MotionBlurSettings, RefractionSettings, RenderPath, SsaoSettings, SsrSettings,
+    SubsurfaceSettings, TaaSettings, ToneCurveChoice, Transform, TransparencySettings,
 };
 use orrin_ecs::World;
 
@@ -955,6 +955,65 @@ fn every_attachment_shape_draws_through_its_twin(
     }
 }
 
+/// The deferred path's twins, at one sample and at two: the block is large, so
+/// the grey one is prepassed and redrawn under the equal test, the cutout
+/// goes through the masked basepass, and the two that glow are flagged and
+/// drawn by the node that alone writes the emissive. The same statement as
+/// above, a green function against a standard green.
+fn the_deferred_path_draws_through_its_twins(make: fn([u32; 2]) -> VulkanRenderer, backend: &str) {
+    let cutout = Material {
+        blend: BlendMode::Masked,
+        ..grey(0.5)
+    };
+    let glow = Vec3::new(0.0, 0.0, 4.0);
+    let subjects = [
+        (grey(0.5), "opaque"),
+        (cutout, "masked"),
+        (
+            Material {
+                emissive: glow,
+                ..grey(0.5)
+            },
+            "glowing",
+        ),
+        (
+            Material {
+                emissive: glow,
+                ..cutout
+            },
+            "glowing-masked",
+        ),
+    ];
+    for msaa in [false, true] {
+        for (subject, kind) in subjects {
+            let shape = move |_: &mut VulkanRenderer, rig: &mut Rig| {
+                rig.settings.render_path = RenderPath::Deferred;
+                rig.settings.deferred.msaa = msaa;
+            };
+            let before = shoot(make, Shape::Block, subject, shape, nothing);
+            let reference = shoot(make, Shape::Block, subject, shape, |renderer, rig| {
+                renderer.update_material(
+                    rig.subject,
+                    &Material {
+                        base_color: Vec3::new(0.05, 0.7, 0.1),
+                        ..subject
+                    },
+                )
+            });
+            let custom = shoot(make, Shape::Block, subject, shape, |renderer, rig| {
+                attach(renderer, rig.subject, GREEN, &[])
+            });
+            let name = format!("{backend}-deferred-msaa{}-{kind}", msaa as u8);
+            save(&custom, EXTENT, &name);
+            let moved = diff(&before, &reference, ROUNDING);
+            let d = diff(&custom, &reference, ROUNDING);
+            println!("{name}: against a standard green {d:?}; green moved {moved:?}");
+            assert!(moved.over > 2_000, "{name}: the block is on screen");
+            assert_eq!(d.over, 0, "{name}: {d:?}");
+        }
+    }
+}
+
 /// A shader that loads but whose blended twin the driver refuses, on the
 /// frame that first needs it: the frame goes on, and the material draws as
 /// the standard one it would be without the shader. The refusal is an error
@@ -1110,6 +1169,7 @@ on_every_backend!(
     a_swap_takes_effect_and_a_broken_one_changes_nothing,
     the_preview_shows_the_function,
     every_attachment_shape_draws_through_its_twin,
+    the_deferred_path_draws_through_its_twins,
     a_twin_that_fails_on_first_use_draws_the_material_as_standard,
     report_build_times,
 );
