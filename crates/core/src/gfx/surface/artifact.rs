@@ -14,6 +14,9 @@ pub struct SurfaceArtifact {
     /// The [`SOURCES_HASH`] of the engine that compiled it.
     pub sources_hash: u64,
     pub params: ParamTable,
+    /// Whether the function may write `o.emissive`, which flags its materials
+    /// for the deferred basepass's emissive draw (`SurfaceShader::writes_emission`).
+    pub writes_emission: bool,
     /// In manifest order.
     pub variants: Vec<CompiledVariant>,
 }
@@ -62,7 +65,7 @@ impl fmt::Display for DecodeError {
 }
 
 const MAGIC: [u8; 4] = *b"OSRF";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 impl CompiledVariant {
     /// The built-in shader this variant stands in for, if this engine has it.
@@ -92,6 +95,7 @@ impl SurfaceArtifact {
     pub fn encode(&self) -> Vec<u8> {
         let mut payload = Vec::new();
         put_u64(&mut payload, self.sources_hash);
+        payload.push(u8::from(self.writes_emission));
         put_u32(&mut payload, self.params.word_count);
         put_u32(&mut payload, self.params.params.len() as u32);
         for param in &self.params.params {
@@ -175,6 +179,11 @@ impl SurfaceArtifact {
 
         let mut r = header;
         let sources_hash = r.u64("the sources hash")?;
+        let writes_emission = match r.u8("the emission flag")? {
+            0 => false,
+            1 => true,
+            other => return Err(malformed(format!("emission flag {other}"))),
+        };
         let word_count = r.u32("the word count")?;
         let count = r.count(MIN_PARAM_BYTES, "the parameter count")?;
         let mut params = Vec::new();
@@ -246,6 +255,7 @@ impl SurfaceArtifact {
         Ok(SurfaceArtifact {
             sources_hash,
             params: ParamTable { params, word_count },
+            writes_emission,
             variants,
         })
     }
@@ -503,6 +513,7 @@ mod tests {
         };
         SurfaceArtifact {
             sources_hash: 0x0123_4567_89ab_cdef,
+            writes_emission: true,
             params: ParamTable {
                 params: vec![
                     Param {
@@ -617,12 +628,17 @@ mod tests {
         assert!(DecodeError::Magic.to_string().contains("magic"));
 
         let mut bytes = artifact().encode();
-        bytes[4..8].copy_from_slice(&2u32.to_le_bytes());
+        let wrong = VERSION + 1;
+        bytes[4..8].copy_from_slice(&wrong.to_le_bytes());
         assert_eq!(
             SurfaceArtifact::decode(&bytes),
-            Err(DecodeError::Version(2))
+            Err(DecodeError::Version(wrong))
         );
-        assert!(DecodeError::Version(2).to_string().contains("version 2"));
+        assert!(
+            DecodeError::Version(wrong)
+                .to_string()
+                .contains(&format!("version {wrong}"))
+        );
 
         let mut bytes = artifact().encode();
         let last = bytes.len() - 1;

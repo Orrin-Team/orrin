@@ -87,6 +87,16 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 gi_gather: 0,
                 upscaling: Upscaling::Native,
                 vendor_resolve: false,
+                deferred: false,
+                sun_shadow_mask: false,
+                decals: false,
+                decal_materials: false,
+                deferred_prepass: false,
+                deferred_flagged: false,
+                detail_depth: false,
+                deferred_msaa: false,
+                smaa: false,
+                smaa_temporal: false,
             },
         ),
         // MSAA with the diffusion on, which is the five-attachment forward pass:
@@ -132,6 +142,16 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 gi_gather: 0,
                 upscaling: Upscaling::Native,
                 vendor_resolve: false,
+                deferred: false,
+                sun_shadow_mask: false,
+                decals: false,
+                decal_materials: false,
+                deferred_prepass: false,
+                deferred_flagged: false,
+                detail_depth: false,
+                deferred_msaa: false,
+                smaa: false,
+                smaa_temporal: false,
             },
         ),
         (
@@ -172,6 +192,16 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 gi_gather: 0,
                 upscaling: Upscaling::Native,
                 vendor_resolve: false,
+                deferred: false,
+                sun_shadow_mask: false,
+                decals: false,
+                decal_materials: false,
+                deferred_prepass: false,
+                deferred_flagged: false,
+                detail_depth: false,
+                deferred_msaa: false,
+                smaa: false,
+                smaa_temporal: false,
             },
         ),
         // Four cascades write four layers of one image, which the graph tracks
@@ -218,6 +248,16 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 gi_gather: 0,
                 upscaling: Upscaling::Native,
                 vendor_resolve: false,
+                deferred: false,
+                sun_shadow_mask: false,
+                decals: false,
+                decal_materials: false,
+                deferred_prepass: false,
+                deferred_flagged: false,
+                detail_depth: false,
+                deferred_msaa: false,
+                smaa: false,
+                smaa_temporal: false,
             },
         ),
         // SSAO off is a different graph, not a flag read at record time: the
@@ -263,6 +303,16 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 gi_gather: 0,
                 upscaling: Upscaling::Native,
                 vendor_resolve: false,
+                deferred: false,
+                sun_shadow_mask: false,
+                decals: false,
+                decal_materials: false,
+                deferred_prepass: false,
+                deferred_flagged: false,
+                detail_depth: false,
+                deferred_msaa: false,
+                smaa: false,
+                smaa_temporal: false,
             },
         ),
         // The shape that proves the prepass belongs to the frame rather than to
@@ -306,6 +356,16 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 gi_gather: 0,
                 upscaling: Upscaling::Native,
                 vendor_resolve: false,
+                deferred: false,
+                sun_shadow_mask: false,
+                decals: false,
+                decal_materials: false,
+                deferred_prepass: false,
+                deferred_flagged: false,
+                detail_depth: false,
+                deferred_msaa: false,
+                smaa: false,
+                smaa_temporal: false,
             },
         ),
         // Metering off is the other shape that ships. Worth baselining for one
@@ -351,6 +411,16 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 gi_gather: 0,
                 upscaling: Upscaling::Native,
                 vendor_resolve: false,
+                deferred: false,
+                sun_shadow_mask: false,
+                decals: false,
+                decal_materials: false,
+                deferred_prepass: false,
+                deferred_flagged: false,
+                detail_depth: false,
+                deferred_msaa: false,
+                smaa: false,
+                smaa_temporal: false,
             },
         ),
         // A window too small for a real chain still gets one level, and that
@@ -395,6 +465,16 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 gi_gather: 0,
                 upscaling: Upscaling::Native,
                 vendor_resolve: false,
+                deferred: false,
+                sun_shadow_mask: false,
+                decals: false,
+                decal_materials: false,
+                deferred_prepass: false,
+                deferred_flagged: false,
+                detail_depth: false,
+                deferred_msaa: false,
+                smaa: false,
+                smaa_temporal: false,
             },
         ),
         // The froxel fog, with the cascades it exists to read. Worth baselining
@@ -443,6 +523,16 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 gi_gather: 0,
                 upscaling: Upscaling::Native,
                 vendor_resolve: false,
+                deferred: false,
+                sun_shadow_mask: false,
+                decals: false,
+                decal_materials: false,
+                deferred_prepass: false,
+                deferred_flagged: false,
+                detail_depth: false,
+                deferred_msaa: false,
+                smaa: false,
+                smaa_temporal: false,
             },
         ),
         // The whole optical chain at once: lens, then shutter, then sensor.
@@ -488,6 +578,16 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 gi_gather: 0,
                 upscaling: Upscaling::Native,
                 vendor_resolve: false,
+                deferred: false,
+                sun_shadow_mask: false,
+                decals: false,
+                decal_materials: false,
+                deferred_prepass: false,
+                deferred_flagged: false,
+                detail_depth: false,
+                deferred_msaa: false,
+                smaa: false,
+                smaa_temporal: false,
             },
         ),
         // The other shape that proves the prepass belongs to the frame rather
@@ -533,6 +633,16 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 gi_gather: 0,
                 upscaling: Upscaling::Native,
                 vendor_resolve: false,
+                deferred: false,
+                sun_shadow_mask: false,
+                decals: false,
+                decal_materials: false,
+                deferred_prepass: false,
+                deferred_flagged: false,
+                detail_depth: false,
+                deferred_msaa: false,
+                smaa: false,
+                smaa_temporal: false,
             },
         ),
         // Reflections are the first thing to sit *between* shading and the
@@ -578,6 +688,16 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 gi_gather: 0,
                 upscaling: Upscaling::Native,
                 vendor_resolve: false,
+                deferred: false,
+                sun_shadow_mask: false,
+                decals: false,
+                decal_materials: false,
+                deferred_prepass: false,
+                deferred_flagged: false,
+                detail_depth: false,
+                deferred_msaa: false,
+                smaa: false,
+                smaa_temporal: false,
             },
         ),
         // And the same without a resolve behind it, which is the shape where
@@ -621,6 +741,16 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 gi_gather: 0,
                 upscaling: Upscaling::Native,
                 vendor_resolve: false,
+                deferred: false,
+                sun_shadow_mask: false,
+                decals: false,
+                decal_materials: false,
+                deferred_prepass: false,
+                deferred_flagged: false,
+                detail_depth: false,
+                deferred_msaa: false,
+                smaa: false,
+                smaa_temporal: false,
             },
         ),
         // What actually ships in the editor: the march sits between the prepass
@@ -666,6 +796,16 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 gi_gather: 0,
                 upscaling: Upscaling::Native,
                 vendor_resolve: false,
+                deferred: false,
+                sun_shadow_mask: false,
+                decals: false,
+                decal_materials: false,
+                deferred_prepass: false,
+                deferred_flagged: false,
+                detail_depth: false,
+                deferred_msaa: false,
+                smaa: false,
+                smaa_temporal: false,
             },
         ),
         // And the march on its own, which is the shape that proves it keeps the
@@ -709,6 +849,16 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 gi_gather: 0,
                 upscaling: Upscaling::Native,
                 vendor_resolve: false,
+                deferred: false,
+                sun_shadow_mask: false,
+                decals: false,
+                decal_materials: false,
+                deferred_prepass: false,
+                deferred_flagged: false,
+                detail_depth: false,
+                deferred_msaa: false,
+                smaa: false,
+                smaa_temporal: false,
             },
         ),
         // The punctual atlas: one pass however many lights cast, because a tile
@@ -753,6 +903,16 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 gi_gather: 0,
                 upscaling: Upscaling::Native,
                 vendor_resolve: false,
+                deferred: false,
+                sun_shadow_mask: false,
+                decals: false,
+                decal_materials: false,
+                deferred_prepass: false,
+                deferred_flagged: false,
+                detail_depth: false,
+                deferred_msaa: false,
+                smaa: false,
+                smaa_temporal: false,
             },
         ),
         // And the atlas with no cascades, which is an ordinary scene: an indoor
@@ -797,6 +957,16 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 gi_gather: 0,
                 upscaling: Upscaling::Native,
                 vendor_resolve: false,
+                deferred: false,
+                sun_shadow_mask: false,
+                decals: false,
+                decal_materials: false,
+                deferred_prepass: false,
+                deferred_flagged: false,
+                detail_depth: false,
+                deferred_msaa: false,
+                smaa: false,
+                smaa_temporal: false,
             },
         ),
         // What ships: transparency accumulates after the reflections and before
@@ -843,6 +1013,16 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 gi_gather: 0,
                 upscaling: Upscaling::Native,
                 vendor_resolve: false,
+                deferred: false,
+                sun_shadow_mask: false,
+                decals: false,
+                decal_materials: false,
+                deferred_prepass: false,
+                deferred_flagged: false,
+                detail_depth: false,
+                deferred_msaa: false,
+                smaa: false,
+                smaa_temporal: false,
             },
         ),
         // And transparency on its own, which is the shape that proves it keeps
@@ -887,6 +1067,16 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 gi_gather: 0,
                 upscaling: Upscaling::Native,
                 vendor_resolve: false,
+                deferred: false,
+                sun_shadow_mask: false,
+                decals: false,
+                decal_materials: false,
+                deferred_prepass: false,
+                deferred_flagged: false,
+                detail_depth: false,
+                deferred_msaa: false,
+                smaa: false,
+                smaa_temporal: false,
             },
         ),
         // Both non-opaque queues at once, which is the shape that pins the
@@ -932,6 +1122,16 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 gi_gather: 0,
                 upscaling: Upscaling::Native,
                 vendor_resolve: false,
+                deferred: false,
+                sun_shadow_mask: false,
+                decals: false,
+                decal_materials: false,
+                deferred_prepass: false,
+                deferred_flagged: false,
+                detail_depth: false,
+                deferred_msaa: false,
+                smaa: false,
+                smaa_temporal: false,
             },
         ),
         // And refraction on its own, which proves it keeps the geometry prepass
@@ -975,6 +1175,16 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 gi_gather: 0,
                 upscaling: Upscaling::Native,
                 vendor_resolve: false,
+                deferred: false,
+                sun_shadow_mask: false,
+                decals: false,
+                decal_materials: false,
+                deferred_prepass: false,
+                deferred_flagged: false,
+                detail_depth: false,
+                deferred_msaa: false,
+                smaa: false,
+                smaa_temporal: false,
             },
         ),
         // Subsurface scattering is the first thing to change the *forward pass's
@@ -1023,6 +1233,16 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 gi_gather: 0,
                 upscaling: Upscaling::Native,
                 vendor_resolve: false,
+                deferred: false,
+                sun_shadow_mask: false,
+                decals: false,
+                decal_materials: false,
+                deferred_prepass: false,
+                deferred_flagged: false,
+                detail_depth: false,
+                deferred_msaa: false,
+                smaa: false,
+                smaa_temporal: false,
             },
         ),
         // And on its own, which is the shape that proves the diffusion keeps the
@@ -1067,6 +1287,16 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 gi_gather: 0,
                 upscaling: Upscaling::Native,
                 vendor_resolve: false,
+                deferred: false,
+                sun_shadow_mask: false,
+                decals: false,
+                decal_materials: false,
+                deferred_prepass: false,
+                deferred_flagged: false,
+                detail_depth: false,
+                deferred_msaa: false,
+                smaa: false,
+                smaa_temporal: false,
             },
         ),
         (
@@ -1107,6 +1337,16 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 gi_gather: 0,
                 upscaling: Upscaling::Native,
                 vendor_resolve: false,
+                deferred: false,
+                sun_shadow_mask: false,
+                decals: false,
+                decal_materials: false,
+                deferred_prepass: false,
+                deferred_flagged: false,
+                detail_depth: false,
+                deferred_msaa: false,
+                smaa: false,
+                smaa_temporal: false,
             },
         ),
         // The split, on the frame the editor actually runs. Every configuration
@@ -1159,6 +1399,16 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 gi_gather: 0,
                 upscaling: Upscaling::Native,
                 vendor_resolve: false,
+                deferred: false,
+                sun_shadow_mask: false,
+                decals: false,
+                decal_materials: false,
+                deferred_prepass: false,
+                deferred_flagged: false,
+                detail_depth: false,
+                deferred_msaa: false,
+                smaa: false,
+                smaa_temporal: false,
             },
         ),
         // The same frame with the depth test on, because what it adds is a
@@ -1206,6 +1456,16 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 gi_gather: 0,
                 upscaling: Upscaling::Native,
                 vendor_resolve: false,
+                deferred: false,
+                sun_shadow_mask: false,
+                decals: false,
+                decal_materials: false,
+                deferred_prepass: false,
+                deferred_flagged: false,
+                detail_depth: false,
+                deferred_msaa: false,
+                smaa: false,
+                smaa_temporal: false,
             },
         ),
         (
@@ -1246,6 +1506,16 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 gi_gather: 0,
                 upscaling: Upscaling::Native,
                 vendor_resolve: false,
+                deferred: false,
+                sun_shadow_mask: false,
+                decals: false,
+                decal_materials: false,
+                deferred_prepass: false,
+                deferred_flagged: false,
+                detail_depth: false,
+                deferred_msaa: false,
+                smaa: false,
+                smaa_temporal: false,
             },
         ),
         // And the frame the split is *for*: every optical stage on, which is
@@ -1291,6 +1561,16 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 gi_gather: 0,
                 upscaling: Upscaling::Native,
                 vendor_resolve: false,
+                deferred: false,
+                sun_shadow_mask: false,
+                decals: false,
+                decal_materials: false,
+                deferred_prepass: false,
+                deferred_flagged: false,
+                detail_depth: false,
+                deferred_msaa: false,
+                smaa: false,
+                smaa_temporal: false,
             },
         ),
         // A frame that traces: the two builds at its head and the traced scene
@@ -1402,7 +1682,1733 @@ fn configs() -> Vec<(&'static str, FrameConfig)> {
                 ..reference_config(false, true)
             },
         ),
+        // The deferred path: the basepass in the prepass's place, and the
+        // resolve between it and everything that reads the prepass.
+        (
+            "editor frame, deferred",
+            FrameConfig {
+                deferred: true,
+                ..reference_config(false, true)
+            },
+        ),
+        // And with every kind of reader of the prepass's four images after the
+        // resolve: the depth attached by the forward pass and both blended
+        // queues, the normals sampled by the AO, the contact shadows and the
+        // reflections, the material by the reflections, the motion by the
+        // resolve and the shutter, and the arena's last pose by the basepass.
+        // The sun is lit through its shadow mask, decals are stamped into the
+        // G-buffer between the basepass and the resolve, the large surfaces
+        // are drawn into depth before the basepass, and the resolve writes the
+        // detail depth the contact shadows and the occlusion read.
+        (
+            "editor frame, deferred, skinned, with glass, reflections and every screen-space reader",
+            FrameConfig {
+                deferred: true,
+                sun_shadow_mask: true,
+                decals: true,
+                decal_materials: false,
+                deferred_prepass: true,
+                detail_depth: true,
+                skinning: true,
+                shadow_atlas: 4096,
+                contact_shadows: true,
+                subsurface: true,
+                transparency: true,
+                refraction: true,
+                ssr: true,
+                motion_blur: true,
+                dof: true,
+                occlusion_culling: true,
+                ..reference_config(false, true)
+            },
+        ),
+        // The G-buffer at two samples: the depth prepass, the basepass and
+        // both decal nodes into the two-sample targets, and the multisampled
+        // resolve writing the single-sample G-buffer and the prepass's depth
+        // that everything from the resolve on reads as before.
+        (
+            "editor frame, deferred at two samples, with decals and their materials",
+            FrameConfig {
+                deferred: true,
+                deferred_msaa: true,
+                smaa: false,
+                smaa_temporal: false,
+                sun_shadow_mask: true,
+                decals: true,
+                decal_materials: true,
+                deferred_prepass: true,
+                detail_depth: true,
+                shadow_atlas: 4096,
+                contact_shadows: true,
+                ..reference_config(false, true)
+            },
+        ),
     ]
+}
+
+/// The deferred frame draws its geometry once, into the G-buffer and the
+/// prepass's depth, after the cull; and the resolve that writes the prepass's
+/// material from it runs before every pass that reads that. The passes after
+/// it read the G-buffer's normal and motion in the prepass's place, so those
+/// have to follow the basepass, and nothing but the basepass may write the
+/// prepass's depth, nor anything but the resolve its material — a second
+/// writer would be a pass that could put a depth under the blended queues'
+/// test that the G-buffer does not have. The G-buffer itself has exactly these
+/// writers after the basepass: the resolve, which copies the depth into the
+/// depth-stencil target; the stencil and the lighting's light volumes, into
+/// that target's stencil; and the lighting, onto the emissive.
+#[test]
+fn the_basepass_replaces_the_prepass_and_the_resolve_runs_before_its_readers() {
+    use orrin_core::gfx::graph::Access;
+    let frame = declare(FrameConfig {
+        deferred: true,
+        skinning: true,
+        shadow_atlas: 4096,
+        contact_shadows: true,
+        subsurface: true,
+        transparency: true,
+        refraction: true,
+        ssr: true,
+        motion_blur: true,
+        dof: true,
+        occlusion_culling: true,
+        ..reference_config(false, true)
+    })
+    .unwrap();
+    let graph = &frame.graph;
+    let order: Vec<&str> = graph
+        .order()
+        .iter()
+        .map(|&pass| graph.pass_name(pass))
+        .collect();
+    let at = |name: &str| {
+        order
+            .iter()
+            .position(|&pass| pass == name)
+            .unwrap_or_else(|| panic!("{name} was not scheduled:\n{order:?}"))
+    };
+    assert!(!order.contains(&"geometry_prepass"), "{order:?}");
+    assert!(at("cull") < at("basepass"), "{order:?}");
+    assert!(at("basepass") < at("deferred_resolve"), "{order:?}");
+
+    let prepass = frame.ids.prepass.expect("a deferred frame has a prepass");
+    let gbuffer = frame.ids.gbuffer.expect("a deferred frame has a G-buffer");
+    assert_eq!(prepass.normal, gbuffer.normal);
+    assert_eq!(prepass.velocity, gbuffer.velocity);
+    for name in ["prepass_normal", "prepass_velocity"] {
+        assert!(image_desc(graph, name).is_none(), "{name} is declared");
+    }
+
+    let owned = [
+        (prepass.depth, "basepass"),
+        (prepass.material, "deferred_resolve"),
+    ];
+    let gbuffer_images = [
+        gbuffer.depth,
+        gbuffer.velocity,
+        gbuffer.normal,
+        gbuffer.albedo,
+        gbuffer.surface,
+        gbuffer.emissive,
+        gbuffer.dual_normal,
+    ];
+    let mut readers = Vec::new();
+    for (slot, &pass) in graph.order().iter().enumerate() {
+        let name = graph.pass_name(pass);
+        for &(resource, access) in graph.accesses(pass) {
+            if let Some(&(_, writer)) = owned.iter().find(|(owned, _)| *owned == resource) {
+                if name == writer {
+                    assert!(access.is_write(), "{name} {access:?}");
+                } else {
+                    assert!(
+                        !access.is_write(),
+                        "{name} writes {}",
+                        graph.resource_name(resource)
+                    );
+                    assert!(slot > at(writer), "{name} reads before {writer}");
+                    readers.push(name);
+                }
+            }
+            if gbuffer_images.contains(&resource) && name != "basepass" {
+                let later_writer = match name {
+                    "deferred_resolve" | "deferred_stencil" | "deferred_shadow_mask" => {
+                        resource == gbuffer.depth
+                    }
+                    "deferred_lighting" => {
+                        resource == gbuffer.emissive || resource == gbuffer.depth
+                    }
+                    _ => false,
+                };
+                assert!(
+                    !access.is_write() || later_writer,
+                    "{name} writes {}",
+                    graph.resource_name(resource)
+                );
+                assert!(slot > at("basepass"), "{name} reads before the basepass");
+            }
+        }
+    }
+    for expected in [
+        "deferred_lighting",
+        "oit_accumulate",
+        "refraction_draw",
+        "ssao_resolve",
+        "ssr_trace",
+        "taa_resolve",
+        "occlusion_hiz",
+    ] {
+        assert!(
+            readers.contains(&expected),
+            "{expected} does not read the prepass's images"
+        );
+    }
+
+    let basepass = graph
+        .order()
+        .iter()
+        .copied()
+        .find(|&pass| graph.pass_name(pass) == "basepass")
+        .unwrap();
+    assert!(
+        graph
+            .accesses(basepass)
+            .iter()
+            .any(
+                |&(resource, access)| graph.resource_name(resource) == "skin_previous"
+                    && access == Access::StorageRead
+            ),
+        "the basepass does not read last frame's pose"
+    );
+    assert_eq!(
+        image_desc(graph, "gbuffer_depth").unwrap().format,
+        Format::D32FloatS8
+    );
+
+    let forward = declare(reference_config(false, true)).unwrap();
+    assert!(forward.ids.gbuffer.is_none());
+    assert!(
+        forward
+            .graph
+            .order()
+            .iter()
+            .all(|&pass| !["basepass", "deferred_resolve"].contains(&forward.graph.pass_name(pass)))
+    );
+}
+
+/// A deferred frame with decals blends them into the G-buffer's albedo and
+/// normal in a node of its own, after the basepass that wrote both and the
+/// depth it samples, and before the resolve and every pass that reads what
+/// they leave. It attaches the two targets and samples the depth and the
+/// second normal it fades by, and nothing else: a deferred frame with no
+/// decal declares no such node, and neither does a forward frame, whose
+/// geometry passes stamp the decals themselves.
+#[test]
+fn the_deferred_decals_blend_between_the_basepass_and_the_resolve() {
+    use orrin_core::gfx::graph::Access;
+    let frame = declare(FrameConfig {
+        deferred: true,
+        decals: true,
+        decal_materials: false,
+        deferred_prepass: false,
+        ssao: true,
+        ..reference_config(false, true)
+    })
+    .unwrap();
+    let graph = &frame.graph;
+    let order: Vec<&str> = graph
+        .order()
+        .iter()
+        .map(|&pass| graph.pass_name(pass))
+        .collect();
+    let at = |name: &str| {
+        order
+            .iter()
+            .position(|&pass| pass == name)
+            .unwrap_or_else(|| panic!("{name} was not scheduled:\n{order:?}"))
+    };
+    assert!(at("basepass") < at("deferred_decals"), "{order:?}");
+    assert!(at("deferred_decals") < at("deferred_resolve"), "{order:?}");
+    assert!(at("deferred_decals") < at("ssao_resolve"), "{order:?}");
+
+    let prepass = frame.ids.prepass.expect("a deferred frame has a prepass");
+    let gbuffer = frame.ids.gbuffer.expect("a deferred frame has a G-buffer");
+    let decals = graph.order()[at("deferred_decals")];
+    let mut accesses = graph.accesses(decals).to_vec();
+    accesses.sort_by_key(|&(resource, _)| graph.resource_name(resource));
+    assert_eq!(
+        accesses,
+        vec![
+            (gbuffer.albedo, Access::ColorAttachment),
+            (gbuffer.dual_normal, Access::Sampled),
+            (gbuffer.normal, Access::ColorAttachment),
+            (prepass.depth, Access::Sampled),
+        ]
+    );
+
+    for config in [
+        FrameConfig {
+            deferred: true,
+            ..reference_config(false, true)
+        },
+        FrameConfig {
+            decals: true,
+            decal_materials: false,
+            deferred_prepass: false,
+            ..reference_config(false, true)
+        },
+    ] {
+        let frame = declare(config).unwrap();
+        assert!(
+            frame
+                .graph
+                .order()
+                .iter()
+                .all(|&pass| frame.graph.pass_name(pass) != "deferred_decals")
+        );
+    }
+}
+
+/// A decal that names a material is cut into the G-buffer's integer target
+/// and its second normal in a node of its own, after the
+/// basepass that wrote them and before the resolve, the stencil and the
+/// lighting, which read the shading model and the BRDF id from what it
+/// leaves, and before the blends, which fade by the second normal it writes.
+/// Not into the emissive target, whose subsurface radius the lighting writes
+/// by the id. A frame whose decals name none declares no such node.
+#[test]
+fn a_decals_material_is_cut_in_before_the_stencil_and_the_resolve() {
+    use orrin_core::gfx::graph::Access;
+    let frame = declare(FrameConfig {
+        deferred: true,
+        decals: true,
+        decal_materials: true,
+        deferred_prepass: false,
+        ..reference_config(false, true)
+    })
+    .unwrap();
+    let graph = &frame.graph;
+    let order: Vec<&str> = graph
+        .order()
+        .iter()
+        .map(|&pass| graph.pass_name(pass))
+        .collect();
+    let at = |name: &str| {
+        order
+            .iter()
+            .position(|&pass| pass == name)
+            .unwrap_or_else(|| panic!("{name} was not scheduled:\n{order:?}"))
+    };
+    assert!(at("basepass") < at("deferred_decal_ids"), "{order:?}");
+    for after in [
+        "deferred_decals",
+        "deferred_resolve",
+        "deferred_stencil",
+        "deferred_lighting",
+    ] {
+        assert!(at("deferred_decal_ids") < at(after), "{order:?}");
+    }
+
+    let prepass = frame.ids.prepass.expect("a deferred frame has a prepass");
+    let gbuffer = frame.ids.gbuffer.expect("a deferred frame has a G-buffer");
+    let ids = graph.order()[at("deferred_decal_ids")];
+    let mut accesses = graph.accesses(ids).to_vec();
+    accesses.sort_by_key(|&(resource, _)| graph.resource_name(resource));
+    assert_eq!(
+        accesses,
+        vec![
+            (gbuffer.dual_normal, Access::ColorAttachment),
+            (gbuffer.surface, Access::ColorAttachment),
+            (prepass.depth, Access::Sampled),
+        ]
+    );
+
+    let frame = declare(FrameConfig {
+        deferred: true,
+        decals: true,
+        decal_materials: false,
+        deferred_prepass: false,
+        ..reference_config(false, true)
+    })
+    .unwrap();
+    assert!(
+        frame
+            .graph
+            .order()
+            .iter()
+            .all(|&pass| frame.graph.pass_name(pass) != "deferred_decal_ids")
+    );
+}
+
+/// The basepass writes the second normal only for the decals, which fade by
+/// it; flagged content writes it for its own second direction, and is its
+/// first writer in a frame without decals. A frame with neither has no pass
+/// that touches it, so it is not allocated. At one sample and at two.
+#[test]
+fn the_second_normal_is_written_for_decals_and_flagged_content_alone() {
+    use orrin_core::gfx::graph::Access;
+    for msaa in [false, true] {
+        for (decals, flagged, expected) in [
+            (
+                true,
+                true,
+                &[
+                    ("basepass", Access::ColorAttachment),
+                    ("basepass_flagged", Access::ColorAttachment),
+                    ("deferred_decals", Access::Sampled),
+                    ("deferred_lighting", Access::Sampled),
+                ][..],
+            ),
+            (
+                true,
+                false,
+                &[
+                    ("basepass", Access::ColorAttachment),
+                    ("deferred_decals", Access::Sampled),
+                    ("deferred_lighting", Access::Sampled),
+                ][..],
+            ),
+            (
+                false,
+                true,
+                &[
+                    ("basepass_flagged", Access::ColorAttachment),
+                    ("deferred_lighting", Access::Sampled),
+                ][..],
+            ),
+            (false, false, &[][..]),
+        ] {
+            let frame = declare(FrameConfig {
+                deferred: true,
+                decals,
+                deferred_flagged: flagged,
+                deferred_msaa: msaa,
+                ..reference_config(false, true)
+            })
+            .unwrap();
+            let graph = &frame.graph;
+            let second = frame.ids.gbuffer.expect("a deferred frame").dual_normal;
+            let touched: Vec<(&str, Access)> = graph
+                .order()
+                .iter()
+                .flat_map(|&pass| {
+                    graph
+                        .accesses(pass)
+                        .iter()
+                        .filter(move |&&(resource, _)| resource == second)
+                        .map(move |&(_, access)| (graph.pass_name(pass), access))
+                })
+                .collect();
+            assert_eq!(
+                touched, expected,
+                "decals {decals}, flagged {flagged}, msaa {msaa}"
+            );
+        }
+    }
+}
+
+/// Flagged content (the draft's basepass step 5/5) draws in a node of its own
+/// after the basepass and before every reader of the G-buffer, and is the only
+/// geometry that writes the emissive target; the basepass no longer attaches
+/// it. Its motion prepass (steps 2/3 and 3/3) writes the depth and the
+/// velocity between the depth prepass and the basepass. A frame with nothing
+/// flagged declares neither node, and the lighting is then the emissive's
+/// first writer, at one sample and at two.
+#[test]
+fn flagged_content_draws_after_the_basepass_and_alone_writes_the_emissive() {
+    use orrin_core::gfx::graph::Access;
+    for msaa in [false, true] {
+        let config = FrameConfig {
+            deferred: true,
+            decals: true,
+            decal_materials: true,
+            deferred_prepass: true,
+            deferred_msaa: msaa,
+            ..reference_config(false, true)
+        };
+        let frame = declare(FrameConfig {
+            deferred_flagged: true,
+            ..config
+        })
+        .unwrap();
+        let graph = &frame.graph;
+        let order: Vec<&str> = graph
+            .order()
+            .iter()
+            .map(|&pass| graph.pass_name(pass))
+            .collect();
+        let at = |name: &str| {
+            order
+                .iter()
+                .position(|&pass| pass == name)
+                .unwrap_or_else(|| panic!("{name} was not scheduled:\n{order:?}"))
+        };
+        assert!(
+            at("deferred_prepass") < at("deferred_prepass_motion"),
+            "{order:?}"
+        );
+        assert!(at("deferred_prepass_motion") < at("basepass"), "{order:?}");
+        assert!(at("basepass") < at("basepass_flagged"), "{order:?}");
+        for after in [
+            "deferred_decal_ids",
+            "deferred_decals",
+            "deferred_stencil",
+            "deferred_lighting",
+        ] {
+            assert!(at("basepass_flagged") < at(after), "{order:?}");
+        }
+
+        let gbuffer = frame.ids.gbuffer.expect("a deferred frame has a G-buffer");
+        let emissive = gbuffer.emissive;
+        let writers: Vec<&str> = graph
+            .order()
+            .iter()
+            .filter(|&&pass| {
+                graph
+                    .accesses(pass)
+                    .contains(&(emissive, Access::ColorAttachment))
+            })
+            .map(|&pass| graph.pass_name(pass))
+            .collect();
+        assert_eq!(writers, ["basepass_flagged", "deferred_lighting"], "{msaa}");
+
+        let prepass = frame.ids.prepass.expect("a deferred frame has a prepass");
+        let drawn = gbuffer.drawn(prepass.depth);
+        let motion = graph.order()[at("deferred_prepass_motion")];
+        for written in [
+            (drawn.velocity, Access::ColorAttachment),
+            (drawn.depth, Access::DepthAttachment),
+        ] {
+            assert!(graph.accesses(motion).contains(&written), "{msaa}");
+        }
+        assert_eq!(
+            graph
+                .accesses(motion)
+                .iter()
+                .filter(|(_, access)| matches!(
+                    access,
+                    Access::ColorAttachment | Access::DepthAttachment
+                ))
+                .count(),
+            2,
+            "the motion prepass writes the depth and the velocity alone"
+        );
+
+        let frame = declare(FrameConfig {
+            deferred_flagged: false,
+            ..config
+        })
+        .unwrap();
+        let graph = &frame.graph;
+        let gbuffer = frame.ids.gbuffer.expect("a deferred frame has a G-buffer");
+        let emissive = gbuffer.emissive;
+        let writers: Vec<&str> = graph
+            .order()
+            .iter()
+            .filter(|&&pass| {
+                graph
+                    .accesses(pass)
+                    .contains(&(emissive, Access::ColorAttachment))
+            })
+            .map(|&pass| graph.pass_name(pass))
+            .collect();
+        assert_eq!(writers, ["deferred_lighting"], "{msaa}");
+        assert!(graph.order().iter().all(|&pass| {
+            !["basepass_flagged", "deferred_prepass_motion"].contains(&graph.pass_name(pass))
+        }));
+    }
+}
+
+/// A deferred frame that imprints the depth bias has its resolve write the
+/// detail depth beside its copy of the depth, and the contact shadows and both
+/// occlusion passes sample that after it in the basepass's depth's place,
+/// while the sun's mask and the lighting keep the flat depth the stencil's
+/// depth test agrees with. Nothing else touches it. A frame with the bias off,
+/// or with neither reader, declares no such image.
+#[test]
+fn only_the_contact_shadows_and_the_occlusion_read_the_detail_depth() {
+    use orrin_core::gfx::graph::Access;
+    let frame = declare(FrameConfig {
+        deferred: true,
+        detail_depth: true,
+        sun_shadow_mask: true,
+        shadow_atlas: 4096,
+        contact_shadows: true,
+        ..reference_config(false, true)
+    })
+    .unwrap();
+    let graph = &frame.graph;
+    let detail = frame
+        .ids
+        .gbuffer
+        .and_then(|gbuffer| gbuffer.detail_depth)
+        .expect("a frame with both readers declares the detail depth");
+    let flat = frame
+        .ids
+        .prepass
+        .expect("a deferred frame has a prepass")
+        .depth;
+    let at = |name: &str| {
+        graph
+            .order()
+            .iter()
+            .position(|&pass| graph.pass_name(pass) == name)
+            .unwrap_or_else(|| panic!("{name} was not scheduled"))
+    };
+    let access = |name: &str, resource| {
+        graph
+            .accesses(graph.order()[at(name)])
+            .iter()
+            .find(|&&(id, _)| id == resource)
+            .map(|&(_, access)| access)
+    };
+
+    let mut touching: Vec<&str> = graph
+        .order()
+        .iter()
+        .filter(|&&pass| graph.accesses(pass).iter().any(|&(id, _)| id == detail))
+        .map(|&pass| graph.pass_name(pass))
+        .collect();
+    touching.sort();
+    assert_eq!(
+        touching,
+        [
+            "contact_shadows",
+            "deferred_resolve",
+            "ssao_blur",
+            "ssao_resolve"
+        ]
+    );
+    assert_eq!(
+        access("deferred_resolve", detail),
+        Some(Access::ColorAttachment)
+    );
+    for reader in ["contact_shadows", "ssao_resolve", "ssao_blur"] {
+        assert_eq!(access(reader, detail), Some(Access::Sampled), "{reader}");
+        assert_eq!(access(reader, flat), None, "{reader}");
+        assert!(at("deferred_resolve") < at(reader), "{reader}");
+    }
+    for reader in ["deferred_shadow_mask", "deferred_lighting"] {
+        assert_eq!(access(reader, flat), Some(Access::Sampled), "{reader}");
+    }
+
+    for config in [
+        FrameConfig {
+            deferred: true,
+            detail_depth: false,
+            sun_shadow_mask: true,
+            contact_shadows: true,
+            ..reference_config(false, true)
+        },
+        FrameConfig {
+            deferred: true,
+            detail_depth: true,
+            ssao: false,
+            contact_shadows: false,
+            ..reference_config(false, true)
+        },
+    ] {
+        let frame = declare(config).unwrap();
+        assert!(
+            frame
+                .ids
+                .gbuffer
+                .is_some_and(|gbuffer| gbuffer.detail_depth.is_none())
+        );
+    }
+}
+
+/// A deferred frame with a depth prepass draws its large surfaces into the
+/// basepass's depth in a node of its own, after the cull whose commands it
+/// draws and the skinning whose positions it reads, and before the basepass,
+/// which draws over that depth rather than clearing it (`frame.ids`). It reads
+/// the positions alone, the rows and the commands, and writes nothing but the
+/// depth. Neither a deferred frame without one nor a forward frame declares
+/// it.
+#[test]
+fn the_deferred_prepass_writes_the_depth_the_basepass_draws_over() {
+    use orrin_core::gfx::graph::Access;
+    let frame = declare(FrameConfig {
+        deferred: true,
+        deferred_prepass: true,
+        skinning: true,
+        ..reference_config(false, true)
+    })
+    .unwrap();
+    assert!(frame.ids.deferred_prepass);
+    let graph = &frame.graph;
+    let order: Vec<&str> = graph
+        .order()
+        .iter()
+        .map(|&pass| graph.pass_name(pass))
+        .collect();
+    let at = |name: &str| {
+        order
+            .iter()
+            .position(|&pass| pass == name)
+            .unwrap_or_else(|| panic!("{name} was not scheduled:\n{order:?}"))
+    };
+    for before in ["skin", "cull"] {
+        assert!(at(before) < at("deferred_prepass"), "{before}: {order:?}");
+    }
+    assert!(at("deferred_prepass") < at("basepass"), "{order:?}");
+
+    let mut accesses: Vec<(&str, Access)> = graph
+        .accesses(graph.order()[at("deferred_prepass")])
+        .iter()
+        .map(|&(resource, access)| (graph.resource_name(resource), access))
+        .collect();
+    accesses.sort_by_key(|&(name, _)| name);
+    assert_eq!(
+        accesses,
+        vec![
+            ("draw_commands", Access::IndirectRead),
+            ("geometry_positions", Access::VertexRead),
+            ("instance_index", Access::StorageRead),
+            ("object_transforms", Access::StorageRead),
+            ("prepass_depth", Access::DepthAttachment),
+        ]
+    );
+
+    for config in [
+        FrameConfig {
+            deferred: true,
+            ..reference_config(false, true)
+        },
+        FrameConfig {
+            deferred_prepass: true,
+            ..reference_config(false, true)
+        },
+    ] {
+        let frame = declare(config).unwrap();
+        assert!(!frame.ids.deferred_prepass);
+        assert!(
+            frame
+                .graph
+                .order()
+                .iter()
+                .all(|&pass| frame.graph.pass_name(pass) != "deferred_prepass")
+        );
+    }
+}
+
+/// A deferred frame at two samples draws its geometry into two-sample
+/// targets, and only the depth prepass, the basepass, both decal nodes and,
+/// into the emissive, the lighting write them. The multisampled resolve runs
+/// after both decal nodes, in the resolve's place, and is the first writer of
+/// every single-sample image the screen-space passes read of the G-buffer and
+/// the prepass, so every other pass that touches those runs after it. The
+/// surface target is a UNORM one at two samples and stays integers at one; the
+/// edges are one sample. A frame at one sample declares none of it.
+#[test]
+fn the_multisampled_resolve_runs_after_the_decals_and_before_every_single_sample_reader() {
+    use orrin_core::gfx::format::SampleCount;
+    let config = FrameConfig {
+        deferred: true,
+        deferred_msaa: true,
+        smaa: false,
+        smaa_temporal: false,
+        decals: true,
+        decal_materials: true,
+        deferred_prepass: true,
+        sun_shadow_mask: true,
+        shadow_atlas: 4096,
+        contact_shadows: true,
+        detail_depth: true,
+        transparency: true,
+        refraction: true,
+        ssr: true,
+        occlusion_culling: true,
+        ..reference_config(false, true)
+    };
+    let frame = declare(config).unwrap();
+    let graph = &frame.graph;
+    let order: Vec<&str> = graph
+        .order()
+        .iter()
+        .map(|&pass| graph.pass_name(pass))
+        .collect();
+    let at = |name: &str| {
+        order
+            .iter()
+            .position(|&pass| pass == name)
+            .unwrap_or_else(|| panic!("{name} was not scheduled:\n{order:?}"))
+    };
+    for (before, after) in [
+        ("deferred_prepass", "basepass"),
+        ("basepass", "deferred_decals"),
+        ("deferred_decals", "deferred_msaa_resolve"),
+        ("deferred_decal_ids", "deferred_msaa_resolve"),
+    ] {
+        assert!(at(before) < at(after), "{before} {after}: {order:?}");
+    }
+    assert!(!order.contains(&"deferred_resolve"), "{order:?}");
+
+    let gbuffer = frame.ids.gbuffer.expect("a deferred frame has a G-buffer");
+    let prepass = frame.ids.prepass.expect("a deferred frame has a prepass");
+    let msaa = gbuffer.msaa.expect("a two-sample frame has its samples");
+    let samples = [
+        msaa.depth,
+        msaa.velocity,
+        msaa.normal,
+        gbuffer.albedo,
+        gbuffer.surface,
+        gbuffer.emissive,
+        gbuffer.dual_normal,
+    ];
+    let single = [
+        gbuffer.velocity,
+        gbuffer.normal,
+        msaa.edges,
+        prepass.depth,
+        prepass.material,
+        gbuffer
+            .detail_depth
+            .expect("the frame imprints its detail depth"),
+    ];
+    let drawers = [
+        "deferred_prepass",
+        "basepass",
+        "deferred_decals",
+        "deferred_decal_ids",
+    ];
+    for (slot, &pass) in graph.order().iter().enumerate() {
+        let name = graph.pass_name(pass);
+        for &(resource, access) in graph.accesses(pass) {
+            let resource_name = graph.resource_name(resource);
+            if samples.contains(&resource) && access.is_write() {
+                assert!(
+                    drawers.contains(&name)
+                        || (name == "deferred_lighting" && resource == gbuffer.emissive),
+                    "{name} {access:?} {resource_name}"
+                );
+            }
+            if single.contains(&resource) {
+                if name == "deferred_msaa_resolve" {
+                    assert!(access.is_write(), "{resource_name}");
+                } else {
+                    assert!(
+                        slot > at("deferred_msaa_resolve"),
+                        "{name} touches {resource_name} before the resolve writes it"
+                    );
+                }
+            }
+        }
+    }
+
+    let two = [
+        gbuffer.depth,
+        msaa.lit,
+        frame.ids.deferred_specular.unwrap(),
+    ];
+    for resource in samples.into_iter().chain(two) {
+        let desc = image_desc(graph, graph.resource_name(resource)).unwrap();
+        assert_eq!(desc.samples, SampleCount::Sample2, "{desc:?}");
+    }
+    for resource in single.into_iter().chain(frame.ids.shadow_mask) {
+        let desc = image_desc(graph, graph.resource_name(resource)).unwrap();
+        assert_eq!(desc.samples, SampleCount::Sample1, "{desc:?}");
+    }
+    assert_eq!(
+        image_desc(graph, "gbuffer_msaa_surface").unwrap().format,
+        Format::Rgba16Unorm
+    );
+
+    let one = declare(FrameConfig {
+        deferred_msaa: false,
+        smaa: false,
+        smaa_temporal: false,
+        ..config
+    })
+    .unwrap();
+    assert!(one.ids.gbuffer.unwrap().msaa.is_none());
+    assert_eq!(
+        image_desc(&one.graph, "gbuffer_surface").unwrap().format,
+        Format::Rgba16Uint
+    );
+    for name in [
+        "gbuffer_msaa_depth",
+        "gbuffer_msaa_surface",
+        "gbuffer_msaa_depth_stencil",
+        "deferred_edges",
+        "deferred_lit",
+    ] {
+        assert!(image_desc(&one.graph, name).is_none(), "{name}");
+    }
+    for name in [
+        "deferred_msaa_resolve",
+        "deferred_sample_depth",
+        "deferred_lit_resolve",
+    ] {
+        assert!(
+            one.graph
+                .order()
+                .iter()
+                .all(|&pass| one.graph.pass_name(pass) != name),
+            "{name}"
+        );
+    }
+}
+
+/// At two samples the lighting runs at two from the stencil to the sky, over
+/// a depth-stencil of its own: `deferred_sample_depth` copies the basepass's
+/// depth into it after the resolve, the stencil is written into it next and
+/// tested by the lighting after, and the composite and the sky test it
+/// read-only, the order the stencil has to be complete in before anything
+/// tests it. The sun's mask stays at one sample and attaches no stencil, and
+/// runs before the lighting that reads it, with a pair of terms for each
+/// sample, marking the edges in a single-sample stencil of its own. The
+/// stencil, the mask and the lit frame's resolve read the edges, which say
+/// where a pixel's second sample is lit. The composite and the sky
+/// draw into the two-sample lit frame and nothing else touches it but
+/// `deferred_lit_resolve`, which is the first pass to touch the frame's colour,
+/// so every reader of that runs after the sky. The subsurface diffusion runs
+/// between the lighting and the composite at one sample, its first blur
+/// reading the two-sample diffuse light, and the composite reads its result
+/// beside that light.
+#[test]
+fn the_two_sample_lighting_runs_from_the_sample_depth_to_the_lit_frames_resolve() {
+    use orrin_core::gfx::format::SampleCount;
+    use orrin_core::gfx::graph::{Access, ImageLayout};
+    let config = FrameConfig {
+        deferred: true,
+        deferred_msaa: true,
+        smaa: false,
+        smaa_temporal: false,
+        sun_shadow_mask: true,
+        shadow_atlas: 4096,
+        contact_shadows: true,
+        subsurface: true,
+        transparency: true,
+        refraction: true,
+        ssr: true,
+        volumetric_fog: true,
+        ..reference_config(false, true)
+    };
+    let frame = declare(config).unwrap();
+    let graph = &frame.graph;
+    assert!(graph.culled().is_empty(), "{graph}");
+    let order: Vec<&str> = graph
+        .order()
+        .iter()
+        .map(|&pass| graph.pass_name(pass))
+        .collect();
+    let at = |name: &str| {
+        order
+            .iter()
+            .position(|&pass| pass == name)
+            .unwrap_or_else(|| panic!("{name} was not scheduled:\n{order:?}"))
+    };
+    for (before, after) in [
+        ("deferred_msaa_resolve", "deferred_sample_depth"),
+        ("deferred_sample_depth", "deferred_stencil"),
+        ("deferred_stencil", "deferred_lighting"),
+        ("deferred_shadow_mask", "deferred_lighting"),
+        ("deferred_lighting", "deferred_composite"),
+        ("deferred_composite", "deferred_sky"),
+        ("deferred_sky", "deferred_lit_resolve"),
+        ("deferred_lighting", "subsurface_blur_x"),
+        ("subsurface_blur_x", "subsurface_blur_y"),
+        ("subsurface_blur_y", "deferred_composite"),
+    ] {
+        assert!(at(before) < at(after), "{before} {after}: {order:?}");
+    }
+
+    let gbuffer = frame.ids.gbuffer.unwrap();
+    let msaa = gbuffer.msaa.unwrap();
+    let accesses = |name: &str| graph.accesses(graph.order()[at(name)]).to_vec();
+    let sss = frame.ids.subsurface.unwrap();
+    assert!(sss.output.is_none());
+    assert!(accesses("subsurface_blur_x").contains(&(gbuffer.emissive, Access::Sampled)));
+    for (name, samples) in [
+        ("gbuffer_msaa_emissive", SampleCount::Sample2),
+        ("subsurface_blur_x", SampleCount::Sample1),
+        ("subsurface_blur_y", SampleCount::Sample1),
+    ] {
+        assert_eq!(image_desc(graph, name).unwrap().samples, samples, "{name}");
+    }
+    for resource in [gbuffer.emissive, sss.blurred_y] {
+        assert!(accesses("deferred_composite").contains(&(resource, Access::Sampled)));
+    }
+    let mask = frame.ids.shadow_mask.unwrap();
+    assert!(accesses("deferred_shadow_mask").contains(&(mask, Access::ColorAttachment)));
+    assert!(
+        !accesses("deferred_shadow_mask")
+            .iter()
+            .any(|&(id, _)| id == gbuffer.depth)
+    );
+    assert_eq!(
+        image_desc(graph, "deferred_shadow_mask").unwrap().format,
+        Format::Rgba8Unorm
+    );
+    let mask_stencil = frame.ids.shadow_mask_stencil.unwrap();
+    assert!(accesses("deferred_shadow_mask").contains(&(mask_stencil, Access::DepthAttachment)));
+    for (slot, &pass) in graph.order().iter().enumerate() {
+        if slot != at("deferred_shadow_mask") {
+            assert!(
+                !graph
+                    .accesses(pass)
+                    .iter()
+                    .any(|&(id, _)| id == mask_stencil),
+                "{}",
+                graph.pass_name(pass)
+            );
+        }
+    }
+    for name in [
+        "deferred_stencil",
+        "deferred_shadow_mask",
+        "deferred_lit_resolve",
+    ] {
+        assert!(
+            accesses(name).contains(&(msaa.edges, Access::Sampled)),
+            "{name}"
+        );
+    }
+
+    for (slot, &pass) in graph.order().iter().enumerate() {
+        let name = graph.pass_name(pass);
+        for &(resource, _) in graph.accesses(pass) {
+            if resource == msaa.lit {
+                assert!(
+                    ["deferred_composite", "deferred_sky", "deferred_lit_resolve"].contains(&name),
+                    "{name}"
+                );
+            }
+            if resource == frame.ids.hdr_color && name != "deferred_lit_resolve" {
+                assert!(slot > at("deferred_lit_resolve"), "{name}: {order:?}");
+            }
+        }
+    }
+    assert!(
+        accesses("deferred_lit_resolve").contains(&(frame.ids.hdr_color, Access::ColorAttachment))
+    );
+    for reader in [
+        "ssr_source",
+        "oit_accumulate",
+        "refraction_scene",
+        "taa_resolve",
+        "tonemap",
+    ] {
+        assert!(
+            at("deferred_lit_resolve") < at(reader),
+            "{reader}: {order:?}"
+        );
+    }
+
+    let layouts: Vec<(&str, ImageLayout)> = graph
+        .order()
+        .iter()
+        .enumerate()
+        .flat_map(|(slot, &pass)| {
+            graph
+                .barriers_before(slot)
+                .iter()
+                .filter(|barrier| barrier.resource == gbuffer.depth)
+                .map(move |barrier| (graph.pass_name(pass), barrier.new_layout))
+        })
+        .collect();
+    assert_eq!(
+        layouts,
+        [
+            (
+                "deferred_sample_depth",
+                ImageLayout::DepthStencilAttachmentOptimal
+            ),
+            (
+                "deferred_stencil",
+                ImageLayout::DepthReadOnlyStencilAttachmentOptimal
+            ),
+            (
+                "deferred_lighting",
+                ImageLayout::DepthReadOnlyStencilAttachmentOptimal
+            ),
+            (
+                "deferred_composite",
+                ImageLayout::DepthStencilReadOnlyOptimal
+            ),
+        ]
+    );
+}
+
+/// A two-sample frame that tone-maps its samples apart runs no temporal
+/// resolve, and `deferred_separate` reads what the picture is made of after
+/// everything that makes it: the finished frame after the metering and the
+/// bloom, the lit frame's two samples and the edges, the exposure, and what the
+/// blended queues blended by. SMAA's three dispatches follow, the edges from
+/// both separated images and the geometric edges, the weights from those and
+/// the two lookup tables, which no barrier moves out of the sampled layout,
+/// and the blend from both images and their weights; the tonemap and the
+/// screenshot then read the blend's image and nothing else. With depth of
+/// field and motion blur, the separation also reads what each kept of a
+/// pixel's own colour. The averaged frame declares none of it.
+#[test]
+fn a_frame_that_separates_its_samples_tonemaps_only_what_smaa_resolved() {
+    use orrin_core::gfx::format::SampleCount;
+    use orrin_core::gfx::graph::{Access, ImageLayout};
+    let averaged = FrameConfig {
+        deferred: true,
+        deferred_msaa: true,
+        sun_shadow_mask: true,
+        shadow_atlas: 4096,
+        transparency: true,
+        refraction: true,
+        ssr: true,
+        taa: false,
+        screenshot: Some(ShotView::Scene),
+        ..reference_config(false, true)
+    };
+    let frame = declare(FrameConfig {
+        smaa: true,
+        ..averaged
+    })
+    .unwrap();
+    let graph = &frame.graph;
+    assert!(graph.culled().is_empty(), "{graph}");
+    let order: Vec<&str> = graph
+        .order()
+        .iter()
+        .map(|&pass| graph.pass_name(pass))
+        .collect();
+    let at = |name: &str| {
+        order
+            .iter()
+            .position(|&pass| pass == name)
+            .unwrap_or_else(|| panic!("{name} was not scheduled:\n{order:?}"))
+    };
+    for name in ["taa_resolve", "reactive_mask", "upscaler_exposure"] {
+        assert!(!order.contains(&name), "{name}: {order:?}");
+    }
+    for before in [
+        "deferred_lit_resolve",
+        "oit_composite",
+        "refraction_composite",
+        "luminance_average",
+        "bloom_prefilter",
+        "bloom_up_0",
+    ] {
+        assert!(at(before) < at("deferred_separate"), "{before}: {order:?}");
+    }
+
+    let msaa = frame.ids.gbuffer.unwrap().msaa.unwrap();
+    let separated = frame.ids.smaa.unwrap().separated;
+    let mut expected = vec![
+        (frame.ids.scene_color, Access::Sampled),
+        (msaa.lit, Access::Sampled),
+        (msaa.edges, Access::Sampled),
+        (frame.ids.exposure, Access::StorageRead),
+        (frame.ids.bloom.unwrap().result(), Access::Sampled),
+        (frame.ids.transparency.unwrap().reveal, Access::Sampled),
+        (frame.ids.refraction.unwrap().accum, Access::Sampled),
+        (separated[0], Access::StorageWrite),
+        (separated[1], Access::StorageWrite),
+    ];
+    let mut separate = graph
+        .accesses(graph.order()[at("deferred_separate")])
+        .to_vec();
+    let key = |&(id, _): &(orrin_core::gfx::graph::ResourceId, Access)| format!("{id:?}");
+    expected.sort_by_key(key);
+    separate.sort_by_key(key);
+    assert_eq!(separate, expected);
+    for name in ["deferred_sample_0", "deferred_sample_1"] {
+        let desc = image_desc(graph, name).unwrap();
+        assert_eq!(desc.format, Format::Rgb10A2Unorm, "{name}");
+        assert_eq!(desc.samples, SampleCount::Sample1, "{name}");
+    }
+
+    let smaa = frame.ids.smaa.unwrap();
+    let sorted = |mut accesses: Vec<(orrin_core::gfx::graph::ResourceId, Access)>| {
+        accesses.sort_by_key(key);
+        accesses
+    };
+    for (name, expected) in [
+        (
+            "smaa_edges",
+            vec![
+                (separated[0], Access::Sampled),
+                (separated[1], Access::Sampled),
+                (msaa.edges, Access::Sampled),
+                (smaa.edges, Access::StorageWrite),
+            ],
+        ),
+        (
+            "smaa_weights",
+            vec![
+                (smaa.edges, Access::Sampled),
+                (smaa.area, Access::Sampled),
+                (smaa.search, Access::Sampled),
+                (smaa.weights[0], Access::StorageWrite),
+                (smaa.weights[1], Access::StorageWrite),
+            ],
+        ),
+        (
+            "smaa_blend",
+            vec![
+                (separated[0], Access::Sampled),
+                (separated[1], Access::Sampled),
+                (smaa.weights[0], Access::Sampled),
+                (smaa.weights[1], Access::Sampled),
+                (smaa.edges, Access::Sampled),
+                (smaa.color, Access::StorageWrite),
+            ],
+        ),
+    ] {
+        assert_eq!(
+            sorted(graph.accesses(graph.order()[at(name)]).to_vec()),
+            sorted(expected),
+            "{name}"
+        );
+    }
+    for (before, after) in [
+        ("deferred_separate", "smaa_edges"),
+        ("smaa_edges", "smaa_weights"),
+        ("smaa_weights", "smaa_blend"),
+    ] {
+        assert!(at(before) < at(after), "{before} {after}: {order:?}");
+    }
+    for (name, format) in [
+        ("smaa_edges", Format::Rgba8Unorm),
+        ("smaa_weights_0", Format::Rgba8Unorm),
+        ("smaa_weights_1", Format::Rgba8Unorm),
+        ("smaa_color", Format::Rgb10A2Unorm),
+        ("smaa_area", Format::Rg8Unorm),
+        ("smaa_search", Format::R8Unorm),
+    ] {
+        assert_eq!(image_desc(graph, name).unwrap().format, format, "{name}");
+    }
+    // The tables are constants: no barrier in the frame changes their layout.
+    for (slot, name) in order.iter().enumerate() {
+        assert!(
+            graph.barriers_before(slot).iter().all(|barrier| {
+                ![smaa.area, smaa.search].contains(&barrier.resource)
+                    || barrier.new_layout == ImageLayout::ShaderReadOnlyOptimal
+            }),
+            "{name}"
+        );
+    }
+
+    for (name, target) in [
+        ("tonemap", frame.ids.swapchain_color),
+        ("screenshot", frame.ids.screenshot.unwrap()),
+    ] {
+        assert_eq!(
+            graph.accesses(graph.order()[at(name)]),
+            [
+                (smaa.color, Access::Sampled),
+                (target, Access::ColorAttachment),
+            ],
+            "{name}"
+        );
+        assert!(at("smaa_blend") < at(name), "{name}: {order:?}");
+        let read: Vec<_> = graph
+            .barriers_before(at(name))
+            .iter()
+            .filter(|barrier| barrier.resource == smaa.color)
+            .map(|barrier| barrier.new_layout)
+            .collect();
+        assert!(
+            read.iter()
+                .all(|&layout| layout == ImageLayout::ShaderReadOnlyOptimal),
+            "{name}: {read:?}"
+        );
+    }
+    for (slot, &pass) in graph.order().iter().enumerate() {
+        let name = graph.pass_name(pass);
+        if !["deferred_separate", "smaa_edges", "smaa_blend"].contains(&name) {
+            assert!(
+                !graph
+                    .accesses(pass)
+                    .iter()
+                    .any(|(id, _)| separated.contains(id)),
+                "{name}"
+            );
+        }
+        if graph.accesses(pass).iter().any(|&(id, _)| id == msaa.lit) {
+            assert!(
+                [
+                    "deferred_composite",
+                    "deferred_sky",
+                    "deferred_lit_resolve",
+                    "deferred_separate"
+                ]
+                .contains(&name),
+                "{name} at {slot}"
+            );
+        }
+    }
+
+    // With the lens, what it kept of the pixel's own colour: the composite's
+    // fields and the depth it mixed by. The shutter is not in the HDR chain
+    // at all but after the resolve, over the display colour: packed, dilated,
+    // gathered and smoothed, the tonemap decoding the smoothed image and the
+    // metering and the bloom reading the frame unblurred.
+    let blurred = FrameConfig {
+        dof: true,
+        motion_blur: true,
+        ..averaged
+    };
+    for temporal in [false, true] {
+        let frame = declare(FrameConfig {
+            smaa: true,
+            smaa_temporal: temporal,
+            ..blurred
+        })
+        .unwrap();
+        let graph = &frame.graph;
+        assert!(graph.culled().is_empty(), "{graph}");
+        let order: Vec<&str> = graph
+            .order()
+            .iter()
+            .map(|&pass| graph.pass_name(pass))
+            .collect();
+        let at = |name: &str| order.iter().position(|&pass| pass == name);
+        let accesses = |name: &str| graph.accesses(graph.order()[at(name).unwrap()]).to_vec();
+        let dof = frame.ids.dof.unwrap();
+        for resource in [dof.near, dof.far, frame.ids.prepass.unwrap().depth] {
+            assert!(
+                accesses("deferred_separate").contains(&(resource, Access::Sampled)),
+                "{}",
+                graph.resource_name(resource)
+            );
+        }
+        assert!(frame.ids.motion_blur.is_none());
+        assert!(at("motion_blur_tile_max").is_none(), "{order:?}");
+        assert_eq!(frame.ids.scene_color, dof.output);
+
+        let smaa = frame.ids.smaa.unwrap();
+        let blur = smaa.motion_blur.unwrap();
+        let resolve = if temporal {
+            "tssmaa_resolve"
+        } else {
+            "smaa_blend"
+        };
+        assert!(
+            at(resolve).unwrap() < at("motion_blur_gather").unwrap(),
+            "{order:?}"
+        );
+        assert!(
+            at("motion_blur_pack").unwrap() < at("motion_blur_neighbour_max").unwrap(),
+            "{order:?}"
+        );
+        assert!(
+            at("motion_blur_neighbour_max").unwrap() < at("motion_blur_gather").unwrap(),
+            "{order:?}"
+        );
+        assert!(
+            at("motion_blur_gather").unwrap() < at("motion_blur_smooth").unwrap(),
+            "{order:?}"
+        );
+        assert!(
+            at("motion_blur_smooth").unwrap() < at("tonemap").unwrap(),
+            "{order:?}"
+        );
+        assert!(accesses("motion_blur_pack").contains(&(blur.packed, Access::StorageWrite)));
+        assert!(accesses("motion_blur_pack").contains(&(blur.tile, Access::StorageWrite)));
+        assert!(accesses("motion_blur_gather").contains(&(smaa.resolved(), Access::Sampled)));
+        assert!(accesses("motion_blur_gather").contains(&(blur.blurred, Access::StorageWrite)));
+        assert!(accesses("motion_blur_smooth").contains(&(blur.blurred, Access::Sampled)));
+        assert!(accesses("motion_blur_smooth").contains(&(blur.smoothed, Access::StorageWrite)));
+        assert_eq!(smaa.display(), blur.smoothed);
+        assert!(accesses("tonemap").contains(&(blur.smoothed, Access::Sampled)));
+        // SMAA 4x's history is written once, by the blend, and never by the
+        // shutter.
+        for (slot, &pass) in graph.order().iter().enumerate() {
+            if order[slot] != "smaa_blend" {
+                assert!(
+                    !graph
+                        .accesses(pass)
+                        .contains(&(smaa.color, Access::StorageWrite)),
+                    "{}",
+                    order[slot]
+                );
+            }
+        }
+        assert_eq!(
+            image_desc(graph, "motion_blur_packed").unwrap().format,
+            Format::Rgba16Float
+        );
+        for metering in ["luminance_histogram", "bloom_prefilter"] {
+            if at(metering).is_some() {
+                assert!(
+                    accesses(metering).contains(&(dof.output, Access::Sampled)),
+                    "{metering}"
+                );
+            }
+        }
+    }
+    // A frame that does not separate keeps the shutter in the HDR chain.
+    let unseparated = declare(blurred).unwrap();
+    let chain = unseparated.ids.motion_blur.unwrap();
+    assert_eq!(unseparated.ids.scene_color, chain.output);
+    assert!(unseparated.ids.smaa.is_none());
+    assert!(unseparated.graph.order().iter().all(|&pass| {
+        !["motion_blur_pack", "motion_blur_smooth"].contains(&unseparated.graph.pass_name(pass))
+    }));
+
+    let plain = declare(averaged).unwrap();
+    assert!(plain.ids.smaa.is_none());
+    assert!(
+        plain
+            .graph
+            .order()
+            .iter()
+            .all(|&pass| plain.graph.pass_name(pass) != "deferred_separate")
+    );
+    assert!(image_desc(&plain.graph, "deferred_sample_0").is_none());
+}
+
+/// The deferred frame lights its opaque surfaces in three nodes and has no
+/// forward pass: the stencil is written after the basepass and before the
+/// lighting that tests it; the sun's shadow mask between the two, after the
+/// shadows and the contact shadows it projects, tested against the finished
+/// stencil; the lighting follows everything it reads — the mask, the shadows,
+/// the occlusion, the volumes and the gather; and the composite follows the
+/// lighting and comes before the first pass that reads the lit frame. The
+/// G-buffer's depth goes from written by the resolve's copy to
+/// stencil-written by the stencil, kept so by the mask that tests it and the
+/// light volumes that count in it under a read-only depth test, to a read-only
+/// attachment, which is the order the stencil has to be complete in before
+/// anything tests it; nothing samples it. With no mask, the lighting
+/// reads no contact shadows, and nothing else in a frame with no blended queue
+/// does, so they are not declared.
+#[test]
+fn the_deferred_lighting_runs_between_its_inputs_and_the_lit_frames_readers() {
+    use orrin_core::gfx::graph::{Access, ImageLayout};
+    let config = FrameConfig {
+        deferred: true,
+        sun_shadow_mask: true,
+        shadow_atlas: 4096,
+        contact_shadows: true,
+        ray_tracing: true,
+        gi_probes: 16,
+        gi_gather: 2,
+        transparency: true,
+        refraction: true,
+        ssr: true,
+        volumetric_fog: true,
+        ..reference_config(false, true)
+    };
+    let frame = declare(config).unwrap();
+    let graph = &frame.graph;
+    assert!(graph.culled().is_empty(), "{graph}");
+    let order: Vec<&str> = graph
+        .order()
+        .iter()
+        .map(|&pass| graph.pass_name(pass))
+        .collect();
+    let at = |name: &str| {
+        order
+            .iter()
+            .position(|&pass| pass == name)
+            .unwrap_or_else(|| panic!("{name} was not scheduled:\n{order:?}"))
+    };
+    assert!(!order.contains(&"forward"), "{order:?}");
+    for before in [
+        "basepass",
+        "deferred_resolve",
+        "shadows",
+        "ssao_blur",
+        "deferred_shadow_mask",
+        "gi_update",
+        "gi_gather_upscale",
+    ] {
+        assert!(at(before) < at("deferred_lighting"), "{before}: {order:?}");
+    }
+    for before in ["shadows", "contact_shadows", "deferred_stencil"] {
+        assert!(
+            at(before) < at("deferred_shadow_mask"),
+            "{before}: {order:?}"
+        );
+    }
+    assert!(at("basepass") < at("deferred_stencil"), "{order:?}");
+    let mask = frame.ids.shadow_mask.unwrap();
+    let contact = frame.ids.contact_shadows.unwrap();
+    let accesses = |name: &str| graph.accesses(graph.order()[at(name)]).to_vec();
+    assert!(accesses("deferred_shadow_mask").contains(&(mask, Access::ColorAttachment)));
+    assert!(accesses("deferred_lighting").contains(&(mask, Access::Sampled)));
+    assert!(
+        !accesses("deferred_lighting")
+            .iter()
+            .any(|&(id, _)| id == contact)
+    );
+    assert!(
+        at("deferred_lighting") < at("deferred_composite"),
+        "{order:?}"
+    );
+    for after in [
+        "ssr_source",
+        "oit_accumulate",
+        "refraction_scene",
+        "taa_resolve",
+        "tonemap",
+    ] {
+        assert!(at("deferred_composite") < at(after), "{after}: {order:?}");
+    }
+
+    let gbuffer = frame.ids.gbuffer.unwrap();
+    let layouts: Vec<(&str, ImageLayout)> = graph
+        .order()
+        .iter()
+        .enumerate()
+        .flat_map(|(slot, &pass)| {
+            graph
+                .barriers_before(slot)
+                .iter()
+                .filter(|barrier| barrier.resource == gbuffer.depth)
+                .map(move |barrier| (graph.pass_name(pass), barrier.new_layout))
+        })
+        .collect();
+    assert_eq!(
+        layouts,
+        [
+            (
+                "deferred_resolve",
+                ImageLayout::DepthStencilAttachmentOptimal
+            ),
+            (
+                "deferred_stencil",
+                ImageLayout::DepthReadOnlyStencilAttachmentOptimal
+            ),
+            (
+                "deferred_shadow_mask",
+                ImageLayout::DepthReadOnlyStencilAttachmentOptimal
+            ),
+            (
+                "deferred_lighting",
+                ImageLayout::DepthReadOnlyStencilAttachmentOptimal
+            ),
+            (
+                "deferred_composite",
+                ImageLayout::DepthStencilReadOnlyOptimal
+            ),
+        ]
+    );
+
+    let unmasked = declare(FrameConfig {
+        sun_shadow_mask: false,
+        transparency: false,
+        refraction: false,
+        ..config
+    })
+    .unwrap();
+    assert!(unmasked.ids.shadow_mask.is_none());
+    assert!(unmasked.ids.contact_shadows.is_none());
+    assert!(unmasked.graph.culled().is_empty(), "{}", unmasked.graph);
+
+    for forward in [
+        reference_config(false, true),
+        FrameConfig {
+            deferred: false,
+            ..config
+        },
+    ] {
+        let forward = declare(forward).unwrap();
+        assert!(forward.ids.deferred_specular.is_none());
+        assert!(
+            forward
+                .graph
+                .order()
+                .iter()
+                .all(|&pass| !forward.graph.pass_name(pass).starts_with("deferred"))
+        );
+    }
+}
+
+/// A deferred frame with neither decals nor flagged content leaves the second
+/// normal to nothing: the basepass does not write it and the lighting does
+/// not read it (`the_second_normal_is_written_for_decals_and_flagged_content_alone`
+/// has the frames that do). A deferred frame that diffuses runs the two blurs between the lighting and
+/// the composite, over the diffuse light alone — the emissive target the
+/// lighting added it onto, never the specular — and the composite reads the
+/// second blur's image in its place, with no composite of the diffusion's own
+/// and the lit frame still the deferred composite's.
+#[test]
+fn the_deferred_diffusion_blurs_the_diffuse_light_between_lighting_and_composite() {
+    use orrin_core::gfx::graph::Access;
+    let config = FrameConfig {
+        deferred: true,
+        subsurface: true,
+        ..reference_config(false, true)
+    };
+    let frame = declare(config).unwrap();
+    let graph = &frame.graph;
+    let order: Vec<&str> = graph
+        .order()
+        .iter()
+        .map(|&pass| graph.pass_name(pass))
+        .collect();
+    let at = |name: &str| {
+        order
+            .iter()
+            .position(|&pass| pass == name)
+            .unwrap_or_else(|| panic!("{name} was not scheduled:\n{order:?}"))
+    };
+    let accesses = |name: &str| graph.accesses(graph.order()[at(name)]).to_vec();
+    let gbuffer = frame.ids.gbuffer.unwrap();
+    let prepass = frame.ids.prepass.unwrap();
+    let specular = frame.ids.deferred_specular.unwrap();
+    let sss = frame
+        .ids
+        .subsurface
+        .expect("a deferred frame that diffuses");
+
+    for pass in graph.order() {
+        assert!(
+            graph
+                .accesses(*pass)
+                .iter()
+                .all(|&(resource, _)| resource != gbuffer.dual_normal),
+            "{} touches the second normal",
+            graph.pass_name(*pass)
+        );
+    }
+
+    assert!(!order.contains(&"subsurface_composite"), "{order:?}");
+    assert!(sss.output.is_none());
+    assert_eq!(sss.diffusible, gbuffer.emissive);
+    assert!(
+        at("deferred_lighting") < at("subsurface_blur_x"),
+        "{order:?}"
+    );
+    assert!(
+        at("subsurface_blur_x") < at("subsurface_blur_y"),
+        "{order:?}"
+    );
+    assert!(
+        at("subsurface_blur_y") < at("deferred_composite"),
+        "{order:?}"
+    );
+    assert_eq!(
+        accesses("subsurface_blur_x"),
+        [
+            (gbuffer.emissive, Access::Sampled),
+            (prepass.depth, Access::Sampled),
+            (sss.blurred_x, Access::StorageWrite),
+        ]
+    );
+    assert_eq!(
+        accesses("subsurface_blur_y"),
+        [
+            (sss.blurred_x, Access::Sampled),
+            (prepass.depth, Access::Sampled),
+            (sss.blurred_y, Access::StorageWrite),
+        ]
+    );
+    let composite = accesses("deferred_composite");
+    assert!(
+        composite.contains(&(sss.blurred_y, Access::Sampled)),
+        "{composite:?}"
+    );
+    assert!(
+        composite.contains(&(specular, Access::Sampled)),
+        "{composite:?}"
+    );
+    assert!(
+        composite
+            .iter()
+            .all(|&(resource, _)| resource != gbuffer.emissive),
+        "{composite:?}"
+    );
+
+    let undiffused = declare(FrameConfig {
+        subsurface: false,
+        ..config
+    })
+    .unwrap();
+    assert!(undiffused.ids.subsurface.is_none());
+    let pass = undiffused
+        .graph
+        .order()
+        .iter()
+        .copied()
+        .find(|&pass| undiffused.graph.pass_name(pass) == "deferred_composite")
+        .unwrap();
+    assert!(
+        undiffused
+            .graph
+            .accesses(pass)
+            .contains(&(undiffused.ids.gbuffer.unwrap().emissive, Access::Sampled))
+    );
+}
+
+/// A deferred frame fogs its opaque surfaces in the composite, so the froxel
+/// volume is built whenever the fog is volumetric, blended queues or none, and
+/// the composite samples it after it is integrated. The sky follows the
+/// composite into the lit frame and comes before every reader of it — the
+/// reflections, the blended queues, the resolve and the exposure's metering,
+/// which is what makes the metered frame one with a sky in it. It and the
+/// composite both read the fog volume and test the G-buffer's stencil, and the
+/// sky writes neither the depth nor the stencil.
+#[test]
+fn the_deferred_composite_fogs_and_the_sky_draws_after_it() {
+    use orrin_core::gfx::graph::Access;
+    let config = FrameConfig {
+        deferred: true,
+        shadow_atlas: 4096,
+        transparency: true,
+        refraction: true,
+        ssr: true,
+        volumetric_fog: true,
+        ..reference_config(false, true)
+    };
+    let frame = declare(config).unwrap();
+    let graph = &frame.graph;
+    let order: Vec<&str> = graph
+        .order()
+        .iter()
+        .map(|&pass| graph.pass_name(pass))
+        .collect();
+    let at = |name: &str| {
+        order
+            .iter()
+            .position(|&pass| pass == name)
+            .unwrap_or_else(|| panic!("{name} was not scheduled:\n{order:?}"))
+    };
+    assert!(at("fog_integrate") < at("deferred_composite"), "{order:?}");
+    assert!(at("deferred_composite") < at("deferred_sky"), "{order:?}");
+    for after in [
+        "ssr_source",
+        "oit_accumulate",
+        "refraction_scene",
+        "taa_resolve",
+        "luminance_histogram",
+    ] {
+        assert!(at("deferred_sky") < at(after), "{after}: {order:?}");
+    }
+
+    let fog = frame.ids.fog.expect("a volumetric frame builds the volume");
+    let gbuffer = frame.ids.gbuffer.unwrap();
+    let accesses = |name: &str| {
+        let pass = graph.order()[at(name)];
+        graph.accesses(pass).to_vec()
+    };
+    for name in ["deferred_composite", "deferred_sky"] {
+        let accesses = accesses(name);
+        assert!(
+            accesses.contains(&(fog.volume, Access::Sampled)),
+            "{name} does not read the fog: {accesses:?}"
+        );
+        assert!(
+            accesses.contains(&(gbuffer.depth, Access::DepthAttachmentRead)),
+            "{name} does not test the stencil read-only: {accesses:?}"
+        );
+        assert!(accesses.contains(&(frame.ids.hdr_color, Access::ColorAttachment)));
+    }
+
+    let opaque_only = declare(FrameConfig {
+        transparency: false,
+        refraction: false,
+        ..config
+    })
+    .unwrap();
+    let opaque_order: Vec<&str> = opaque_only
+        .graph
+        .order()
+        .iter()
+        .map(|&pass| opaque_only.graph.pass_name(pass))
+        .collect();
+    for pass in ["fog_scatter", "fog_integrate", "deferred_sky"] {
+        assert!(opaque_order.contains(&pass), "{pass}: {opaque_order:?}");
+    }
 }
 
 /// The skin pass writes the arena's vertex streams, so it has to run before
@@ -1700,6 +3706,16 @@ fn the_shadow_atlas_is_sixteen_bit_and_the_camera_depth_is_not() {
         gi_gather: 0,
         upscaling: Upscaling::Native,
         vendor_resolve: false,
+        deferred: false,
+        sun_shadow_mask: false,
+        decals: false,
+        decal_materials: false,
+        deferred_prepass: false,
+        deferred_flagged: false,
+        detail_depth: false,
+        deferred_msaa: false,
+        smaa: false,
+        smaa_temporal: false,
     })
     .unwrap();
 
@@ -1750,6 +3766,16 @@ fn reference_config(msaa: bool, presents: bool) -> FrameConfig {
         gi_gather: 0,
         upscaling: Upscaling::Native,
         vendor_resolve: false,
+        deferred: false,
+        sun_shadow_mask: false,
+        decals: false,
+        decal_materials: false,
+        deferred_prepass: false,
+        deferred_flagged: false,
+        detail_depth: false,
+        deferred_msaa: false,
+        smaa: false,
+        smaa_temporal: false,
     }
 }
 
@@ -1935,6 +3961,16 @@ fn an_empty_selection_runs_no_outline_and_no_gizmo() {
         gi_gather: 0,
         upscaling: Upscaling::Native,
         vendor_resolve: false,
+        deferred: false,
+        sun_shadow_mask: false,
+        decals: false,
+        decal_materials: false,
+        deferred_prepass: false,
+        deferred_flagged: false,
+        detail_depth: false,
+        deferred_msaa: false,
+        smaa: false,
+        smaa_temporal: false,
     };
     let passes = |outline, gizmo| {
         let frame = declare(config(outline, gizmo)).unwrap();
@@ -2008,6 +4044,16 @@ fn the_taa_history_leaves_the_frame_where_the_next_one_expects_it() {
         gi_gather: 0,
         upscaling: Upscaling::Native,
         vendor_resolve: false,
+        deferred: false,
+        sun_shadow_mask: false,
+        decals: false,
+        decal_materials: false,
+        deferred_prepass: false,
+        deferred_flagged: false,
+        detail_depth: false,
+        deferred_msaa: false,
+        smaa: false,
+        smaa_temporal: false,
     })
     .unwrap();
 
@@ -2030,6 +4076,99 @@ fn the_taa_history_leaves_the_frame_where_the_next_one_expects_it() {
         })
         .collect();
     assert!(closing.is_empty(), "{closing:?}");
+}
+
+/// SMAA 4x ping-pongs this frame's S2x with the last one's, and the speed
+/// beside it, as TAA ping-pongs its history: the allocation written as
+/// `smaa_color` is read as `smaa_history` next frame, so each has to leave in
+/// the layout its twin enters in, and the two halves of each pair have to be
+/// one shape. The resolve reads this frame's S2x after the blend writes it,
+/// the history and the motion, and writes this frame's speed and the
+/// picture the tonemap decodes.
+#[test]
+fn the_smaa_history_leaves_the_frame_where_the_next_one_expects_it() {
+    use orrin_core::gfx::graph::Access;
+    let frame = declare(FrameConfig {
+        deferred: true,
+        deferred_msaa: true,
+        taa: false,
+        smaa: true,
+        smaa_temporal: true,
+        transparency: true,
+        refraction: true,
+        ..reference_config(false, true)
+    })
+    .unwrap();
+    let graph = &frame.graph;
+    assert!(graph.culled().is_empty(), "{graph}");
+    let plan = format!("{graph}");
+    assert!(
+        plan.contains("smaa_color General->ShaderReadOnlyOptimal"),
+        "the S2x must be read sampled by the resolve:\n{plan}",
+    );
+    // The speed and the distance are written last, so the frame closes them
+    // into the layout their twins enter in; nothing else of the pairs is
+    // moved at the close.
+    let closing: Vec<_> = graph
+        .final_barriers()
+        .iter()
+        .filter(|barrier| graph.resource_name(barrier.resource).starts_with("smaa_"))
+        .map(|barrier| (graph.resource_name(barrier.resource), barrier.new_layout))
+        .collect();
+    let read = orrin_core::gfx::graph::ImageLayout::ShaderReadOnlyOptimal;
+    assert_eq!(closing, [("smaa_speed", read), ("smaa_depth", read)]);
+    let imported = |name: &str| {
+        graph
+            .imported_images()
+            .find(|(id, _)| graph.resource_name(*id) == name)
+            .map(|(_, desc)| *desc)
+            .unwrap_or_else(|| panic!("{name} is not imported"))
+    };
+    assert_eq!(imported("smaa_color"), imported("smaa_history"));
+    assert_eq!(imported("smaa_speed"), imported("smaa_speed_history"));
+    assert_eq!(imported("smaa_speed").format, Format::R8Unorm);
+    assert_eq!(imported("smaa_depth"), imported("smaa_depth_history"));
+    assert_eq!(imported("smaa_depth").format, Format::Rg16Float);
+
+    let order: Vec<&str> = graph
+        .order()
+        .iter()
+        .map(|&pass| graph.pass_name(pass))
+        .collect();
+    let at = |name: &str| order.iter().position(|&pass| pass == name).unwrap();
+    assert!(at("smaa_blend") < at("tssmaa_resolve") && at("tssmaa_resolve") < at("tonemap"));
+    let smaa = frame.ids.smaa.unwrap();
+    let temporal = smaa.temporal.unwrap();
+    let prepass = frame.ids.prepass.unwrap();
+    let mut resolve = graph.accesses(graph.order()[at("tssmaa_resolve")]).to_vec();
+    let mut expected = vec![
+        (smaa.color, Access::Sampled),
+        (temporal.history, Access::Sampled),
+        (temporal.speed_history, Access::Sampled),
+        (temporal.depth_history, Access::Sampled),
+        (prepass.velocity, Access::Sampled),
+        (prepass.depth, Access::Sampled),
+        (
+            frame.ids.gbuffer.unwrap().msaa.unwrap().depth,
+            Access::Sampled,
+        ),
+        (frame.ids.transparency.unwrap().reveal, Access::Sampled),
+        (frame.ids.refraction.unwrap().accum, Access::Sampled),
+        (temporal.speed, Access::StorageWrite),
+        (temporal.depth, Access::StorageWrite),
+        (temporal.output, Access::StorageWrite),
+    ];
+    let key = |&(id, _): &(orrin_core::gfx::graph::ResourceId, Access)| format!("{id:?}");
+    resolve.sort_by_key(key);
+    expected.sort_by_key(key);
+    assert_eq!(resolve, expected);
+    assert_eq!(
+        graph.accesses(graph.order()[at("tonemap")]),
+        [
+            (temporal.output, Access::Sampled),
+            (frame.ids.swapchain_color, Access::ColorAttachment),
+        ]
+    );
 }
 
 /// The froxel fog ping-pongs two volumes exactly as TAA ping-pongs two images,
@@ -2078,6 +4217,16 @@ fn the_fog_history_leaves_the_frame_where_the_next_one_expects_it() {
         gi_gather: 0,
         upscaling: Upscaling::Native,
         vendor_resolve: false,
+        deferred: false,
+        sun_shadow_mask: false,
+        decals: false,
+        decal_materials: false,
+        deferred_prepass: false,
+        deferred_flagged: false,
+        detail_depth: false,
+        deferred_msaa: false,
+        smaa: false,
+        smaa_temporal: false,
     })
     .unwrap();
 
@@ -2144,6 +4293,16 @@ fn the_fog_volume_is_built_after_the_cascades_and_before_anything_shades() {
         gi_gather: 0,
         upscaling: Upscaling::Native,
         vendor_resolve: false,
+        deferred: false,
+        sun_shadow_mask: false,
+        decals: false,
+        decal_materials: false,
+        deferred_prepass: false,
+        deferred_flagged: false,
+        detail_depth: false,
+        deferred_msaa: false,
+        smaa: false,
+        smaa_temporal: false,
     })
     .unwrap();
 
@@ -2219,6 +4378,16 @@ fn transparency_composites_after_the_reflections_and_before_the_resolve() {
         gi_gather: 0,
         upscaling: Upscaling::Native,
         vendor_resolve: false,
+        deferred: false,
+        sun_shadow_mask: false,
+        decals: false,
+        decal_materials: false,
+        deferred_prepass: false,
+        deferred_flagged: false,
+        detail_depth: false,
+        deferred_msaa: false,
+        smaa: false,
+        smaa_temporal: false,
     })
     .unwrap();
 
@@ -2281,6 +4450,16 @@ fn the_gizmo_draws_over_the_tonemap() {
         gi_gather: 0,
         upscaling: Upscaling::Native,
         vendor_resolve: false,
+        deferred: false,
+        sun_shadow_mask: false,
+        decals: false,
+        decal_materials: false,
+        deferred_prepass: false,
+        deferred_flagged: false,
+        detail_depth: false,
+        deferred_msaa: false,
+        smaa: false,
+        smaa_temporal: false,
     };
     for async_compute in [false, true] {
         let frame = declare(config(true, async_compute)).unwrap();
@@ -2393,6 +4572,16 @@ fn the_selection_outline_is_masked_then_drawn_under_the_gizmo() {
         gi_gather: 0,
         upscaling: Upscaling::Native,
         vendor_resolve: false,
+        deferred: false,
+        sun_shadow_mask: false,
+        decals: false,
+        decal_materials: false,
+        deferred_prepass: false,
+        deferred_flagged: false,
+        detail_depth: false,
+        deferred_msaa: false,
+        smaa: false,
+        smaa_temporal: false,
     };
     let frame = declare(config(true)).unwrap();
     let order: Vec<&str> = frame
@@ -2475,6 +4664,16 @@ fn transparency_attaches_the_prepass_depth_read_only() {
         gi_gather: 0,
         upscaling: Upscaling::Native,
         vendor_resolve: false,
+        deferred: false,
+        sun_shadow_mask: false,
+        decals: false,
+        decal_materials: false,
+        deferred_prepass: false,
+        deferred_flagged: false,
+        detail_depth: false,
+        deferred_msaa: false,
+        smaa: false,
+        smaa_temporal: false,
     })
     .unwrap();
 
@@ -2549,6 +4748,16 @@ fn the_diffusion_replaces_the_frame_the_forward_pass_withheld_light_from() {
         gi_gather: 0,
         upscaling: Upscaling::Native,
         vendor_resolve: false,
+        deferred: false,
+        sun_shadow_mask: false,
+        decals: false,
+        decal_materials: false,
+        deferred_prepass: false,
+        deferred_flagged: false,
+        detail_depth: false,
+        deferred_msaa: false,
+        smaa: false,
+        smaa_temporal: false,
     };
 
     let plan = format!("{}", declare(base).unwrap().graph);
@@ -2661,6 +4870,16 @@ fn refraction_composites_after_the_transparency_and_before_the_resolve() {
         gi_gather: 0,
         upscaling: Upscaling::Native,
         vendor_resolve: false,
+        deferred: false,
+        sun_shadow_mask: false,
+        decals: false,
+        decal_materials: false,
+        deferred_prepass: false,
+        deferred_flagged: false,
+        detail_depth: false,
+        deferred_msaa: false,
+        smaa: false,
+        smaa_temporal: false,
     })
     .unwrap();
 
@@ -2736,6 +4955,16 @@ fn refraction_attaches_the_prepass_depth_read_only() {
         gi_gather: 0,
         upscaling: Upscaling::Native,
         vendor_resolve: false,
+        deferred: false,
+        sun_shadow_mask: false,
+        decals: false,
+        decal_materials: false,
+        deferred_prepass: false,
+        deferred_flagged: false,
+        detail_depth: false,
+        deferred_msaa: false,
+        smaa: false,
+        smaa_temporal: false,
     })
     .unwrap();
 
@@ -2802,6 +5031,16 @@ fn the_optical_chain_runs_lens_then_shutter_then_sensor() {
         gi_gather: 0,
         upscaling: Upscaling::Native,
         vendor_resolve: false,
+        deferred: false,
+        sun_shadow_mask: false,
+        decals: false,
+        decal_materials: false,
+        deferred_prepass: false,
+        deferred_flagged: false,
+        detail_depth: false,
+        deferred_msaa: false,
+        smaa: false,
+        smaa_temporal: false,
     })
     .unwrap();
 
@@ -2893,6 +5132,16 @@ fn any_single_consumer_keeps_the_geometry_prepass() {
         gi_gather: 0,
         upscaling: Upscaling::Native,
         vendor_resolve: false,
+        deferred: false,
+        sun_shadow_mask: false,
+        decals: false,
+        decal_materials: false,
+        deferred_prepass: false,
+        deferred_flagged: false,
+        detail_depth: false,
+        deferred_msaa: false,
+        smaa: false,
+        smaa_temporal: false,
     };
 
     let consumers: [Consumer; 10] = [
@@ -3002,6 +5251,16 @@ fn nothing_draws_before_the_cull_pass_has_filled_the_commands() {
         gi_gather: 0,
         upscaling: Upscaling::Native,
         vendor_resolve: false,
+        deferred: false,
+        sun_shadow_mask: false,
+        decals: false,
+        decal_materials: false,
+        deferred_prepass: false,
+        deferred_flagged: false,
+        detail_depth: false,
+        deferred_msaa: false,
+        smaa: false,
+        smaa_temporal: false,
     })
     .unwrap();
 
@@ -3652,6 +5911,16 @@ fn occlusion_base() -> FrameConfig {
         gi_gather: 0,
         upscaling: Upscaling::Native,
         vendor_resolve: false,
+        deferred: false,
+        sun_shadow_mask: false,
+        decals: false,
+        decal_materials: false,
+        deferred_prepass: false,
+        deferred_flagged: false,
+        detail_depth: false,
+        deferred_msaa: false,
+        smaa: false,
+        smaa_temporal: false,
     }
 }
 

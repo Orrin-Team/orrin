@@ -228,6 +228,7 @@ pub fn extract_geometry(world: &World, aspect: f32, out: &mut FrameGeometry) {
                 instance: entity.index(),
                 channels: lit.map_or(ALL_CHANNELS, |lit| lit.channels),
                 shadows: lit.map_or(ShadowCasting::Auto, |lit| lit.shadows),
+                always_prepass: lit.is_some_and(|lit| lit.always_prepass),
             });
 
             match mode {
@@ -1069,6 +1070,7 @@ pub fn extract_decals(world: &World, aspect: f32, out: &mut Vec<DecalInstance>) 
                     // facing the projector survives and the decal is invisible
                     // for a reason nobody would guess from the number.
                     angle_cos: decal.angle.clamp(1.0, 179.0).to_radians().cos(),
+                    material: decal.material,
                 },
                 decal.sort_order,
             ));

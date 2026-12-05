@@ -65,7 +65,8 @@
 //!
 //! **The time** is not in that buffer. `i.time` comes from a block every pass
 //! that runs the function uploads each frame anyway — `Lighting::params.y` for
-//! the forward family, `Frame::jitter.z` for the prepass — through a
+//! the forward family, `Frame::jitter.z` for the prepass and the basepass that
+//! binds its block — through a
 //! `surface_time()` each includer defines, as it defines `sample_tex`. The
 //! renderer reads [`SurfaceClock`] once a frame and writes that one value into
 //! both, which is what keeps the prepass cutting where the forward pass shades.
@@ -120,7 +121,10 @@
 //!
 //! **The artifact** ([`SurfaceArtifact`]) is what an exported game loads: the
 //! parameter table, every variant's SPIR-V and MSL with its binding map, and the
-//! [`SOURCES_HASH`](super::shaders::SOURCES_HASH) it was compiled against. Its
+//! [`SOURCES_HASH`](super::shaders::SOURCES_HASH) it was compiled against, with
+//! whether the function may write emission: the deferred path draws such a
+//! material as emissive content whatever its record says, and only the
+//! source can tell, so it is read there by the scan above and carried. Its
 //! encoding is hand-written, little-endian and length-prefixed, behind a magic, a
 //! format version and an xxh3-64 over the payload that decode checks before it
 //! reads a single field. That is what proves SPIR-V read back from disk is the

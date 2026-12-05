@@ -2,10 +2,11 @@
 //! every A/B pair, with the reasoning for each beside it.
 
 use glam::Vec3;
-use orrin_core::capture::{CaptureSettings, Floor};
+use orrin_core::capture::{CameraMotion, CaptureSettings, Floor};
 use orrin_core::scene::entities::SceneChoice;
 use orrin_core::scene::{
-    Camera, FogSettings, GiDebugView, GiGatherResolution, RayDebugView, ShadowDebugView, Upscaling,
+    Camera, FogSettings, GiDebugView, GiGatherResolution, RayDebugView, RenderPath,
+    ShadowDebugView, ToneCurve, Upscaling,
 };
 
 /// The warm-up of every capture the irradiance volumes light, of the half of
@@ -16,6 +17,43 @@ use orrin_core::scene::{
 /// exposure takes longer than any of that to come down to a room lit by one
 /// lamp, so a pair taken at two warm-ups is a pair at two exposures.
 const GI_FRAMES: u32 = 768;
+
+/// The camera carried sideways on the last four warm-up frames, so the
+/// history the last frame reads moved as it did.
+const TURN: CameraMotion = CameraMotion {
+    step: Vec3::new(0.5, 0.0, 0.0),
+    frames: 4,
+};
+
+/// The rig's own view, its target brought in to between the front sphere row
+/// and what stands behind it, turning round it: the spheres and the ground
+/// and cubes behind them slide apart at nearly one speed, some six pixels a
+/// frame between them, which the reference's change of speed cannot see.
+fn turning() -> CaptureSettings {
+    CaptureSettings {
+        render_path: RenderPath::Deferred,
+        camera: Some(Camera {
+            position: Vec3::new(0.0, 12.0, 22.0),
+            target: Vec3::new(0.0, 5.5, 10.1),
+            ..Camera::default()
+        }),
+        camera_motion: Some(TURN),
+        ..CaptureSettings::default()
+    }
+}
+
+/// [`turning`] four times as fast, so what is near the camera travels tens of
+/// pixels a frame and a 180° shutter streaks it ten and more.
+fn sweeping(motion_blur: bool) -> CaptureSettings {
+    CaptureSettings {
+        camera_motion: Some(CameraMotion {
+            step: Vec3::new(2.0, 0.0, 0.0),
+            frames: 4,
+        }),
+        motion_blur,
+        ..turning()
+    }
+}
 
 /// Where both fog captures stand, shared so the pair differs in one field.
 ///
@@ -30,6 +68,22 @@ fn fog_camera() -> Camera {
         position: Vec3::new(-20.0, 1.0, -4.0),
         target: Vec3::new(-11.0, 4.5, 4.0),
         ..Camera::default()
+    }
+}
+
+/// The fog captures' shared settings: one medium, camera and shadows, so
+/// every pair differs in the volume or the render path alone.
+fn fog_capture(volumetric: bool) -> CaptureSettings {
+    CaptureSettings {
+        shadows: true,
+        fog: Some(FogSettings {
+            density: 0.04,
+            height_falloff: 0.08,
+            volumetric,
+            ..FogSettings::default()
+        }),
+        camera: Some(fog_camera()),
+        ..CaptureSettings::default()
     }
 }
 
@@ -100,6 +154,203 @@ fn upscaled(upscaling: Upscaling) -> CaptureSettings {
     }
 }
 
+/// Close on the rig's row of optional lobes, along the scene camera's own
+/// bearing so each sphere is lit from the side `scene.png` shows it, with
+/// every light's shadow on: the transmitted lobe reads the far face's.
+fn lobe_row(render_path: RenderPath) -> CaptureSettings {
+    CaptureSettings {
+        extent: [2560, 1080],
+        shadows: true,
+        punctual_shadows: true,
+        render_path,
+        camera: Some(Camera {
+            position: Vec3::new(0.0, 7.0, 20.5),
+            target: Vec3::new(0.0, 6.0, 13.0),
+            ..Camera::default()
+        }),
+        ..CaptureSettings::default()
+    }
+}
+
+/// From inside the blue lamp's reach, by the rig's corner, toward the red lamp
+/// across the grid, whose reach it is outside of.
+fn light_volumes(render_path: RenderPath) -> CaptureSettings {
+    CaptureSettings {
+        shadows: true,
+        punctual_shadows: true,
+        render_path,
+        camera: Some(Camera {
+            position: Vec3::new(5.5, 1.8, 6.5),
+            target: Vec3::new(-4.0, 0.5, -4.0),
+            ..Camera::default()
+        }),
+        ..CaptureSettings::default()
+    }
+}
+
+/// From the middle of the grid down into the red lamp's pool, with the lamp in
+/// the second light channel alone and every other cube in the first alone.
+fn restricted_lamp(render_path: RenderPath) -> CaptureSettings {
+    CaptureSettings {
+        restricted_lamp: true,
+        camera: Some(Camera {
+            position: Vec3::new(0.0, 2.5, 0.0),
+            target: Vec3::new(-5.0, 0.0, -5.0),
+            ..Camera::default()
+        }),
+        ..light_volumes(render_path)
+    }
+}
+
+/// `deferred-zoom-shadow-edges`.
+fn zoom_shadow_edges() -> CaptureSettings {
+    CaptureSettings {
+        shadows: true,
+        punctual_shadows: true,
+        render_path: RenderPath::Deferred,
+        camera: Some(Camera {
+            position: Vec3::new(-4.0, 1.6, 5.2),
+            target: Vec3::new(-4.0, -0.5, 3.9),
+            ..Camera::default()
+        }),
+        ..CaptureSettings::default()
+    }
+}
+
+/// `settings` with the leaf cards glowing.
+fn glowing(settings: CaptureSettings) -> CaptureSettings {
+    CaptureSettings {
+        glowing_leaves: true,
+        ..settings
+    }
+}
+
+/// `settings` with the deferred path's G-buffer at two samples.
+fn two_samples(settings: CaptureSettings) -> CaptureSettings {
+    CaptureSettings {
+        deferred: orrin_core::scene::DeferredSettings {
+            msaa: true,
+            ..settings.deferred
+        },
+        ..settings
+    }
+}
+
+/// `settings` at two samples, each tone-mapped apart and resolved by SMAA S2x
+/// in place of the temporal resolve, whatever `taa` asks.
+fn separated(settings: CaptureSettings) -> CaptureSettings {
+    let settings = two_samples(settings);
+    CaptureSettings {
+        deferred: orrin_core::scene::DeferredSettings {
+            resolve: orrin_core::scene::DeferredResolve::Smaa,
+            ..settings.deferred
+        },
+        ..settings
+    }
+}
+
+/// `settings` displayed through the Gran Turismo curve in place of ACES.
+fn gran_turismo(settings: CaptureSettings) -> CaptureSettings {
+    CaptureSettings {
+        tone_curve: Some(ToneCurve::GranTurismo),
+        ..settings
+    }
+}
+
+/// `restricted-lamp` two stops brighter, so the red lamp's pool and the sky
+/// reach the curves' shoulders.
+fn bright_lamp(curve: ToneCurve) -> CaptureSettings {
+    CaptureSettings {
+        tone_curve: Some(curve),
+        exposure_compensation: 2.0,
+        ..restricted_lamp(RenderPath::ForwardPlus)
+    }
+}
+
+/// `settings` resolved by SMAA 4x: S2x over a two-phase jitter, each frame
+/// blended with the last.
+fn four_x(settings: CaptureSettings) -> CaptureSettings {
+    let settings = separated(settings);
+    CaptureSettings {
+        deferred: orrin_core::scene::DeferredSettings {
+            resolve: orrin_core::scene::DeferredResolve::Smaa4x,
+            ..settings.deferred
+        },
+        ..settings
+    }
+}
+
+/// Through the middle pane of the rig's three, close, at the cubes and the
+/// sphere rows behind it: silhouettes under blended glass.
+fn zoom_glass() -> CaptureSettings {
+    CaptureSettings {
+        render_path: RenderPath::Deferred,
+        camera: Some(Camera {
+            position: Vec3::new(1.5, 2.2, 11.0),
+            target: Vec3::new(-0.5, 1.2, 3.0),
+            ..Camera::default()
+        }),
+        ..CaptureSettings::default()
+    }
+}
+
+/// Down onto the brushed sphere of the lobe row from four metres, the lens's
+/// focus, through a long lens, so the cube grid fifteen metres behind it is a
+/// few pixels out of focus: the default lens at the scene's own field of view
+/// blurs less than a pixel anywhere in the rig.
+fn zoom_dof() -> CaptureSettings {
+    CaptureSettings {
+        render_path: RenderPath::Deferred,
+        dof: true,
+        camera: Some(Camera {
+            position: Vec3::new(-2.9, 8.0, 16.5),
+            target: Vec3::new(-2.9, 6.0, 13.0),
+            fov_y: 20f32.to_radians(),
+            ..Camera::default()
+        }),
+        ..CaptureSettings::default()
+    }
+}
+
+/// Close on a stand of leaf cards from below, so their edges cross the sky,
+/// with the temporal resolve off; the forward one at its four samples.
+fn foliage_cutouts(render_path: RenderPath) -> CaptureSettings {
+    CaptureSettings {
+        camera: Some(Camera {
+            position: Vec3::new(-13.5, 1.2, 10.0),
+            target: Vec3::new(-10.6, 2.6, 6.0),
+            ..Camera::default()
+        }),
+        render_path,
+        taa: false,
+        msaa: render_path == RenderPath::ForwardPlus,
+        ..CaptureSettings::default()
+    }
+}
+
+/// Close on the parallax wall and nearly face on, under a sun turned to travel
+/// almost along it, down and across: about 72 degrees off its normal, so a
+/// block's upper and side edges would shadow the joints below and beside them.
+/// The wall's decal is taken off as `zoom-parallax` takes it off.
+fn parallax_raking(render_path: RenderPath, detail_depth: bool) -> CaptureSettings {
+    CaptureSettings {
+        shadows: true,
+        decals: false,
+        render_path,
+        deferred: orrin_core::scene::DeferredSettings {
+            detail_depth,
+            ..CaptureSettings::default().deferred
+        },
+        sun_direction: Some(Vec3::new(-0.64, -0.77, -0.04)),
+        camera: Some(Camera {
+            position: Vec3::new(1.04, 0.85, -11.72),
+            target: Vec3::new(0.0, 0.6, -13.0),
+            ..Camera::default()
+        }),
+        ..CaptureSettings::default()
+    }
+}
+
 /// Into the rooms scene's closed room, toward the thin wall, and into the
 /// room lit by its panel, from a corner; and down onto the red block on its
 /// white sheet in the courtyard, from the sunlit side.
@@ -152,6 +403,252 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
     #[cfg_attr(not(any(feature = "fsr", feature = "dlss")), allow(unused_mut))]
     let mut captures = vec![
         ("scene", CaptureSettings::default()),
+        // Through the Gran Turismo curve, held against `scene.png` from the
+        // same build at the same exposure: darker through the midtones, about
+        // 0.6 of a stop at mid-grey, which is the two curves and not a fault,
+        // with the specular highlights and the white cubes clipping much as
+        // they did.
+        ("scene-gt", gran_turismo(CaptureSettings::default())),
+        // The scene through the deferred path, held against `scene.png`: lit
+        // from the G-buffer a shading model at a time, composited with the
+        // forward pass's fog, and the sky drawn after it over the pixels no
+        // surface wrote. The pair should match everywhere — the sky, the haze
+        // on the far walls, the exposure both are metered at, and the coat,
+        // sheen, brushed and scattering spheres and the leaf cards, each lit
+        // by its own model from its material's constants and the scattering
+        // ones diffused. Only a lobe map would differ, and no object in the
+        // rig carries one (`vulkan::deferred` says what the ID-based lighting
+        // drops). A surface brighter or darker is the lighting's arithmetic, a speckle
+        // or hole is a pixel no model's stencil caught, and a fringe of sky
+        // round a silhouette is the sky's stencil test. Glass and the blended
+        // queue draw after the sky as they do after the forward pass.
+        (
+            "deferred",
+            CaptureSettings {
+                render_path: RenderPath::Deferred,
+                ..CaptureSettings::default()
+            },
+        ),
+        // The same at two samples, every sample lit and the two averaged:
+        // against `deferred.png` the inside of every surface should match to
+        // a bit or two, and a silhouette steps through three levels where one
+        // sample has two.
+        (
+            "deferred-msaa",
+            CaptureSettings {
+                render_path: RenderPath::Deferred,
+                deferred: orrin_core::scene::DeferredSettings {
+                    msaa: true,
+                    ..CaptureSettings::default().deferred
+                },
+                ..CaptureSettings::default()
+            },
+        ),
+        // That pair with the temporal resolve off, so what the two differ in
+        // is the samples alone, not the history they were averaged into.
+        // Both scenes with every material's emission, coat and anisotropy
+        // taken off, so the deferred frame has no flagged content and its
+        // lighting clears the emissive target: against each other, they
+        // should differ as `scene.png` and `deferred.png` do, less the neon
+        // and the lobes.
+        (
+            "plain-materials",
+            CaptureSettings {
+                plain_materials: true,
+                ..CaptureSettings::default()
+            },
+        ),
+        (
+            "deferred-plain-materials",
+            CaptureSettings {
+                plain_materials: true,
+                render_path: RenderPath::Deferred,
+                ..CaptureSettings::default()
+            },
+        ),
+        // And with the decals off too: a deferred frame with neither, whose
+        // second normal nothing writes or reads.
+        (
+            "plain-materials-no-decals",
+            CaptureSettings {
+                plain_materials: true,
+                decals: false,
+                ..CaptureSettings::default()
+            },
+        ),
+        (
+            "deferred-plain-materials-no-decals",
+            CaptureSettings {
+                plain_materials: true,
+                decals: false,
+                render_path: RenderPath::Deferred,
+                ..CaptureSettings::default()
+            },
+        ),
+        (
+            "deferred-taa-off",
+            CaptureSettings {
+                render_path: RenderPath::Deferred,
+                taa: false,
+                ..CaptureSettings::default()
+            },
+        ),
+        (
+            "deferred-msaa-taa-off",
+            CaptureSettings {
+                render_path: RenderPath::Deferred,
+                taa: false,
+                deferred: orrin_core::scene::DeferredSettings {
+                    msaa: true,
+                    ..CaptureSettings::default().deferred
+                },
+                ..CaptureSettings::default()
+            },
+        ),
+        // `deferred-msaa-taa-off` with every pixel whose two samples are
+        // different surfaces painted magenta: the pixels whose two samples
+        // need lighting apart, and no others.
+        (
+            "deferred-msaa-edges",
+            CaptureSettings {
+                render_path: RenderPath::Deferred,
+                taa: false,
+                deferred: orrin_core::scene::DeferredSettings {
+                    msaa: true,
+                    ..CaptureSettings::default().deferred
+                },
+                deferred_edges_view: true,
+                ..CaptureSettings::default()
+            },
+        ),
+        // `deferred-msaa-taa-off` resolved by SMAA S2x, each sample
+        // tone-mapped apart and blended along the edges SMAA finds in it, the
+        // temporal resolve off because SMAA replaces it although `taa` asks for
+        // it. Held against that, `deferred-taa-off`, `msaa.png` and
+        // `scene.png`: silhouettes smoother than the plain two samples, nearer
+        // forward's four, with no history to ghost; texture inside a surface as
+        // sharp as the average's.
+        (
+            "deferred-smaa-s2x",
+            separated(CaptureSettings {
+                render_path: RenderPath::Deferred,
+                ..CaptureSettings::default()
+            }),
+        ),
+        // `deferred-smaa-s2x` over time, SMAA 4x: the last two of the warm-up's
+        // frames, one at each of the two jitters, blended, nothing moving.
+        // Held against that, `msaa.png` and `scene.png`: each silhouette
+        // resolved from four positions, smoother than S2x's two and near
+        // forward's four, with texture as sharp as S2x's rather than the
+        // temporal resolve's.
+        (
+            "deferred-smaa-4x",
+            four_x(CaptureSettings {
+                render_path: RenderPath::Deferred,
+                ..CaptureSettings::default()
+            }),
+        ),
+        // The two of them on the last frame of a turn, the front spheres
+        // sliding one way over the ground and cubes behind them as those
+        // slide the other. Held against each other: on what each sphere
+        // uncovers, 4x shows what S2x shows, with no echo of the sphere that
+        // was there a frame ago but for a pixel or two at its old edge;
+        // everywhere else, 4x's edges.
+        ("deferred-smaa-4x-moving", four_x(turning())),
+        ("deferred-smaa-s2x-moving", separated(turning())),
+        // `deferred-smaa-4x` through the Gran Turismo curve, which the
+        // separation applies to each sample: the same edges as that, and the
+        // same tonal shift as `scene-gt` against `scene`. An edge that steps
+        // as it did before the separation is a sample displayed through ACES.
+        (
+            "deferred-smaa-4x-gt",
+            gran_turismo(four_x(CaptureSettings {
+                render_path: RenderPath::Deferred,
+                ..CaptureSettings::default()
+            })),
+        ),
+        // Its first sample's edges, red on a pixel's left and green on its
+        // top, over its colour dimmed: every silhouette outlined, the bright
+        // sky's and the shadowed ground's alike, and the textures' insides
+        // mostly dark.
+        (
+            "deferred-smaa-edges",
+            CaptureSettings {
+                smaa_view: orrin_core::gfx::vulkan::SmaaView::Edges,
+                ..separated(CaptureSettings {
+                    render_path: RenderPath::Deferred,
+                    ..CaptureSettings::default()
+                })
+            },
+        ),
+        // And its blending weights: red for the horizontal edges' areas, green
+        // for the vertical ones', bright along a silhouette's long runs.
+        (
+            "deferred-smaa-weights",
+            CaptureSettings {
+                smaa_view: orrin_core::gfx::vulkan::SmaaView::Weights,
+                ..separated(CaptureSettings {
+                    render_path: RenderPath::Deferred,
+                    ..CaptureSettings::default()
+                })
+            },
+        ),
+        // The lens over the deferred frame, averaged and resolved by SMAA, on
+        // a sphere in focus against the cube grid defocused behind it: the
+        // grid's silhouettes are as soft in the second as in the first, each
+        // sample's difference from its pixel blurred as the pixel was rather
+        // than left as a sharp fringe over the blur, and the sphere's rim,
+        // in focus, has SMAA's edge.
+        (
+            "deferred-msaa-zoom-dof-taa-off",
+            two_samples(CaptureSettings {
+                taa: false,
+                ..zoom_dof()
+            }),
+        ),
+        ("deferred-smaa-zoom-dof", separated(zoom_dof())),
+        // The shutter over it. Nothing moves in a capture, so the gather keeps
+        // every pixel's own colour and this is `deferred-smaa-s2x` to the bit:
+        // what it proves is that a still frame's shutter leaves the samples
+        // alone.
+        (
+            "deferred-smaa-motion-blur",
+            separated(CaptureSettings {
+                render_path: RenderPath::Deferred,
+                motion_blur: true,
+                ..CaptureSettings::default()
+            }),
+        ),
+        // The shutter on the last frame of a fast turn, after SMAA 4x, held
+        // against the same turn with it closed: near surfaces streaked along
+        // the turn with no grain, what lies past the shutter's depth limit and
+        // the sky as sharp as in the second, and a streaked silhouette
+        // smearing over what is sharp behind it.
+        (
+            "deferred-smaa-4x-motion-blur-moving",
+            four_x(sweeping(true)),
+        ),
+        ("deferred-smaa-4x-sweeping", four_x(sweeping(false))),
+        // The same turn through the averaged frame and the temporal resolve,
+        // where the shutter is the HDR chain's gather: every surface and the
+        // sky streaked, dithered along each streak.
+        (
+            "deferred-msaa-motion-blur-moving",
+            two_samples(sweeping(true)),
+        ),
+        // Silhouettes seen through blended glass, averaged and resolved by
+        // SMAA: the second's edges under the pane step as much less as the
+        // glass lets through, so no edge there is brighter or darker than the
+        // pane over its neighbours, and the pane's own outline, which is no
+        // geometric edge, is still found by colour.
+        (
+            "deferred-msaa-zoom-glass-taa-off",
+            two_samples(CaptureSettings {
+                taa: false,
+                ..zoom_glass()
+            }),
+        ),
+        ("deferred-smaa-zoom-glass", separated(zoom_glass())),
         // Five figures posed partway between their walk and their run, each
         // casting onto the ground, and the same five in their bind pose: the
         // second draws through the static path, so the pair is the skin pass,
@@ -171,6 +668,21 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
                 scene: SceneChoice::Animation,
                 shadows: true,
                 bind_pose: true,
+                ..CaptureSettings::default()
+            },
+        ),
+        // The posed figures through the deferred path, against `animation.png`,
+        // which it should match throughout, sky and exposure included: the
+        // basepass reads the skinned arena and last frame's pose as the prepass
+        // does, so a figure missing, or one smeared, is the basepass drawing
+        // the bind pose or writing the wrong motion. The figures' shadows on
+        // the ground are the deferred lighting's sun lookup.
+        (
+            "deferred-animation",
+            CaptureSettings {
+                scene: SceneChoice::Animation,
+                shadows: true,
+                render_path: RenderPath::Deferred,
                 ..CaptureSettings::default()
             },
         ),
@@ -234,6 +746,19 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
                 ..CaptureSettings::default()
             },
         ),
+        // The same through the deferred path, against `deferred.png`: there
+        // the decals are a node of their own, which this frame does not
+        // declare, so the difference is every decal and that node. Its
+        // basepass writes the draft's four targets, without the second
+        // normal only the decals read of an unflagged surface.
+        (
+            "deferred-no-decals",
+            CaptureSettings {
+                decals: false,
+                render_path: RenderPath::Deferred,
+                ..CaptureSettings::default()
+            },
+        ),
         // Close on the ground decals and the foliage behind them, because both
         // features live in the pixels and neither survives the demo camera's
         // distance. Three things are legible only from here. The crater's rim is
@@ -253,6 +778,111 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
                 }),
                 ..CaptureSettings::default()
             },
+        ),
+        // The same through the deferred path, against `zoom-decals-foliage.png`,
+        // where the decals are boxes blended into the G-buffer after the
+        // basepass (`vulkan::gbuffer`). The crater's colour, its rim lit on one
+        // side and dark on the other, and the highlight across it should match;
+        // a decal edge that is ragged or haloed is the box test or the texture's
+        // gradients from the depth, and a stamp running up a cube, or a bright
+        // line on the ground along its foot, is the angle fade, which is taken
+        // from the basepass's normal in the second normal here. The leaf cards
+        // are one sample, so their edges are harder than forward's.
+        (
+            "deferred-zoom-decals-foliage",
+            CaptureSettings {
+                camera: Some(Camera {
+                    position: Vec3::new(-16.5, 3.2, 15.5),
+                    target: Vec3::new(-10.5, 0.4, 5.5),
+                    ..Camera::default()
+                }),
+                render_path: RenderPath::Deferred,
+                ..CaptureSettings::default()
+            },
+        ),
+        // The same with every decal naming a clear-coated material, against
+        // `deferred-zoom-decals-foliage.png`, from which it differs in that
+        // alone: where a crater covers half or more, the ground becomes the
+        // coat, so the sky's sharp reflection lies over the stamp and stops at
+        // a hard edge. A reflection that fades with the stamp's alpha is the
+        // id blended; a coat that is black or speckled is its second normal
+        // left unwritten.
+        (
+            "deferred-zoom-decal-material",
+            CaptureSettings {
+                camera: Some(Camera {
+                    position: Vec3::new(-16.5, 3.2, 15.5),
+                    target: Vec3::new(-10.5, 0.4, 5.5),
+                    ..Camera::default()
+                }),
+                render_path: RenderPath::Deferred,
+                decal_material: true,
+                ..CaptureSettings::default()
+            },
+        ),
+        // Both at two samples, against their single-sample twins. Each decal
+        // is tested a sample at a time, so where a cube or a leaf stands over
+        // a crater the ground's sample beside the silhouette is stamped as the
+        // ground round it is: a bright or bare line along that edge is a
+        // sample the box test kept to the other's answer. The leaf cards spend
+        // their two samples on their coverage, so their edges step through
+        // three levels where one sample had two.
+        (
+            "deferred-msaa-zoom-decals-foliage",
+            two_samples(CaptureSettings {
+                camera: Some(Camera {
+                    position: Vec3::new(-16.5, 3.2, 15.5),
+                    target: Vec3::new(-10.5, 0.4, 5.5),
+                    ..Camera::default()
+                }),
+                render_path: RenderPath::Deferred,
+                ..CaptureSettings::default()
+            }),
+        ),
+        (
+            "deferred-msaa-zoom-decal-material",
+            two_samples(CaptureSettings {
+                camera: Some(Camera {
+                    position: Vec3::new(-16.5, 3.2, 15.5),
+                    target: Vec3::new(-10.5, 0.4, 5.5),
+                    ..Camera::default()
+                }),
+                render_path: RenderPath::Deferred,
+                decal_material: true,
+                ..CaptureSettings::default()
+            }),
+        ),
+        // Close on the leaf cards against the sky with the temporal resolve
+        // off, so a cutout's edge is the samples alone: forward's four spent
+        // by alpha to coverage, the deferred path's one cut by its test, and
+        // its two spent by coverage as forward spends four.
+        (
+            "zoom-foliage-cutouts",
+            foliage_cutouts(RenderPath::ForwardPlus),
+        ),
+        (
+            "deferred-zoom-foliage-cutouts",
+            foliage_cutouts(RenderPath::Deferred),
+        ),
+        (
+            "deferred-msaa-zoom-foliage-cutouts",
+            two_samples(foliage_cutouts(RenderPath::Deferred)),
+        ),
+        // The same cards glowing green, so they are emissive cutouts, which
+        // the deferred path draws after the rest of the G-buffer rather than
+        // among it: against the forward one, the cards and their edges should
+        // differ as the plain three do, and by nothing more.
+        (
+            "zoom-foliage-cutouts-glowing",
+            glowing(foliage_cutouts(RenderPath::ForwardPlus)),
+        ),
+        (
+            "deferred-zoom-foliage-cutouts-glowing",
+            glowing(foliage_cutouts(RenderPath::Deferred)),
+        ),
+        (
+            "deferred-msaa-zoom-foliage-cutouts-glowing",
+            glowing(two_samples(foliage_cutouts(RenderPath::Deferred))),
         ),
         // The only place the cutout's *caster* pipeline is visible. A leaf card
         // is a quad, so with the plain depth-only pipeline it casts the shadow of
@@ -287,6 +917,21 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
                 ..CaptureSettings::default()
             },
         ),
+        // Every light's shadow through the deferred path, against
+        // `shadows.png`, which it should match throughout: the
+        // lighting reconstructs each pixel's position from the resolved depth,
+        // so a shadow that moved, swam or lost its soft edge is that position
+        // or the plane the sun's search measures from, and a lamp's shadow
+        // missing is its atlas lookup.
+        (
+            "deferred-shadows",
+            CaptureSettings {
+                shadows: true,
+                punctual_shadows: true,
+                render_path: RenderPath::Deferred,
+                ..CaptureSettings::default()
+            },
+        ),
         // The same lights from two metres above a gap between four cubes, where
         // a centimetre of floor is three pixels and the filter is what is on
         // screen: the width of each penumbra, whether its edge shows the map's
@@ -302,6 +947,135 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
                     ..Camera::default()
                 }),
                 ..CaptureSettings::default()
+            },
+        ),
+        // The same edges through the deferred path, against
+        // `zoom-shadow-edges.png`, which it should match: close enough that a
+        // penumbra's width, a cube's contact and a lamp's falloff are each many
+        // pixels, so a reconstructed position or plane that is off shows as an
+        // edge that moved or widened. No sky is in frame, so the exposure is
+        // the floor's in both.
+        ("deferred-zoom-shadow-edges", zoom_shadow_edges()),
+        // The same at two samples, against `deferred-zoom-shadow-edges.png`:
+        // the same penumbrae, every lamp's shadow looked up per sample, and
+        // each cube's silhouette over the floor smooth, each sample in its own
+        // sun shadow.
+        (
+            "deferred-msaa-zoom-shadow-edges",
+            two_samples(zoom_shadow_edges()),
+        ),
+        // The lobe row from a few metres, through each path: left to right the
+        // clear coat, the velvet's sheen, the brushed metal's stretched
+        // highlight, the two glass spheres, and the marble and the wax, which
+        // scatter. The deferred one lights each opaque sphere by its own
+        // shading model from the material's constants, so the pair should
+        // match on all five; none of them has a lobe map for the ID-based
+        // lighting to drop. The glass draws after both paths' opaque light.
+        ("zoom-lobes", lobe_row(RenderPath::ForwardPlus)),
+        ("deferred-zoom-lobes", lobe_row(RenderPath::Deferred)),
+        // At two samples, each sphere lit a sample at a time by its own model:
+        // against `deferred-zoom-lobes.png` the same inside and smoother
+        // round, the marble and the wax diffused as there. A scattering
+        // sphere flatter or harder at its terminator is the wrap and the
+        // blur applied together or neither; a dark or bright rim round it is
+        // a silhouette sample that took the diffusion of the other.
+        (
+            "deferred-msaa-zoom-lobes",
+            two_samples(lobe_row(RenderPath::Deferred)),
+        ),
+        // That pair with the temporal resolve off, so the silhouettes are the
+        // samples alone.
+        (
+            "deferred-zoom-lobes-taa-off",
+            CaptureSettings {
+                taa: false,
+                ..lobe_row(RenderPath::Deferred)
+            },
+        ),
+        (
+            "deferred-msaa-zoom-lobes-taa-off",
+            two_samples(CaptureSettings {
+                taa: false,
+                ..lobe_row(RenderPath::Deferred)
+            }),
+        ),
+        // Resolved by SMAA, against that: the cube grid's silhouettes
+        // refracted through the crystal and the frosted spheres carry no
+        // sample of their own, since the refraction covers them, and SMAA
+        // smooths them by colour as it does the opaque spheres' rims.
+        (
+            "deferred-smaa-zoom-lobes",
+            separated(lobe_row(RenderPath::Deferred)),
+        ),
+        // Each lamp through a stencil volume of its own in the deferred one,
+        // held against the forward one, which it should match: the camera
+        // stands inside the blue lamp's reach, so that lamp's volume is cut by
+        // the near plane, and looks at the red lamp's pool and the cubes'
+        // shadows in it from outside its reach, with the green lamp's and the
+        // spot's edges in frame. The blue light on the floor at the bottom of
+        // the frame vanishing is the camera-inside case counted wrongly; a
+        // pool cut off by a hard-edged disc or rectangle where forward fades
+        // out is a volume or a scissor that clips the light's reach; a lamp
+        // missing everywhere is its faces' counts swapped.
+        ("light-volumes", light_volumes(RenderPath::ForwardPlus)),
+        (
+            "deferred-light-volumes",
+            light_volumes(RenderPath::Deferred),
+        ),
+        // The volumes counted a sample at a time, against
+        // `deferred-light-volumes.png`: the same pools, and a cube's edge in
+        // one smooth where a sample in front and one behind it are counted
+        // apart. A dark or bright seam along an edge is a sample the stencil
+        // counted as the other's.
+        (
+            "deferred-msaa-light-volumes",
+            two_samples(light_volumes(RenderPath::Deferred)),
+        ),
+        // The red lamp lighting only the objects in its one channel: the floor
+        // and every other cube in its pool take its light, and the cubes
+        // between them only the other lamps', the sun's and the sky's, with
+        // no red on them and none of their shadow in the red pool. The
+        // deferred one tests the channel in the lamp's stencil volume, so a
+        // red cube there is a pixel the volume counted that it should not
+        // have, and a pool missing is one it discarded.
+        ("restricted-lamp", restricted_lamp(RenderPath::ForwardPlus)),
+        (
+            "deferred-restricted-lamp",
+            restricted_lamp(RenderPath::Deferred),
+        ),
+        // The channel read per sample by the lamp's volume, against
+        // `deferred-restricted-lamp.png`: a cube outside the lamp's channel
+        // against the red floor keeps no red on its own sample of an edge.
+        (
+            "deferred-msaa-restricted-lamp",
+            two_samples(restricted_lamp(RenderPath::Deferred)),
+        ),
+        // `restricted-lamp` two stops over, through each curve: ACES's
+        // per-channel shoulder bleaches the green floor and the red lamp's
+        // pool on it to cream and the sky to grey-white, and pales the red
+        // checks; the Gran Turismo curve's hue preservation keeps the floor
+        // green, the pool yellow and the sky blue.
+        ("restricted-lamp-bright", bright_lamp(ToneCurve::Aces)),
+        (
+            "restricted-lamp-bright-gt",
+            bright_lamp(ToneCurve::GranTurismo),
+        ),
+        // And the sun in the lamp's channel too, so the cubes in the other
+        // take only the sky and the other lamps, and cast no sun shadow. The
+        // deferred one tests the sun's channel in its shadow mask, so a sunlit
+        // face on one of those cubes is a pixel the mask let through.
+        (
+            "restricted-sun",
+            CaptureSettings {
+                restricted_sun: true,
+                ..restricted_lamp(RenderPath::ForwardPlus)
+            },
+        ),
+        (
+            "deferred-restricted-sun",
+            CaptureSettings {
+                restricted_sun: true,
+                ..restricted_lamp(RenderPath::Deferred)
             },
         ),
         // The sun alone from twenty metres up and back, over the sphere rows:
@@ -365,6 +1139,20 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
                 shadows: true,
                 punctual_shadows: true,
                 shadow_debug: ShadowDebugView::TexelDensity,
+                ..CaptureSettings::default()
+            },
+        ),
+        // The density view through the deferred path, against its partner:
+        // the composite tints each pixel as the forward pass does, from the
+        // footprint of its quad of the depth rather than of its triangle, so
+        // the two should differ only along silhouettes.
+        (
+            "deferred-shadow-debug-density",
+            CaptureSettings {
+                shadows: true,
+                punctual_shadows: true,
+                shadow_debug: ShadowDebugView::TexelDensity,
+                render_path: RenderPath::Deferred,
                 ..CaptureSettings::default()
             },
         ),
@@ -450,6 +1238,17 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
         // volumes.
         ("gi-leak-off", rooms(LEAK, false)),
         ("gi-leak", rooms(LEAK, true)),
+        // The room lit by the volumes through the deferred path, against
+        // `gi-leak.png`, which it should match: the lamp, its shadows and the
+        // bounce read from the probes, lit from the G-buffer. A wall that lost
+        // its bounce or took the sky's is the deferred ambient term.
+        (
+            "deferred-gi-leak",
+            CaptureSettings {
+                render_path: RenderPath::Deferred,
+                ..rooms(LEAK, true)
+            },
+        ),
         (
             "gi-leak-path-traced",
             CaptureSettings {
@@ -591,6 +1390,26 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
                 ..CaptureSettings::default()
             },
         ),
+        // The parallax wall under a raking sun, forward and deferred, and
+        // deferred again with the detail depth off. Forward and the last
+        // should match; the first deferred one is the difference: the joints
+        // shadowed under the blocks' lit edges by the contact shadows, and
+        // darkened a little by the occlusion, where the other two shade them
+        // as lit as the faces. An edge of shadow that crawls across a block's
+        // face, or a fringe where the wall meets the ground, is the imprint
+        // misplaced.
+        (
+            "parallax-raking",
+            parallax_raking(RenderPath::ForwardPlus, true),
+        ),
+        (
+            "deferred-parallax-raking",
+            parallax_raking(RenderPath::Deferred, true),
+        ),
+        (
+            "deferred-parallax-raking-flat",
+            parallax_raking(RenderPath::Deferred, false),
+        ),
         // The froxel fog, and the same medium integrated analytically — the pair
         // is the capture, not either file. Both carry identical density,
         // falloff and albedo, so everything that differs between them is what
@@ -609,32 +1428,26 @@ pub fn captures() -> Vec<(&'static str, CaptureSettings)> {
         // the anisotropy is doing visible work: at `g = 0.7` the air on the sun
         // side of the frame is several times brighter than the air away from it,
         // and that gradient is the phase function rather than the density.
+        ("fog-volumetric", fog_capture(true)),
+        ("fog-analytic", fog_capture(false)),
+        // Both through the deferred path, each against its forward partner,
+        // which it should match throughout: the composite fogs
+        // each opaque pixel out of the same volume and the same analytic tail
+        // at the position its depth gives back, and the sky fogs itself after
+        // it. A surface hazier or clearer than its partner is that position; a
+        // seam along the skyline is the sky and the composite disagreeing.
         (
-            "fog-volumetric",
+            "deferred-fog-volumetric",
             CaptureSettings {
-                shadows: true,
-                fog: Some(FogSettings {
-                    density: 0.04,
-                    height_falloff: 0.08,
-                    volumetric: true,
-                    ..FogSettings::default()
-                }),
-                camera: Some(fog_camera()),
-                ..CaptureSettings::default()
+                render_path: RenderPath::Deferred,
+                ..fog_capture(true)
             },
         ),
         (
-            "fog-analytic",
+            "deferred-fog-analytic",
             CaptureSettings {
-                shadows: true,
-                fog: Some(FogSettings {
-                    density: 0.04,
-                    height_falloff: 0.08,
-                    volumetric: false,
-                    ..FogSettings::default()
-                }),
-                camera: Some(fog_camera()),
-                ..CaptureSettings::default()
+                render_path: RenderPath::Deferred,
+                ..fog_capture(false)
             },
         ),
         // The optional passes, each switched on alone over the rig scene: the

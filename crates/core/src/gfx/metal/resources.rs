@@ -40,6 +40,11 @@ impl MtlDriver {
         match feature {
             Feature::BlockCompression => self.device.supportsBCTextureCompression(),
             Feature::RayTracing => false,
+            // Every Mac GPU renders and samples `Depth32Float_Stencil8`.
+            Feature::Stencil => true,
+            // No pass here has been drawn multisampled into a G-buffer yet.
+            Feature::DeferredMsaa => false,
+            Feature::DeferredSmaa => false,
         }
     }
 
@@ -249,6 +254,16 @@ impl MtlDriver {
 
     fn insert_texture(&self, texture: Retained<ProtocolObject<dyn MTLTexture>>) -> TextureViewId {
         TextureViewId(self.textures.lock().unwrap().insert(super::Shared(texture)))
+    }
+
+    /// Metal has one queue, so a table is a texture like any other.
+    pub fn create_lookup_texture(
+        &self,
+        pixels: &[u8],
+        extent: [u32; 2],
+        format: Format,
+    ) -> TextureViewId {
+        self.create_texture_2d(pixels, extent, format)
     }
 
     /// A persistent single-level 2D texture holding `pixels`, tightly packed.

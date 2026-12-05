@@ -45,8 +45,9 @@ use vulkano::command_buffer::{
     DrawIndexedIndirectCommand, RecordingCommandBuffer, RenderingInfo,
 };
 use vulkano::descriptor_set::DescriptorSet;
-use vulkano::image::{Image, ImageLayout, ImageSubresourceRange};
+use vulkano::image::{Image, ImageAspects, ImageLayout, ImageSubresourceRange};
 use vulkano::memory::allocator::StandardMemoryAllocator;
+use vulkano::pipeline::graphics::depth_stencil::StencilFaces;
 use vulkano::pipeline::graphics::vertex_input::VertexBuffersCollection;
 use vulkano::pipeline::graphics::viewport::{Scissor, Viewport};
 use vulkano::pipeline::{ComputePipeline, GraphicsPipeline, PipelineBindPoint, PipelineLayout};
@@ -133,6 +134,24 @@ pub(super) fn whole_image(image: &Arc<Image>) -> ImageSubresourceRange {
         mip_levels: 0..image.mip_levels(),
         array_layers: 0..image.array_layers(),
     }
+}
+
+/// What a view of `image` covers: all of it, except that a depth-stencil
+/// image is viewed as its depth.
+///
+/// A sampled descriptor takes one aspect of the two, and an attachment ignores
+/// the view's aspects and uses both, so one view serves the pass that renders
+/// into the image and the pass that samples its depth. Barriers still name
+/// both aspects: see [`whole_image`].
+pub(super) fn view_range(image: &Image) -> ImageSubresourceRange {
+    let mut range = image.subresource_range();
+    if range
+        .aspects
+        .contains(ImageAspects::DEPTH | ImageAspects::STENCIL)
+    {
+        range.aspects = ImageAspects::DEPTH;
+    }
+    range
 }
 
 /// One image barrier, recorded on its own.
@@ -809,6 +828,17 @@ impl Recorder {
 
     pub(super) fn set_depth_bias(&mut self, constant: f32, clamp: f32, slope: f32) -> &mut Self {
         unsafe { self.inner.set_depth_bias(constant, clamp, slope) }.expect("invalid depth bias");
+        self
+    }
+
+    pub(super) fn set_stencil_reference(&mut self, reference: u8) -> &mut Self {
+        // SAFETY: dynamic state names no resource, so nothing it refers to can
+        // be freed or in the wrong layout; vulkano validates the call itself.
+        unsafe {
+            self.inner
+                .set_stencil_reference(StencilFaces::FrontAndBack, u32::from(reference))
+        }
+        .expect("invalid stencil reference");
         self
     }
 

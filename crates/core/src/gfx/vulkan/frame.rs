@@ -19,7 +19,7 @@
 //! draws stay. A pass after the resolve that needs the prepass reads it under
 //! its own pixel rather than attaching it.
 
-use crate::gfx::format::Format;
+use crate::gfx::format::{Format, SampleCount};
 use crate::gfx::graph::ImageLayout;
 
 use crate::gfx::graph::{
@@ -33,13 +33,17 @@ use super::contact_shadows::MASK_FORMAT;
 use super::dof::COC_TILE_SHIFT;
 use super::fog::{FOG_FORMAT, FROXEL_SHIFT, FROXEL_SLICES, LIGHT_SHIFT, LIGHT_STATE_FORMAT};
 use super::hdr::{HDR_FORMAT, HDR_WIDE_FORMAT};
-use super::motion_blur::TILE_SHIFT;
+use super::motion_blur::{PACKED_FORMAT, TILE_SHIFT};
 use super::occlusion::{OCCLUSION_FORMAT, OCCLUSION_LEVELS};
 use super::oit::{ACCUM_FORMAT, REVEAL_FORMAT};
 use super::outline::OUTLINE_MASK_FORMAT;
 use super::prepass::{MATERIAL_FORMAT, NORMAL_FORMAT, VELOCITY_FORMAT};
 use super::refraction::{ACCUM_FORMAT as REFRACTION_ACCUM_FORMAT, SCENE_LEVELS};
 use super::shadow::SHADOW_FORMAT;
+use super::smaa::{
+    AREA_EXTENT, AREA_FORMAT, DEPTH_FORMAT as SMAA_DEPTH_FORMAT, EDGES_FORMAT, SEARCH_EXTENT,
+    SEARCH_FORMAT, SEPARATED_FORMAT, SPEED_FORMAT, WEIGHTS_FORMAT,
+};
 use super::ssao::AO_FORMAT;
 use super::ssr::{HIZ_FORMAT, HIZ_LEVELS, RAY_FORMAT, SOURCE_LEVELS};
 use super::subsurface::SUBSURFACE_FORMAT;
@@ -259,6 +263,64 @@ pub struct FrameConfig {
     /// pass that reads the arena declares that it does; off, the frame is
     /// exactly what it was before characters existed.
     pub skinning: bool,
+    /// Whether the opaque surfaces are lit deferred, from a G-buffer, rather
+    /// than forward+ as they are rasterised. See [`RenderPath`].
+    ///
+    /// Structural: the basepass takes the geometry prepass's place and a
+    /// resolve writes the prepass images the G-buffer does not hold (see
+    /// `vulkan::gbuffer`), and the opaque surfaces are lit by three nodes in
+    /// the forward pass's place (see `vulkan::deferred`). `msaa` is the forward
+    /// pass's and off with it, the G-buffer's samples being
+    /// `deferred_msaa`'s; the subsurface diffusion runs over the diffuse light
+    /// the lighting leaves, and no composite of its own follows it.
+    ///
+    /// [`RenderPath`]: crate::scene::RenderPath
+    pub deferred: bool,
+    /// Whether a deferred frame projects the sun's shadow into a mask before
+    /// lighting it, which it does where the sun lights anything and either
+    /// something shadows it or it lights only one of the G-buffer's two
+    /// channels (see `vulkan::deferred`). Off, the sun's draws read no mask
+    /// and the contact shadows have no reader. Ignored by a forward frame.
+    pub sun_shadow_mask: bool,
+    /// Whether a deferred frame stamps any decal, which it does in a node of
+    /// its own between the basepass and the resolve (see `vulkan::gbuffer`).
+    /// Ignored by a forward frame, whose geometry passes project them as they
+    /// read each surface.
+    pub decals: bool,
+    /// Whether one of those decals names a material, which a node after them
+    /// stamps into the G-buffer's integer target (see `vulkan::gbuffer`).
+    pub decal_materials: bool,
+    /// Whether a deferred frame draws its large unmasked surfaces into depth
+    /// in a node of its own before the basepass, which then draws them last
+    /// under an equal test (see `vulkan::gbuffer`). Ignored by a forward
+    /// frame.
+    pub deferred_prepass: bool,
+    /// Whether some material is flagged (`cull::Variant::flagged`), which a
+    /// deferred frame then draws in a node of its own after the basepass, the
+    /// one that writes the emissive target (see `vulkan::gbuffer`). Ignored by
+    /// a forward frame.
+    pub deferred_flagged: bool,
+    /// Whether a deferred frame's resolve writes the detail depth, the
+    /// basepass's with the parallax relief imprinted, for the contact shadows
+    /// and the ambient occlusion to read in its place (see `vulkan::gbuffer`).
+    /// Ignored by a forward frame, and by one with neither of those readers.
+    pub detail_depth: bool,
+    /// Whether a deferred frame draws its G-buffer at two samples and lights
+    /// every sample, which a node after the decals resolves to the normal,
+    /// motion and prepass the screen-space passes read and a node after the
+    /// sky to the lit frame (see `vulkan::gbuffer` and `vulkan::deferred`).
+    /// Its subsurface diffusion blurs the first samples, once a pixel. Needs
+    /// `deferred`; ignored by a forward frame, which multisamples by `msaa`
+    /// alone.
+    pub deferred_msaa: bool,
+    /// Whether that frame tone-maps its two samples apart and resolves them by
+    /// SMAA S2x into a display image the tonemap only decodes, in place of the
+    /// temporal resolve (see `vulkan::smaa`). Needs `deferred_msaa`, and
+    /// excludes `taa`, upscaling and the path-traced reference.
+    pub smaa: bool,
+    /// Whether that frame also blends its S2x with the last frame's,
+    /// reprojected, over a two-phase jitter: SMAA 4x. Needs `smaa`.
+    pub smaa_temporal: bool,
 }
 
 /// What a screenshot shows.
@@ -294,6 +356,51 @@ pub enum PassBody {
     /// survive to their batch's slice of that view's instance list.
     Cull,
     GeometryPrepass,
+    /// The large unmasked surfaces into the basepass's depth alone.
+    DeferredPrepass,
+    /// The flagged unmasked surfaces into the basepass's depth and velocity.
+    DeferredPrepassMotion,
+    /// Every opaque surface into the G-buffer, in the prepass's place, but
+    /// flagged content.
+    Basepass,
+    /// The flagged content, into every target of the G-buffer.
+    BasepassFlagged,
+    /// Each decal blended into the G-buffer the basepass wrote.
+    DeferredDecals,
+    /// The material of each decal that names one, cut out into the G-buffer.
+    DeferredDecalIds,
+    /// What the single-sample passes read of the two-sample G-buffer: its
+    /// normal and motion, the edges, and the prepass's depth and material.
+    DeferredMsaaResolve,
+    /// The two-sample depth copied into the two-sample depth-stencil the
+    /// stencil-tested passes attach.
+    DeferredSampleDepth,
+    /// The prepass's depth and material targets, from the G-buffer.
+    DeferredResolve,
+    /// Each pixel's shading model into the G-buffer's stencil.
+    DeferredStencil,
+    /// The sun's shadow on each surface pixel, and behind each scattering one.
+    DeferredShadowMask,
+    /// The G-buffer lit, a model at a time, into its emissive target and the
+    /// specular one.
+    DeferredLighting,
+    /// Those two summed into the lit frame and fogged.
+    DeferredComposite,
+    /// The sky over the pixels no surface wrote, then the debug lines.
+    DeferredSky,
+    /// The two-sample lit frame averaged into the frame's colour.
+    DeferredLitResolve,
+    /// Each of a two-sample frame's samples, tone-mapped apart, into an image
+    /// of its own.
+    DeferredSeparate,
+    /// SMAA's edges for both separated samples.
+    SmaaEdges,
+    /// SMAA's blending weights for both, at S2x's subsample offsets.
+    SmaaWeights,
+    /// Each blended by its weights, and the two averaged.
+    SmaaBlend,
+    /// This frame's S2x blended with the last frame's, reprojected: SMAA 4x.
+    TssmaaResolve,
     /// Reduces the depth this frame rasterised to a max pyramid, for the *next*
     /// frame's cull to test against.
     OcclusionHiz,
@@ -366,6 +473,14 @@ pub enum PassBody {
     MotionBlurNeighbourMax,
     /// Reconstructs the exposure by walking the dominant blur vector.
     MotionBlurGather,
+    /// Each pixel's blur vector after the depth rule and its distance, and the
+    /// longest of those vectors in each tile, in a frame that blurs after its
+    /// antialiasing.
+    MotionBlurPack,
+    /// The gather over the resolved display colour.
+    MotionBlurDisplayGather,
+    /// That gather again over its own output, across one tap spacing.
+    MotionBlurSmooth,
     LuminanceHistogram,
     LuminanceAverage,
     /// The exposure the tonemap applies, for a vendor's upscaler to read next
@@ -456,7 +571,8 @@ pub struct FrameIds {
     /// frame, and otherwise the last of the TAA resolve, the lens and the
     /// shutter that ran. Named once here so nothing downstream has to ask which
     /// frame it is in, which is what makes inserting a stage a change to one
-    /// binding rather than to every consumer.
+    /// binding rather than to every consumer. In a frame that separates its
+    /// samples the tonemap reads [`SmaaIds`] instead, made from this.
     pub scene_color: ResourceId,
     /// What the exposure is metered from: the rasterised frame, which
     /// `scene_color` is but where the path-traced reference stands in for it.
@@ -477,9 +593,33 @@ pub struct FrameIds {
     /// `None` when metering is off, along with the two passes that touch it.
     pub histogram: Option<ResourceId>,
     pub bloom: Option<BloomIds>,
+    /// The display images a two-sample deferred frame separates its samples
+    /// into and resolves by SMAA S2x, which the tonemap reads in place of
+    /// everything above.
+    pub smaa: Option<SmaaIds>,
     /// Present whenever anything downstream needs depth, normals or motion —
     /// SSAO, TAA, motion blur, depth of field, or any combination of them.
     pub prepass: Option<PrepassIds>,
+    /// The G-buffer, in a deferred frame.
+    pub gbuffer: Option<GbufferIds>,
+    /// Whether the basepass draws over the depth a prepass of its own left,
+    /// rather than clearing it.
+    pub deferred_prepass: bool,
+    /// Whether flagged content draws after the basepass, clearing the
+    /// emissive target, which the lighting otherwise clears.
+    pub deferred_flagged: bool,
+    /// Whether the basepass attaches the second normal, which it does only
+    /// for the decals that read it.
+    pub deferred_decals: bool,
+    /// The specular light the deferred lighting writes beside the diffuse it
+    /// adds onto the G-buffer's emissive.
+    pub deferred_specular: Option<ResourceId>,
+    /// The sun's shadow mask, in a deferred frame that lights the sun through
+    /// one.
+    pub shadow_mask: Option<ResourceId>,
+    /// The single-sample stencil the mask of a frame drawn at two samples
+    /// marks its edges in.
+    pub shadow_mask_stencil: Option<ResourceId>,
     pub ssao: Option<SsaoIds>,
     /// The two pyramids occlusion culling carries across the frame boundary.
     /// `None` when the frame does not test against depth, along with the build.
@@ -525,6 +665,31 @@ pub struct FrameIds {
     /// The arena's vertex streams and last frame's pose, where the frame
     /// skins.
     pub skin: Option<SkinIds>,
+}
+
+impl FrameIds {
+    /// What the depth prepass, the basepass and the decals draw into, in a
+    /// deferred frame.
+    pub fn drawn_gbuffer(&self) -> Option<DrawnGbuffer> {
+        Some(self.gbuffer?.drawn(self.prepass?.depth))
+    }
+
+    /// What the deferred lighting reads, in a deferred frame.
+    pub fn lit_gbuffer(&self) -> Option<LitGbuffer> {
+        Some(self.gbuffer?.lit(self.prepass?.depth))
+    }
+
+    /// The depth the contact shadows and the ambient occlusion read: the
+    /// G-buffer's detail depth where the resolve writes one, and the
+    /// prepass's otherwise.
+    pub fn detail_depth(&self) -> Option<ResourceId> {
+        let prepass = self.prepass?;
+        Some(
+            self.gbuffer
+                .and_then(|gbuffer| gbuffer.detail_depth)
+                .unwrap_or(prepass.depth),
+        )
+    }
 }
 
 /// What the skin pass writes: the arena's two vertex streams, each one
@@ -723,10 +888,86 @@ impl BloomIds {
     }
 }
 
+/// The SMAA S2x of a two-sample deferred frame. See `vulkan::smaa`.
+#[derive(Clone, Copy, Debug)]
+pub struct SmaaIds {
+    /// Each sample through the display transform, gamma-2 encoded.
+    pub separated: [ResourceId; 2],
+    /// Both samples' edges: the first's in `rg`, the second's in `ba`.
+    pub edges: ResourceId,
+    /// Each sample's blending weights.
+    pub weights: [ResourceId; 2],
+    /// The two blended and averaged, gamma-2 encoded.
+    pub color: ResourceId,
+    /// The reference's two lookup tables, which the renderer owns and never
+    /// writes: imported so the dispatch that samples them names them.
+    pub area: ResourceId,
+    pub search: ResourceId,
+    /// SMAA 4x's images, in a frame that resolves over time.
+    pub temporal: Option<TemporalSmaaIds>,
+    /// The motion blur over the resolved frame, in a frame with a shutter.
+    pub motion_blur: Option<DisplayMotionBlurIds>,
+}
+
+impl SmaaIds {
+    /// What SMAA resolved: SMAA 4x's result where the frame has one, and the
+    /// S2x otherwise.
+    pub fn resolved(&self) -> ResourceId {
+        self.temporal.map_or(self.color, |temporal| temporal.output)
+    }
+
+    /// What the tonemap decodes: the resolved frame, blurred where the frame
+    /// has a shutter.
+    pub fn display(&self) -> ResourceId {
+        self.motion_blur
+            .map_or(self.resolved(), |motion_blur| motion_blur.smoothed)
+    }
+}
+
+/// Motion blur after the antialiasing (`vulkan::motion_blur`).
+#[derive(Clone, Copy, Debug)]
+pub struct DisplayMotionBlurIds {
+    /// Each pixel's blur vector and distance.
+    pub packed: ResourceId,
+    /// The longest packed vector per tile, and that dilated by one ring.
+    pub tile: ResourceId,
+    pub neighbour: ResourceId,
+    /// The gather over the resolved frame, and the smoothing over that, both
+    /// gamma-2 encoded.
+    pub blurred: ResourceId,
+    pub smoothed: ResourceId,
+}
+
+/// SMAA 4x's history and result. `SmaaIds::color` is then **imported**, one
+/// half of a ping-ponged pair with `history`, as `speed` is with
+/// `speed_history` and `depth` with `depth_history`, for the reason the TAA
+/// history is: the allocation written this frame is the one read as history
+/// next.
+#[derive(Clone, Copy, Debug)]
+pub struct TemporalSmaaIds {
+    /// Last frame's S2x, not its resolved output: the reference's resolve is
+    /// not recursive.
+    pub history: ResourceId,
+    /// How fast each pixel moved, this frame and last, as the reference packs
+    /// it: `sqrt(5 * |velocity|)`.
+    pub speed: ResourceId,
+    pub speed_history: ResourceId,
+    /// Each pixel's distance from the camera, negative where it was
+    /// responsive, and its nearer sample's, this frame and last: what tells a
+    /// surface the last frame had hidden.
+    pub depth: ResourceId,
+    pub depth_history: ResourceId,
+    /// The two frames blended, gamma-2 encoded: what the tonemap decodes.
+    pub output: ResourceId,
+}
+
 /// What the one geometry pass in front of shading leaves behind. Written
 /// together because they come off the same rasterisation, and read apart: SSAO
 /// wants depth and normals, TAA and motion blur want depth and motion, depth of
 /// field wants depth alone, reflections want all but motion.
+///
+/// In a deferred frame the basepass and the resolve leave them instead, and
+/// `normal` and `velocity` are the G-buffer's own images.
 #[derive(Clone, Copy, Debug)]
 pub struct PrepassIds {
     pub normal: ResourceId,
@@ -736,6 +977,113 @@ pub struct PrepassIds {
     /// trace cannot recover from depth and normals alone.
     pub material: ResourceId,
     pub depth: ResourceId,
+}
+
+/// The G-buffer the basepass writes. See `vulkan::gbuffer` for what each
+/// holds; the stencil beside the depth is the shading model's, which
+/// `vulkan::deferred` writes and tests.
+///
+/// In a frame drawn at two samples, the depth-stencil, the albedo, the
+/// surface, the emissive and the second normal are at two samples, since the
+/// lighting reads and writes them there; the velocity and the normal stay at
+/// one, the prepass's for the screen-space passes, and [`MsaaGbufferIds`]
+/// holds the rest.
+#[derive(Clone, Copy, Debug)]
+pub struct GbufferIds {
+    pub depth: ResourceId,
+    pub velocity: ResourceId,
+    pub normal: ResourceId,
+    pub albedo: ResourceId,
+    pub surface: ResourceId,
+    pub emissive: ResourceId,
+    pub dual_normal: ResourceId,
+    /// What the resolve writes beside its copy of the depth when the frame
+    /// imprints the depth bias: the basepass's depth moved back by it, read
+    /// by the contact shadows and the ambient occlusion alone.
+    pub detail_depth: Option<ResourceId>,
+    /// The two-sample G-buffer, in a frame that draws one.
+    pub msaa: Option<MsaaGbufferIds>,
+}
+
+/// The rest of the G-buffer at two samples (`FrameConfig::deferred_msaa`):
+/// the depth, the motion and the normal the depth prepass, the basepass and
+/// the decals draw in place of the single-sample ones, which
+/// `deferred_msaa_resolve` writes from these for the passes that read them at
+/// one sample, and the lit frame the composite writes at two.
+#[derive(Clone, Copy, Debug)]
+pub struct MsaaGbufferIds {
+    /// The basepass's depth, which positions are reconstructed from.
+    pub depth: ResourceId,
+    pub velocity: ResourceId,
+    pub normal: ResourceId,
+    /// Single-sample: set where a pixel's two samples are different surfaces,
+    /// the only pixels whose second sample is lit.
+    pub edges: ResourceId,
+    /// The composite's and the sky's target, which `deferred_lit_resolve`
+    /// resolves into the frame's colour, and `deferred_separate` reads again
+    /// at the edges where the frame separates its samples.
+    pub lit: ResourceId,
+}
+
+/// The images the geometry is drawn into: the two-sample ones in a frame that
+/// has them, and otherwise the G-buffer's and the prepass's depth.
+#[derive(Clone, Copy, Debug)]
+pub struct DrawnGbuffer {
+    pub depth: ResourceId,
+    pub velocity: ResourceId,
+    pub normal: ResourceId,
+    pub albedo: ResourceId,
+    pub surface: ResourceId,
+    pub emissive: ResourceId,
+    pub dual_normal: ResourceId,
+}
+
+/// What the deferred lighting reads, at the frame's samples: the depth
+/// positions are reconstructed from, which is never the stencil's, and the
+/// G-buffer's targets.
+#[derive(Clone, Copy, Debug)]
+pub struct LitGbuffer {
+    pub depth: ResourceId,
+    pub normal: ResourceId,
+    pub albedo: ResourceId,
+    pub surface: ResourceId,
+    pub dual_normal: ResourceId,
+}
+
+impl GbufferIds {
+    /// What the depth prepass, the basepass and the decals draw into, with
+    /// `prepass_depth` the frame's prepass depth.
+    pub fn drawn(&self, prepass_depth: ResourceId) -> DrawnGbuffer {
+        let (depth, velocity, normal) = match self.msaa {
+            Some(msaa) => (msaa.depth, msaa.velocity, msaa.normal),
+            None => (prepass_depth, self.velocity, self.normal),
+        };
+        DrawnGbuffer {
+            depth,
+            velocity,
+            normal,
+            albedo: self.albedo,
+            surface: self.surface,
+            emissive: self.emissive,
+            dual_normal: self.dual_normal,
+        }
+    }
+
+    /// What the deferred lighting reads, with `prepass_depth` the frame's
+    /// prepass depth.
+    pub fn lit(&self, prepass_depth: ResourceId) -> LitGbuffer {
+        let (depth, normal) = match self.msaa {
+            Some(msaa) => (msaa.depth, msaa.normal),
+            None => (prepass_depth, self.normal),
+        };
+        LitGbuffer {
+            depth,
+            normal,
+            albedo: self.albedo,
+            surface: self.surface,
+            dual_normal: self.dual_normal,
+        }
+    }
 }
 
 /// The froxel fog's two volumes.
@@ -832,7 +1180,10 @@ pub struct SubsurfaceIds {
     /// would report a cycle.
     pub blurred_x: ResourceId,
     pub blurred_y: ResourceId,
-    pub output: ResourceId,
+    /// The lit frame with the diffused light added back. `None` in a deferred
+    /// frame, whose composite reads `blurred_y` as its diffuse light instead,
+    /// or at two samples as its scattering samples'.
+    pub output: Option<ResourceId>,
 }
 
 /// Weighted-blended transparency's two targets, and what it was handed.
@@ -1001,6 +1352,68 @@ pub fn shadow_atlas_desc(resolution: u32) -> ImageDesc {
     ImageDesc::new(SHADOW_FORMAT).extent(Extent::Fixed(atlas_extent(resolution)))
 }
 
+/// Declares what the tonemap and the screenshot read: the frame's colour, its
+/// exposure and its bloom, or in a frame that separates its samples the one
+/// image its SMAA resolved them into, which already holds all three.
+fn reads_display(
+    pass: PassBuilder<'_>,
+    scene_color: ResourceId,
+    exposure: ResourceId,
+    bloom: Option<BloomIds>,
+    smaa: Option<SmaaIds>,
+) -> PassBuilder<'_> {
+    if let Some(smaa) = smaa {
+        return pass.access(smaa.display(), Access::Sampled);
+    }
+    // Reading `exposure` is also what orders this behind the metering: nothing
+    // else connects the two, since tonemap and the histogram pass both only read
+    // `hdr_color`.
+    let pass = pass
+        .access(scene_color, Access::Sampled)
+        .access(exposure, Access::StorageRead);
+    match bloom {
+        Some(bloom) => pass.access(bloom.result(), Access::Sampled),
+        None => pass,
+    }
+}
+
+/// The subsurface diffusion's two separable axes over `source` — diffusible
+/// light in `rgb`, the radius that masks it in `a` — each reading `depth`.
+/// Returns each axis's image; the second's is the diffused light.
+fn subsurface_blurs(
+    builder: &mut GraphBuilder,
+    bodies: &mut Vec<PassBody>,
+    source: ResourceId,
+    depth: ResourceId,
+) -> (ResourceId, ResourceId) {
+    let blurred_x = builder.create_image("subsurface_blur_x", ImageDesc::new(SUBSURFACE_FORMAT));
+    let blurred_y = builder.create_image("subsurface_blur_y", ImageDesc::new(SUBSURFACE_FORMAT));
+    for (name, from, to, body) in [
+        (
+            "subsurface_blur_x",
+            source,
+            blurred_x,
+            PassBody::SubsurfaceBlurHorizontal,
+        ),
+        (
+            "subsurface_blur_y",
+            blurred_x,
+            blurred_y,
+            PassBody::SubsurfaceBlurVertical,
+        ),
+    ] {
+        let id = builder
+            .pass(name, PassKind::Compute)
+            .access(from, Access::Sampled)
+            .access(depth, Access::Sampled)
+            .access(to, Access::StorageWrite)
+            .build();
+        debug_assert_eq!(id.index(), bodies.len());
+        bodies.push(body);
+    }
+    (blurred_x, blurred_y)
+}
+
 pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
     let mut builder = GraphBuilder::new();
     let upscaled = config.upscaling != crate::scene::Upscaling::Native;
@@ -1008,6 +1421,23 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
         assert!(config.taa, "upscaling is the temporal resolve's to do");
         builder.upscale();
     }
+    assert!(
+        !(config.deferred && config.msaa),
+        "a deferred frame multisamples by `deferred_msaa`"
+    );
+    assert!(
+        config.deferred || !config.deferred_msaa,
+        "only a deferred frame has a G-buffer to multisample"
+    );
+    assert!(
+        config.smaa || !config.smaa_temporal,
+        "SMAA 4x is SMAA S2x over time"
+    );
+    assert!(
+        !config.smaa || (config.deferred_msaa && !config.taa && !config.ray_path_trace),
+        "only a two-sample deferred frame with no temporal resolve and no reference \
+         separates its samples"
+    );
     // A pass that shades a ray's hit reads the scene itself: every material's
     // textures, the shared geometry, the material table. Those belong to the
     // graphics queue's family alone — the images the two queues share are the
@@ -1408,7 +1838,7 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
     // attaches this one read-only and tests `EQUAL` against it, which is what
     // turns the prepass from a cost the forward pass ignores into perfect
     // early-Z with no shading overdraw.
-    let prepass = (!config.msaa
+    let wants_prepass = !config.msaa
         || config.ssao
         || config.contact_shadows
         || config.subsurface
@@ -1421,12 +1851,78 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
         || config.occlusion_culling
         || gathers
         // What the wireframe hides covered edges with.
-        || (config.overlay && config.wireframe == Some(super::wireframe::Wireframe::OverShaded)))
-    .then(|| PrepassIds {
-        normal: builder.create_image("prepass_normal", ImageDesc::new(NORMAL_FORMAT)),
-        velocity: builder.create_image("prepass_velocity", ImageDesc::new(VELOCITY_FORMAT)),
-        material: builder.create_image("prepass_material", ImageDesc::new(MATERIAL_FORMAT)),
-        depth: builder.create_image("prepass_depth", ImageDesc::new(DEPTH_FORMAT)),
+        || (config.overlay && config.wireframe == Some(super::wireframe::Wireframe::OverShaded));
+
+    // In a deferred frame only the sun's mask and the blended queues read the
+    // contact shadows, and a node no pass reads is culled with its image.
+    let contact_read =
+        !config.deferred || config.sun_shadow_mask || config.transparency || config.refraction;
+
+    // In a deferred frame the prepass is the G-buffer's, except for the two
+    // images every pass after it would read in other formats: see
+    // `vulkan::gbuffer`.
+    let gbuffer = (wants_prepass && config.deferred).then(|| {
+        use super::gbuffer as g;
+        let detail_depth_read = config.ssao || (config.contact_shadows && contact_read);
+        if !config.deferred_msaa {
+            return GbufferIds {
+                depth: builder.create_image("gbuffer_depth", ImageDesc::new(g::DEPTH_FORMAT)),
+                velocity: builder
+                    .create_image("gbuffer_velocity", ImageDesc::new(g::VELOCITY_FORMAT)),
+                normal: builder.create_image("gbuffer_normal", ImageDesc::new(g::NORMAL_FORMAT)),
+                albedo: builder.create_image("gbuffer_albedo", ImageDesc::new(g::ALBEDO_FORMAT)),
+                surface: builder.create_image("gbuffer_surface", ImageDesc::new(g::SURFACE_FORMAT)),
+                emissive: builder
+                    .create_image("gbuffer_emissive", ImageDesc::new(g::EMISSIVE_FORMAT)),
+                dual_normal: builder
+                    .create_image("gbuffer_dual_normal", ImageDesc::new(g::DUAL_NORMAL_FORMAT)),
+                detail_depth: (config.detail_depth && detail_depth_read).then(|| {
+                    builder.create_image(
+                        "deferred_detail_depth",
+                        ImageDesc::new(g::DETAIL_DEPTH_FORMAT),
+                    )
+                }),
+                msaa: None,
+            };
+        }
+        let two = |format| ImageDesc::new(format).samples(g::MSAA_SAMPLES);
+        GbufferIds {
+            depth: builder.create_image("gbuffer_msaa_depth_stencil", two(g::DEPTH_FORMAT)),
+            velocity: builder.create_image("gbuffer_velocity", ImageDesc::new(g::VELOCITY_FORMAT)),
+            normal: builder.create_image("gbuffer_normal", ImageDesc::new(g::NORMAL_FORMAT)),
+            albedo: builder.create_image("gbuffer_msaa_albedo", two(g::ALBEDO_FORMAT)),
+            surface: builder.create_image("gbuffer_msaa_surface", two(g::MSAA_SURFACE_FORMAT)),
+            emissive: builder.create_image("gbuffer_msaa_emissive", two(g::EMISSIVE_FORMAT)),
+            dual_normal: builder
+                .create_image("gbuffer_msaa_dual_normal", two(g::DUAL_NORMAL_FORMAT)),
+            detail_depth: (config.detail_depth && detail_depth_read).then(|| {
+                builder.create_image(
+                    "deferred_detail_depth",
+                    ImageDesc::new(g::DETAIL_DEPTH_FORMAT),
+                )
+            }),
+            msaa: Some(MsaaGbufferIds {
+                depth: builder.create_image("gbuffer_msaa_depth", two(g::MSAA_DEPTH_FORMAT)),
+                velocity: builder.create_image("gbuffer_msaa_velocity", two(g::VELOCITY_FORMAT)),
+                normal: builder.create_image("gbuffer_msaa_normal", two(g::NORMAL_FORMAT)),
+                edges: builder.create_image("deferred_edges", ImageDesc::new(g::EDGES_FORMAT)),
+                lit: builder.create_image("deferred_lit", two(super::deferred::LIT_FORMAT)),
+            }),
+        }
+    });
+    let prepass = wants_prepass.then(|| match gbuffer {
+        None => PrepassIds {
+            normal: builder.create_image("prepass_normal", ImageDesc::new(NORMAL_FORMAT)),
+            velocity: builder.create_image("prepass_velocity", ImageDesc::new(VELOCITY_FORMAT)),
+            material: builder.create_image("prepass_material", ImageDesc::new(MATERIAL_FORMAT)),
+            depth: builder.create_image("prepass_depth", ImageDesc::new(DEPTH_FORMAT)),
+        },
+        Some(gbuffer) => PrepassIds {
+            normal: gbuffer.normal,
+            velocity: gbuffer.velocity,
+            material: builder.create_image("prepass_material", ImageDesc::new(MATERIAL_FORMAT)),
+            depth: builder.create_image("prepass_depth", ImageDesc::new(DEPTH_FORMAT)),
+        },
     });
 
     // Both AO images at one extent, whichever it is: the blur samples the
@@ -1465,21 +1961,179 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
     };
     let hdr_color = builder.create_image("hdr_color", ImageDesc::new(color_format));
 
-    if let Some(prepass) = prepass {
-        let id = indirect(
-            builder
-                .pass("geometry_prepass", PassKind::Inline)
-                .arena(skin, ArenaRead::Prepass)
-                .access(object_transforms, Access::StorageRead)
-                .access(instance_index, Access::StorageRead),
-            draw_commands,
-        )
-        .access(prepass.normal, Access::ColorAttachment)
-        .access(prepass.velocity, Access::ColorAttachment)
-        .access(prepass.material, Access::ColorAttachment)
-        .access(prepass.depth, Access::DepthAttachment)
-        .build();
-        record(id, PassBody::GeometryPrepass, &mut bodies);
+    let deferred_prepass = config.deferred_prepass && gbuffer.is_some();
+    let deferred_flagged = config.deferred_flagged && gbuffer.is_some();
+    let deferred_decals = config.decals && gbuffer.is_some();
+    match (prepass, gbuffer) {
+        (Some(prepass), None) => {
+            let id = indirect(
+                builder
+                    .pass("geometry_prepass", PassKind::Inline)
+                    .arena(skin, ArenaRead::Prepass)
+                    .access(object_transforms, Access::StorageRead)
+                    .access(instance_index, Access::StorageRead),
+                draw_commands,
+            )
+            .access(prepass.normal, Access::ColorAttachment)
+            .access(prepass.velocity, Access::ColorAttachment)
+            .access(prepass.material, Access::ColorAttachment)
+            .access(prepass.depth, Access::DepthAttachment)
+            .build();
+            record(id, PassBody::GeometryPrepass, &mut bodies);
+        }
+        // The prepass's own reads, since it draws what the prepass would.
+        (Some(prepass), Some(gbuffer)) => {
+            let drawn = gbuffer.drawn(prepass.depth);
+            // Depth alone, so the positions alone, and before the basepass by
+            // registration, which is the order the depth is written in.
+            if deferred_prepass {
+                let id = indirect(
+                    builder
+                        .pass("deferred_prepass", PassKind::Inline)
+                        .arena(skin, ArenaRead::Depth)
+                        .access(object_transforms, Access::StorageRead)
+                        .access(instance_index, Access::StorageRead),
+                    draw_commands,
+                )
+                .access(drawn.depth, Access::DepthAttachment)
+                .build();
+                record(id, PassBody::DeferredPrepass, &mut bodies);
+            }
+            // The draft's prepass steps 2/3 and 3/3: flagged content's depth
+            // and motion, after the first step by registration, the order the
+            // depth is written in.
+            if deferred_flagged {
+                let id = indirect(
+                    builder
+                        .pass("deferred_prepass_motion", PassKind::Inline)
+                        .arena(skin, ArenaRead::Prepass)
+                        .access(object_transforms, Access::StorageRead)
+                        .access(instance_index, Access::StorageRead),
+                    draw_commands,
+                )
+                .access(drawn.velocity, Access::ColorAttachment)
+                .access(drawn.depth, Access::DepthAttachment)
+                .build();
+                record(id, PassBody::DeferredPrepassMotion, &mut bodies);
+            }
+            let basepass = indirect(
+                builder
+                    .pass("basepass", PassKind::Inline)
+                    .arena(skin, ArenaRead::Prepass)
+                    .access(object_transforms, Access::StorageRead)
+                    .access(instance_index, Access::StorageRead),
+                draw_commands,
+            )
+            .access(drawn.velocity, Access::ColorAttachment)
+            .access(drawn.normal, Access::ColorAttachment)
+            .access(drawn.albedo, Access::ColorAttachment)
+            .access(drawn.surface, Access::ColorAttachment);
+            // The second normal only for the decals, which fade by an
+            // unflagged surface's normal there; nothing else reads it of one.
+            let basepass = if deferred_decals {
+                basepass.access(drawn.dual_normal, Access::ColorAttachment)
+            } else {
+                basepass
+            };
+            let id = basepass
+                .access(drawn.depth, Access::DepthAttachment)
+                .build();
+            record(id, PassBody::Basepass, &mut bodies);
+
+            // The draft's basepass step 5/5: flagged content over what the
+            // basepass left, and the only geometry that writes the emissive.
+            if deferred_flagged {
+                let id = indirect(
+                    builder
+                        .pass("basepass_flagged", PassKind::Inline)
+                        .arena(skin, ArenaRead::Prepass)
+                        .access(object_transforms, Access::StorageRead)
+                        .access(instance_index, Access::StorageRead),
+                    draw_commands,
+                )
+                .access(drawn.velocity, Access::ColorAttachment)
+                .access(drawn.normal, Access::ColorAttachment)
+                .access(drawn.albedo, Access::ColorAttachment)
+                .access(drawn.surface, Access::ColorAttachment)
+                .access(drawn.emissive, Access::ColorAttachment)
+                .access(drawn.dual_normal, Access::ColorAttachment)
+                .access(drawn.depth, Access::DepthAttachment)
+                .build();
+                record(id, PassBody::BasepassFlagged, &mut bodies);
+            }
+
+            // Before the stencil and the resolve, which read the shading model
+            // and `f0` from what this leaves.
+            if config.decal_materials {
+                let id = builder
+                    .pass("deferred_decal_ids", PassKind::Inline)
+                    .access(drawn.depth, Access::Sampled)
+                    .access(drawn.surface, Access::ColorAttachment)
+                    .access(drawn.dual_normal, Access::ColorAttachment)
+                    .build();
+                record(id, PassBody::DeferredDecalIds, &mut bodies);
+            }
+            // Before the resolve as well, which derives the prepass's material
+            // from what the decals leave, as the forward path's prepass stamps
+            // them before it writes its own. After the materials, by the
+            // second normal it fades by.
+            if config.decals {
+                let id = builder
+                    .pass("deferred_decals", PassKind::Inline)
+                    .access(drawn.depth, Access::Sampled)
+                    .access(drawn.dual_normal, Access::Sampled)
+                    .access(drawn.albedo, Access::ColorAttachment)
+                    .access(drawn.normal, Access::ColorAttachment)
+                    .build();
+                record(id, PassBody::DeferredDecals, &mut bodies);
+            }
+
+            // After both decal nodes, which draw at two samples too, and
+            // before every reader of the single-sample images it writes, in
+            // the resolve's place.
+            if let Some(msaa) = gbuffer.msaa {
+                let mut resolve = builder
+                    .pass("deferred_msaa_resolve", PassKind::Inline)
+                    .access(msaa.depth, Access::Sampled)
+                    .access(msaa.velocity, Access::Sampled)
+                    .access(msaa.normal, Access::Sampled)
+                    .access(gbuffer.albedo, Access::Sampled)
+                    .access(gbuffer.surface, Access::Sampled)
+                    .access(gbuffer.velocity, Access::ColorAttachment)
+                    .access(gbuffer.normal, Access::ColorAttachment)
+                    .access(prepass.material, Access::ColorAttachment)
+                    .access(msaa.edges, Access::ColorAttachment)
+                    .access(prepass.depth, Access::DepthAttachment);
+                if let Some(detail) = gbuffer.detail_depth {
+                    resolve = resolve.access(detail, Access::ColorAttachment);
+                }
+                let id = resolve.build();
+                record(id, PassBody::DeferredMsaaResolve, &mut bodies);
+
+                // The resolve's copy at two samples, a pass of its own since
+                // a pass's attachments share a sample count.
+                let id = builder
+                    .pass("deferred_sample_depth", PassKind::Inline)
+                    .access(msaa.depth, Access::Sampled)
+                    .access(gbuffer.depth, Access::DepthAttachment)
+                    .build();
+                record(id, PassBody::DeferredSampleDepth, &mut bodies);
+            } else {
+                let mut resolve = builder
+                    .pass("deferred_resolve", PassKind::Inline)
+                    .access(prepass.depth, Access::Sampled)
+                    .access(gbuffer.albedo, Access::Sampled)
+                    .access(gbuffer.surface, Access::Sampled)
+                    .access(prepass.material, Access::ColorAttachment)
+                    .access(gbuffer.depth, Access::DepthAttachment);
+                if let Some(detail) = gbuffer.detail_depth {
+                    resolve = resolve.access(detail, Access::ColorAttachment);
+                }
+                let id = resolve.build();
+                record(id, PassBody::DeferredResolve, &mut bodies);
+            }
+        }
+        (None, _) => {}
     }
 
     // Registered here because this is where the depth it reduces becomes
@@ -1501,11 +2155,21 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
         record(id, PassBody::OcclusionHiz, &mut bodies);
     }
 
+    // The depth the screen-space shadows and occlusion march: the detail
+    // depth where the resolve writes one, which nothing after them writes,
+    // and the flat one otherwise.
+    let detail_depth = prepass.map(|prepass| {
+        gbuffer
+            .and_then(|gbuffer| gbuffer.detail_depth)
+            .unwrap_or(prepass.depth)
+    });
+
     if let Some(ssao) = ssao {
         let prepass = prepass.expect("SSAO reads the geometry prepass");
+        let depth = detail_depth.expect("declared with the prepass");
         let id = builder
             .pass("ssao_resolve", PassKind::Inline)
-            .access(prepass.depth, Access::Sampled)
+            .access(depth, Access::Sampled)
             .access(prepass.normal, Access::Sampled)
             .access(ssao.raw_ao, Access::ColorAttachment)
             .build();
@@ -1516,7 +2180,7 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
         let id = builder
             .pass("ssao_blur", PassKind::Inline)
             .access(ssao.raw_ao, Access::Sampled)
-            .access(prepass.depth, Access::Sampled)
+            .access(depth, Access::Sampled)
             .access(ssao.ao, Access::ColorAttachment)
             .build();
         record(id, PassBody::SsaoBlur, &mut bodies);
@@ -1528,13 +2192,14 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
     // a hard visibility term whose noise is a dithered ray origin, and a spatial
     // filter would smear the contact it exists to sharpen. The temporal resolve
     // is what averages it.
-    let contact_shadows = config.contact_shadows.then(|| {
+    let contact_shadows = (config.contact_shadows && contact_read).then(|| {
         let prepass = prepass.expect("contact shadows read the geometry prepass");
+        let depth = detail_depth.expect("declared with the prepass");
         let mask = builder.create_image("contact_shadow_mask", ImageDesc::new(MASK_FORMAT));
 
         let id = builder
             .pass("contact_shadows", PassKind::Inline)
-            .access(prepass.depth, Access::Sampled)
+            .access(depth, Access::Sampled)
             .access(prepass.normal, Access::Sampled)
             .access(mask, Access::ColorAttachment)
             .build();
@@ -1795,7 +2460,8 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
     // Declared before the pass that writes them, because the forward pass has to
     // declare them as attachments: a second colour target and its resolve, in the
     // same shape as the frame's first pair, and only in a frame that diffuses.
-    let subsurface_targets = config.subsurface.then(|| {
+    // Never in a deferred one, which has no forward pass to write them.
+    let subsurface_targets = (config.subsurface && !config.deferred).then(|| {
         (
             msaa.map(|_| {
                 builder.create_image(
@@ -1807,62 +2473,259 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
         )
     });
 
-    let mut forward = indirect(
-        builder
-            .pass("forward", PassKind::Inline)
-            .arena(skin, ArenaRead::Shade)
-            .access(object_transforms, Access::StorageRead)
-            .access(instance_index, Access::StorageRead),
-        draw_commands,
-    );
-    if let Some(ssao) = ssao {
-        forward = forward.access(ssao.ao, Access::Sampled);
-    }
-    if let Some(mask) = contact_shadows {
-        forward = forward.access(mask, Access::Sampled);
-    }
-    if let Some(atlas) = shadow_atlas {
-        forward = forward.access(atlas, Access::Sampled);
-    }
-    if let Some(fog) = fog {
-        forward = forward.access(fog.volume, Access::Sampled);
-    }
-    forward = reads_gi(forward, gi);
-    if let Some(gather) = gather {
-        forward = forward.access(gather.irradiance, Access::Sampled);
-    }
-    forward = match msaa {
-        Some(msaa) => forward
-            .access(msaa.hdr, Access::ColorAttachment)
-            .access(msaa.depth, Access::DepthAttachment)
-            .access(hdr_color, Access::ResolveAttachment),
-        // One sample, so there is nothing to resolve from: shade straight into
-        // the image the resolve used to land in, and attach the depth the
-        // prepass wrote read-only. `DepthAttachmentRead` is the declaration that
-        // makes it legal for the passes after this one to keep sampling it —
-        // the image never leaves `DepthStencilReadOnlyOptimal`, which is the
-        // same contract `oit_accumulate` and `refraction_draw` already sign.
-        None => forward.access(hdr_color, Access::ColorAttachment).access(
-            prepass
-                .expect("a one-sample forward pass depth-tests against the prepass")
-                .depth,
-            Access::DepthAttachmentRead,
-        ),
+    let mut shadow_mask_stencil = None;
+    let (deferred_specular, shadow_mask, deferred_subsurface) = match (gbuffer, prepass) {
+        (None, _) => {
+            let mut forward = indirect(
+                builder
+                    .pass("forward", PassKind::Inline)
+                    .arena(skin, ArenaRead::Shade)
+                    .access(object_transforms, Access::StorageRead)
+                    .access(instance_index, Access::StorageRead),
+                draw_commands,
+            );
+            if let Some(ssao) = ssao {
+                forward = forward.access(ssao.ao, Access::Sampled);
+            }
+            if let Some(mask) = contact_shadows {
+                forward = forward.access(mask, Access::Sampled);
+            }
+            if let Some(atlas) = shadow_atlas {
+                forward = forward.access(atlas, Access::Sampled);
+            }
+            if let Some(fog) = fog {
+                forward = forward.access(fog.volume, Access::Sampled);
+            }
+            forward = reads_gi(forward, gi);
+            if let Some(gather) = gather {
+                forward = forward.access(gather.irradiance, Access::Sampled);
+            }
+            forward = match msaa {
+                Some(msaa) => forward
+                    .access(msaa.hdr, Access::ColorAttachment)
+                    .access(msaa.depth, Access::DepthAttachment)
+                    .access(hdr_color, Access::ResolveAttachment),
+                // One sample, so there is nothing to resolve from: shade straight into
+                // the image the resolve used to land in, and attach the depth the
+                // prepass wrote read-only. `DepthAttachmentRead` is the declaration that
+                // makes it legal for the passes after this one to keep sampling it —
+                // the image never leaves `DepthStencilReadOnlyOptimal`, which is the
+                // same contract `oit_accumulate` and `refraction_draw` already sign.
+                None => forward.access(hdr_color, Access::ColorAttachment).access(
+                    prepass
+                        .expect("a one-sample forward pass depth-tests against the prepass")
+                        .depth,
+                    Access::DepthAttachmentRead,
+                ),
+            };
+            // Between the first colour attachment and its resolve in the render pass's
+            // own declaration order, but the graph does not care about order — only that
+            // an attachment declared here is one the framebuffer binds. `PassFramebuffers`
+            // is what keeps the two lists in step.
+            if let Some((msaa_diffusible, diffusible)) = subsurface_targets {
+                forward = match msaa_diffusible {
+                    Some(msaa_diffusible) => forward
+                        .access(msaa_diffusible, Access::ColorAttachment)
+                        .access(diffusible, Access::ResolveAttachment),
+                    None => forward.access(diffusible, Access::ColorAttachment),
+                };
+            }
+            let id = forward.build();
+            record(id, PassBody::Forward, &mut bodies);
+            (None, None, None)
+        }
+        // The forward pass's lighting of the opaque surfaces, from the
+        // G-buffer: see `vulkan::deferred`. The stencil is written after the
+        // basepass by registration, and every reader of the depth follows it.
+        (Some(gbuffer), Some(prepass)) => {
+            let lit = gbuffer.lit(prepass.depth);
+            let samples = gbuffer
+                .msaa
+                .map_or(SampleCount::Sample1, |_| super::gbuffer::MSAA_SAMPLES);
+            let mut stencil = builder
+                .pass("deferred_stencil", PassKind::Inline)
+                .access(gbuffer.surface, Access::Sampled);
+            // Where a pixel's second sample is lit at all.
+            if let Some(msaa) = gbuffer.msaa {
+                stencil = stencil.access(msaa.edges, Access::Sampled);
+            }
+            let id = stencil
+                .access(gbuffer.depth, Access::StencilAttachment)
+                .build();
+            record(id, PassBody::DeferredStencil, &mut bodies);
+
+            // What the sun's draws read in place of its shadow lookups, the
+            // draft's screen-space shadow mask: the contact shadows and the
+            // cascades, at the basepass's depth.
+            let shadow_mask = config.sun_shadow_mask.then(|| {
+                let mask = builder.create_image(
+                    "deferred_shadow_mask",
+                    ImageDesc::new(if gbuffer.msaa.is_some() {
+                        super::deferred::MSAA_SHADOW_MASK_FORMAT
+                    } else {
+                        super::deferred::SHADOW_MASK_FORMAT
+                    }),
+                );
+                let stencil = gbuffer.msaa.map(|_| {
+                    builder.create_image(
+                        "deferred_shadow_mask_stencil",
+                        ImageDesc::new(super::gbuffer::DEPTH_FORMAT),
+                    )
+                });
+                let mut pass = builder
+                    .pass("deferred_shadow_mask", PassKind::Inline)
+                    .access(lit.depth, Access::Sampled)
+                    .access(lit.normal, Access::Sampled)
+                    .access(lit.surface, Access::Sampled);
+                // Where a pixel's second sample has a shadow of its own.
+                if let Some(msaa) = gbuffer.msaa {
+                    pass = pass.access(msaa.edges, Access::Sampled);
+                }
+                if let Some(contact) = contact_shadows {
+                    pass = pass.access(contact, Access::Sampled);
+                }
+                if let Some(atlas) = shadow_atlas {
+                    pass = pass.access(atlas, Access::Sampled);
+                }
+                pass = pass.access(mask, Access::ColorAttachment);
+                // Stencil-written, though its draws only test it: the graph
+                // orders an image's reads after all its writes, and the
+                // lighting's volumes write it after this. At two samples the
+                // mask stays at one, since a pass's attachments share a sample
+                // count, and marks its edges in a single-sample stencil of its
+                // own, so the second samples' terms are drawn over those
+                // pixels alone.
+                match stencil {
+                    None => pass = pass.access(gbuffer.depth, Access::StencilAttachment),
+                    Some(stencil) => {
+                        pass = pass.access(stencil, Access::DepthAttachment);
+                        shadow_mask_stencil = Some(stencil);
+                    }
+                }
+                let id = pass.build();
+                record(id, PassBody::DeferredShadowMask, &mut bodies);
+                mask
+            });
+
+            let specular = builder.create_image(
+                "deferred_specular",
+                ImageDesc::new(super::deferred::SPECULAR_FORMAT).samples(samples),
+            );
+            // What the forward pass reads to light an opaque surface, but the
+            // G-buffer and the basepass's depth in place of its geometry and
+            // the mask in place of the sun's lookups.
+            let mut lighting = builder
+                .pass("deferred_lighting", PassKind::Inline)
+                .access(lit.depth, Access::Sampled)
+                .access(lit.normal, Access::Sampled)
+                .access(lit.albedo, Access::Sampled)
+                .access(lit.surface, Access::Sampled);
+            // Read only for the coat and anisotropy, which are flagged; a
+            // frame where nothing writes it binds a stand-in.
+            if deferred_decals || deferred_flagged {
+                lighting = lighting.access(lit.dual_normal, Access::Sampled);
+            }
+            if let Some(ssao) = ssao {
+                lighting = lighting.access(ssao.ao, Access::Sampled);
+            }
+            if let Some(mask) = shadow_mask {
+                lighting = lighting.access(mask, Access::Sampled);
+            }
+            if let Some(atlas) = shadow_atlas {
+                lighting = lighting.access(atlas, Access::Sampled);
+            }
+            lighting = reads_gi(lighting, gi);
+            if let Some(gather) = gather {
+                lighting = lighting.access(gather.irradiance, Access::Sampled);
+            }
+            // The stencil written, by each light's volume and back to zero by
+            // its lighting.
+            let id = lighting
+                .access(gbuffer.emissive, Access::ColorAttachment)
+                .access(specular, Access::ColorAttachment)
+                .access(gbuffer.depth, Access::StencilAttachment)
+                .build();
+            record(id, PassBody::DeferredLighting, &mut bodies);
+
+            // The diffusion as the draft draws it: over the diffuse light
+            // alone, at the frame's own resolution, and read by the composite
+            // in its place. The emissive target's alpha is the radius the
+            // blurs take as their mask, so they run over it unchanged. At two
+            // samples still once a pixel, over the first sample, and read by
+            // the composite beside the samples' own.
+            let subsurface = config.subsurface.then(|| {
+                let (blurred_x, blurred_y) =
+                    subsurface_blurs(&mut builder, &mut bodies, gbuffer.emissive, prepass.depth);
+                SubsurfaceIds {
+                    source: hdr_color,
+                    msaa_diffusible: None,
+                    diffusible: gbuffer.emissive,
+                    blurred_x,
+                    blurred_y,
+                    output: None,
+                }
+            });
+            let (diffuse, diffused) = match (subsurface, gbuffer.msaa) {
+                (Some(ids), None) => (ids.blurred_y, None),
+                (ids, _) => (gbuffer.emissive, ids.map(|ids| ids.blurred_y)),
+            };
+
+            // The forward pass's fog and shadow debug views, over the sum.
+            let mut composite = builder
+                .pass("deferred_composite", PassKind::Inline)
+                .access(diffuse, Access::Sampled)
+                .access(specular, Access::Sampled)
+                .access(lit.depth, Access::Sampled);
+            if let Some(diffused) = diffused {
+                composite = composite.access(diffused, Access::Sampled);
+            }
+            if let Some(atlas) = shadow_atlas {
+                composite = composite.access(atlas, Access::Sampled);
+            }
+            if let Some(fog) = fog {
+                composite = composite.access(fog.volume, Access::Sampled);
+            }
+            // For its debug view, which is chosen as the frame records.
+            if let Some(msaa) = gbuffer.msaa {
+                composite = composite.access(msaa.edges, Access::Sampled);
+            }
+            // At two samples into a lit frame of its own, which the sky
+            // draws over and a resolve after it averages.
+            let color = gbuffer.msaa.map_or(hdr_color, |msaa| msaa.lit);
+            let id = composite
+                .access(color, Access::ColorAttachment)
+                .access(gbuffer.depth, Access::DepthAttachmentRead)
+                .build();
+            record(id, PassBody::DeferredComposite, &mut bodies);
+
+            // After the composite by registration, as the draft draws it: the
+            // sky overwrites the pixels the stencil says no surface wrote.
+            let mut sky = builder.pass("deferred_sky", PassKind::Inline);
+            if let Some(fog) = fog {
+                sky = sky.access(fog.volume, Access::Sampled);
+            }
+            let id = sky
+                .access(color, Access::ColorAttachment)
+                .access(gbuffer.depth, Access::DepthAttachmentRead)
+                .build();
+            record(id, PassBody::DeferredSky, &mut bodies);
+
+            // A draw rather than an attachment's resolve, since the lit
+            // frame's format is not the frame's colour's.
+            if let Some(msaa) = gbuffer.msaa {
+                let id = builder
+                    .pass("deferred_lit_resolve", PassKind::Inline)
+                    .access(msaa.lit, Access::Sampled)
+                    .access(msaa.edges, Access::Sampled)
+                    .access(hdr_color, Access::ColorAttachment)
+                    .build();
+                record(id, PassBody::DeferredLitResolve, &mut bodies);
+            }
+
+            (Some(specular), shadow_mask, subsurface)
+        }
+        (Some(_), None) => unreachable!("a G-buffer is declared only with the prepass"),
     };
-    // Between the first colour attachment and its resolve in the render pass's
-    // own declaration order, but the graph does not care about order — only that
-    // an attachment declared here is one the framebuffer binds. `PassFramebuffers`
-    // is what keeps the two lists in step.
-    if let Some((msaa_diffusible, diffusible)) = subsurface_targets {
-        forward = match msaa_diffusible {
-            Some(msaa_diffusible) => forward
-                .access(msaa_diffusible, Access::ColorAttachment)
-                .access(diffusible, Access::ResolveAttachment),
-            None => forward.access(diffusible, Access::ColorAttachment),
-        };
-    }
-    let id = forward.build();
-    record(id, PassBody::Forward, &mut bodies);
 
     // Immediately after shading and before everything that reads the lit frame.
     // Both halves of that placement are load-bearing: there is nothing to diffuse
@@ -1870,29 +2733,11 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
     // the refractive queue all sample the frame's colour — a face that scatters
     // should scatter in a mirror beside it too, and the only way to get that for
     // free is to be the frame those passes are handed.
-    let subsurface = subsurface_targets.map(|(msaa_diffusible, diffusible)| {
+    let forward_subsurface = subsurface_targets.map(|(msaa_diffusible, diffusible)| {
         let prepass = prepass.expect("subsurface diffusion reads the geometry prepass");
-        let blurred_x =
-            builder.create_image("subsurface_blur_x", ImageDesc::new(SUBSURFACE_FORMAT));
-        let blurred_y =
-            builder.create_image("subsurface_blur_y", ImageDesc::new(SUBSURFACE_FORMAT));
+        let (blurred_x, blurred_y) =
+            subsurface_blurs(&mut builder, &mut bodies, diffusible, prepass.depth);
         let output = builder.create_image("subsurface_color", ImageDesc::new(HDR_FORMAT));
-
-        let id = builder
-            .pass("subsurface_blur_x", PassKind::Compute)
-            .access(diffusible, Access::Sampled)
-            .access(prepass.depth, Access::Sampled)
-            .access(blurred_x, Access::StorageWrite)
-            .build();
-        record(id, PassBody::SubsurfaceBlurHorizontal, &mut bodies);
-
-        let id = builder
-            .pass("subsurface_blur_y", PassKind::Compute)
-            .access(blurred_x, Access::Sampled)
-            .access(prepass.depth, Access::Sampled)
-            .access(blurred_y, Access::StorageWrite)
-            .build();
-        record(id, PassBody::SubsurfaceBlurVertical, &mut bodies);
 
         let id = builder
             .pass("subsurface_composite", PassKind::Compute)
@@ -1908,14 +2753,15 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
             diffusible,
             blurred_x,
             blurred_y,
-            output,
+            output: Some(output),
         }
     });
+    let subsurface = forward_subsurface.or(deferred_subsurface);
 
     // What everything downstream treats as the lit frame. Named once, so inserting
     // a stage here is a change to this binding rather than to every consumer — the
     // same rule `scene_color` follows at the end of the optical chain.
-    let lit_color = subsurface.map_or(hdr_color, |ids| ids.output);
+    let lit_color = subsurface.and_then(|ids| ids.output).unwrap_or(hdr_color);
 
     // Between shading and the temporal resolve, and it has to be both: a ray can
     // only sample radiance that has been lit, and the reflection has to be
@@ -2425,7 +3271,9 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
         scene_color = dof.output;
     }
 
-    let motion_blur = config.motion_blur.then(|| {
+    // A frame that separates its samples blurs after the antialiasing
+    // instead, below.
+    let motion_blur = (config.motion_blur && !config.smaa).then(|| {
         let prepass = prepass.expect("motion blur reads the geometry prepass");
         let source = scene_color;
 
@@ -2636,16 +3484,266 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
         }
     });
 
-    // Reading `exposure` is also what orders this behind the metering: nothing
-    // else connects the two, since tonemap and the histogram pass both only read
-    // `hdr_color`.
-    let mut tonemap = builder
-        .pass("tonemap", PassKind::Inline)
-        .access(scene_color, Access::Sampled)
-        .access(exposure, Access::StorageRead);
-    if let Some(bloom) = bloom {
-        tonemap = tonemap.access(bloom.result(), Access::Sampled);
-    }
+    // After the metering and the bloom, which read the single-sample frame,
+    // and with them and its own samples rebuilds each sample's displayed
+    // colour (`vulkan::smaa`). What the blended queues and the lens let
+    // through of the opaque frame is the share of a sample's difference that
+    // reaches the picture, so it reads what they mixed by.
+    let smaa = config.smaa.then(|| {
+        let msaa = gbuffer
+            .and_then(|gbuffer| gbuffer.msaa)
+            .expect("a frame separates its samples only at two");
+        let separated = ["deferred_sample_0", "deferred_sample_1"].map(|name| {
+            builder.create_image(
+                name,
+                ImageDesc::new(SEPARATED_FORMAT).extent(Extent::Output),
+            )
+        });
+        let mut pass = builder
+            .pass("deferred_separate", PassKind::Compute)
+            .access(scene_color, Access::Sampled)
+            .access(msaa.lit, Access::Sampled)
+            .access(msaa.edges, Access::Sampled)
+            .access(exposure, Access::StorageRead);
+        if let Some(bloom) = bloom {
+            pass = pass.access(bloom.result(), Access::Sampled);
+        }
+        if let Some(transparency) = transparency {
+            pass = pass.access(transparency.reveal, Access::Sampled);
+        }
+        if let Some(refraction) = refraction {
+            pass = pass.access(refraction.accum, Access::Sampled);
+        }
+        // What the lens kept of the pixel's own colour.
+        if let Some(dof) = dof {
+            pass = pass
+                .access(dof.near, Access::Sampled)
+                .access(dof.far, Access::Sampled);
+        }
+        if dof.is_some()
+            && let Some(prepass) = prepass
+        {
+            pass = pass.access(prepass.depth, Access::Sampled);
+        }
+        for image in separated {
+            pass = pass.access(image, Access::StorageWrite);
+        }
+        record(pass.build(), PassBody::DeferredSeparate, &mut bodies);
+
+        // SMAA S2x over the two, a dispatch each for the edges, the weights
+        // and the blend, every one covering both samples.
+        let image = |builder: &mut GraphBuilder, name, format| {
+            builder.create_image(name, ImageDesc::new(format).extent(Extent::Output))
+        };
+        let edges = image(&mut builder, "smaa_edges", EDGES_FORMAT);
+        let weights = ["smaa_weights_0", "smaa_weights_1"]
+            .map(|name| image(&mut builder, name, WEIGHTS_FORMAT));
+        // Over time, the S2x is kept for the next frame, so it and the speed
+        // and distance beside it are imported halves of ping-ponged pairs.
+        // Each half is entered `Undefined`, every texel written, and left
+        // where its twin enters as history.
+        let kept = |builder: &mut GraphBuilder, name, format, entry| {
+            builder.import_image(
+                name,
+                ImageDesc::new(format).extent(Extent::Output),
+                entry,
+                ImageLayout::ShaderReadOnlyOptimal,
+            )
+        };
+        let color = if config.smaa_temporal {
+            kept(
+                &mut builder,
+                "smaa_color",
+                SEPARATED_FORMAT,
+                ImageLayout::Undefined,
+            )
+        } else {
+            image(&mut builder, "smaa_color", SEPARATED_FORMAT)
+        };
+        // Constants uploaded once and never written: entered and left
+        // sampled, so no frame transitions them.
+        let table = |builder: &mut GraphBuilder, name, format, extent| {
+            builder.import_image(
+                name,
+                ImageDesc::new(format).extent(Extent::Fixed(extent)),
+                ImageLayout::ShaderReadOnlyOptimal,
+                ImageLayout::ShaderReadOnlyOptimal,
+            )
+        };
+        let area = table(&mut builder, "smaa_area", AREA_FORMAT, AREA_EXTENT);
+        let search = table(&mut builder, "smaa_search", SEARCH_FORMAT, SEARCH_EXTENT);
+
+        let mut pass = builder.pass("smaa_edges", PassKind::Compute);
+        for image in separated {
+            pass = pass.access(image, Access::Sampled);
+        }
+        let id = pass
+            .access(msaa.edges, Access::Sampled)
+            .access(edges, Access::StorageWrite)
+            .build();
+        record(id, PassBody::SmaaEdges, &mut bodies);
+
+        let mut pass = builder
+            .pass("smaa_weights", PassKind::Compute)
+            .access(edges, Access::Sampled)
+            .access(area, Access::Sampled)
+            .access(search, Access::Sampled);
+        for image in weights {
+            pass = pass.access(image, Access::StorageWrite);
+        }
+        record(pass.build(), PassBody::SmaaWeights, &mut bodies);
+
+        // The edges again for the debug views, which the frame picks as it
+        // records.
+        let mut pass = builder.pass("smaa_blend", PassKind::Compute);
+        for image in separated.into_iter().chain(weights) {
+            pass = pass.access(image, Access::Sampled);
+        }
+        let id = pass
+            .access(edges, Access::Sampled)
+            .access(color, Access::StorageWrite)
+            .build();
+        record(id, PassBody::SmaaBlend, &mut bodies);
+
+        // SMAA 4x: this frame's S2x and last frame's, reprojected. What the
+        // blended queues drew carries no motion of its own, so their coverage
+        // is read as a mask that keeps the current frame there; the depth
+        // tells the sky, which the prepass gave no motion, and both samples'
+        // depths the surfaces a pixel shows, which are kept as the distances
+        // the next frame tells a hidden surface by.
+        let temporal = config.smaa_temporal.then(|| {
+            let prepass = prepass.expect("SMAA 4x reprojects by the prepass's motion");
+            let read = ImageLayout::ShaderReadOnlyOptimal;
+            let history = kept(&mut builder, "smaa_history", SEPARATED_FORMAT, read);
+            let speed = kept(
+                &mut builder,
+                "smaa_speed",
+                SPEED_FORMAT,
+                ImageLayout::Undefined,
+            );
+            let speed_history = kept(&mut builder, "smaa_speed_history", SPEED_FORMAT, read);
+            let depth = kept(
+                &mut builder,
+                "smaa_depth",
+                SMAA_DEPTH_FORMAT,
+                ImageLayout::Undefined,
+            );
+            let depth_history = kept(&mut builder, "smaa_depth_history", SMAA_DEPTH_FORMAT, read);
+            let output = image(&mut builder, "tssmaa_color", SEPARATED_FORMAT);
+            let mut pass = builder
+                .pass("tssmaa_resolve", PassKind::Compute)
+                .access(color, Access::Sampled)
+                .access(history, Access::Sampled)
+                .access(speed_history, Access::Sampled)
+                .access(depth_history, Access::Sampled)
+                .access(prepass.velocity, Access::Sampled)
+                .access(prepass.depth, Access::Sampled)
+                .access(msaa.depth, Access::Sampled);
+            if let Some(transparency) = transparency {
+                pass = pass.access(transparency.reveal, Access::Sampled);
+            }
+            if let Some(refraction) = refraction {
+                pass = pass.access(refraction.accum, Access::Sampled);
+            }
+            let id = pass
+                .access(speed, Access::StorageWrite)
+                .access(depth, Access::StorageWrite)
+                .access(output, Access::StorageWrite)
+                .build();
+            record(id, PassBody::TssmaaResolve, &mut bodies);
+            TemporalSmaaIds {
+                history,
+                speed,
+                speed_history,
+                depth,
+                depth_history,
+                output,
+            }
+        });
+
+        let resolved = temporal.map_or(color, |temporal| temporal.output);
+        let motion_blur = config.motion_blur.then(|| {
+            let prepass = prepass.expect("motion blur reads the geometry prepass");
+            let tile = builder.create_image(
+                "motion_blur_tile",
+                ImageDesc::new(HDR_WIDE_FORMAT).extent(Extent::OutputDiv(TILE_SHIFT)),
+            );
+            let neighbour = builder.create_image(
+                "motion_blur_neighbour",
+                ImageDesc::new(HDR_WIDE_FORMAT).extent(Extent::OutputDiv(TILE_SHIFT)),
+            );
+            let packed = image(&mut builder, "motion_blur_packed", PACKED_FORMAT);
+            let blurred = image(&mut builder, "motion_blur_blurred", SEPARATED_FORMAT);
+            let smoothed = image(&mut builder, "motion_blur_smoothed", SEPARATED_FORMAT);
+
+            let id = builder
+                .pass("motion_blur_pack", PassKind::Compute)
+                .access(prepass.velocity, Access::Sampled)
+                .access(prepass.depth, Access::Sampled)
+                .access(packed, Access::StorageWrite)
+                .access(tile, Access::StorageWrite)
+                .build();
+            record(id, PassBody::MotionBlurPack, &mut bodies);
+
+            let id = builder
+                .pass("motion_blur_neighbour_max", PassKind::Compute)
+                .access(tile, Access::Sampled)
+                .access(neighbour, Access::StorageWrite)
+                .build();
+            record(id, PassBody::MotionBlurNeighbourMax, &mut bodies);
+
+            for (name, source, target, body) in [
+                (
+                    "motion_blur_gather",
+                    resolved,
+                    blurred,
+                    PassBody::MotionBlurDisplayGather,
+                ),
+                (
+                    "motion_blur_smooth",
+                    blurred,
+                    smoothed,
+                    PassBody::MotionBlurSmooth,
+                ),
+            ] {
+                let id = builder
+                    .pass(name, PassKind::Compute)
+                    .access(source, Access::Sampled)
+                    .access(packed, Access::Sampled)
+                    .access(neighbour, Access::Sampled)
+                    .access(target, Access::StorageWrite)
+                    .build();
+                record(id, body, &mut bodies);
+            }
+
+            DisplayMotionBlurIds {
+                packed,
+                tile,
+                neighbour,
+                blurred,
+                smoothed,
+            }
+        });
+
+        SmaaIds {
+            separated,
+            edges,
+            weights,
+            color,
+            area,
+            search,
+            temporal,
+            motion_blur,
+        }
+    });
+
+    let tonemap = reads_display(
+        builder.pass("tonemap", PassKind::Inline),
+        scene_color,
+        exposure,
+        bloom,
+        smaa,
+    );
     let id = tonemap
         .access(swapchain_color, Access::ColorAttachment)
         .build();
@@ -2792,13 +3890,13 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
             ImageLayout::Undefined,
             ImageLayout::ShaderReadOnlyOptimal,
         );
-        let mut pass = builder
-            .pass("screenshot", PassKind::Inline)
-            .access(scene_color, Access::Sampled)
-            .access(exposure, Access::StorageRead);
-        if let Some(bloom) = bloom {
-            pass = pass.access(bloom.result(), Access::Sampled);
-        }
+        let pass = reads_display(
+            builder.pass("screenshot", PassKind::Inline),
+            scene_color,
+            exposure,
+            bloom,
+            smaa,
+        );
         let id = pass.access(image, Access::ColorAttachment).build();
         record(id, PassBody::Screenshot, &mut bodies);
         let editor = view == ShotView::Editor;
@@ -2851,7 +3949,15 @@ pub fn declare(config: FrameConfig) -> Result<Frame, GraphError> {
             exposure,
             histogram,
             bloom,
+            smaa,
             prepass,
+            gbuffer,
+            deferred_prepass,
+            deferred_flagged,
+            deferred_decals,
+            deferred_specular,
+            shadow_mask,
+            shadow_mask_stencil,
             ssao,
             occlusion: occlusion_ids,
             contact_shadows,

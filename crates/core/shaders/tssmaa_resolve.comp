@@ -1,0 +1,194 @@
+#version 460
+#extension GL_EXT_samplerless_texture_functions : require
+
+// SMAA 4x's temporal half (`gfx/vulkan/smaa.rs`): this frame's S2x blended
+// half and half with the last frame's, reprojected, a port of the reference's
+// `SMAAResolvePS` with `SMAA_REPROJECTION`. The history is the last frame's
+// S2x, never this pass's own output, so nothing accumulates beyond two frames.
+//
+// The reference weighs the history down by how much the pixel's speed changed
+// between the frames, which rejects what was revealed or covered by something
+// moving. Two rejections are added: the sky, which the prepass gave no motion,
+// is reprojected through both views as the TAA resolve does, and where the
+// blended queues drew, whose motion the prepass did not record, the current
+// frame is kept. Both frames are decoded and blended in linear display light.
+//
+// Two more read what the last frame kept beside its S2x, the distance from the
+// camera of the farther of its two samples, signed where it was responsive: a
+// pixel whose nearer sample is farther from the last view than
+// everything within a pixel of where it reprojects was hidden there, and a
+// history that was responsive is kept out unless the responsive pixels are
+// still within a pixel. A pixel, not one texel, and the samples' nearer and
+// farther, because the two jitters move every silhouette by a quarter of a
+// pixel between frames, and blending across that is what 4x is.
+//
+// That pixel and the farther let through where a silhouette was a frame ago,
+// so the nearer sample is kept too: a history that showed something nearer
+// than this pixel's surface is kept only if something that near is within a
+// pixel now.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform texture2D u_current;
+// Point sampled, as the reference fetches its previous frame.
+layout(set = 0, binding = 1) uniform sampler2D u_history;
+layout(set = 0, binding = 2) uniform sampler2D u_speed_history;
+layout(set = 0, binding = 3) uniform texture2D u_velocity;
+layout(set = 0, binding = 4) uniform texture2D u_depth;
+// The blended queue's transmittance and the refraction's coverage; bound to
+// something else and unread where the frame has neither.
+layout(set = 0, binding = 5) uniform texture2D u_reveal;
+layout(set = 0, binding = 6) uniform texture2D u_refraction;
+layout(set = 0, binding = 7, rgb10_a2) uniform writeonly image2D u_output;
+layout(set = 0, binding = 8, r8) uniform writeonly image2D u_speed;
+layout(set = 0, binding = 9) uniform Params {
+    mat4 inv_view_proj;
+    mat4 prev_view_proj;
+    // x != 0 to ignore the history; y = which blended queues drew.
+    uvec4 flags;
+    // xy: the NDC offset this frame's depth was rasterised at.
+    vec4 jitter;
+} params;
+layout(set = 0, binding = 10) uniform texture2D u_depth_history;
+layout(set = 0, binding = 11, rg16f) uniform writeonly image2D u_depth_kept;
+layout(set = 0, binding = 12) uniform texture2DMS u_depth_samples;
+
+#include "depth.glsl"
+#include "tonemap.glsl"
+
+const uint BLENDED = 1u;
+const uint REFRACTED = 2u;
+
+// The reference's velocity weighting.
+const float SMAA_REPROJECTION_WEIGHT_SCALE = 30.0;
+
+// `oit_composite.comp`'s threshold, under which nothing blended was drawn.
+const float FULLY_REVEALED = 1.0 - (0.5 / 255.0);
+
+// How much farther than the farthest of the last frame's neighbourhood a
+// surface may be and still be one it showed: `deferred_msaa_resolve.frag`'s
+// threshold for two samples being separate surfaces.
+const float HIDDEN_RATIO = 0.02;
+
+// The largest half float: the sky's distance, and anything farther's.
+const float HALF_MAX = 65504.0;
+
+// Where the nearer sample under `pixel` was in the last view, had it held
+// still: the sky farther than anything.
+float nearer_then(ivec2 pixel, ivec2 size) {
+    ivec2 under = texel_under(pixel, size, textureSize(u_depth_samples));
+    float depth = depth_nearest(texelFetch(u_depth_samples, under, 0).r,
+        texelFetch(u_depth_samples, under, 1).r);
+    if (depth_is_far(depth)) {
+        return HALF_MAX;
+    }
+    vec2 ndc = (vec2(pixel) + 0.5) / vec2(size) * 2.0 - 1.0 - params.jitter.xy;
+    vec4 world = params.inv_view_proj * vec4(ndc, depth, 1.0);
+    return (params.prev_view_proj * world).w / world.w;
+}
+
+bool responsive_at(ivec2 pixel) {
+    bool responsive = false;
+    if ((params.flags.y & BLENDED) != 0u) {
+        responsive = texelFetch(u_reveal, pixel, 0).r < FULLY_REVEALED;
+    }
+    if ((params.flags.y & REFRACTED) != 0u) {
+        responsive = responsive || texelFetch(u_refraction, pixel, 0).a > 0.5 / 255.0;
+    }
+    return responsive;
+}
+
+void main() {
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(u_output);
+    if (any(greaterThanEqual(pixel, size))) {
+        return;
+    }
+
+    vec3 current = display_decode(texelFetch(u_current, pixel, 0).rgb);
+    vec2 uv = (vec2(pixel) + 0.5) / vec2(size);
+
+    ivec2 under = texel_under(pixel, size, textureSize(u_depth, 0));
+    float depth = texelFetch(u_depth, under, 0).r;
+    vec2 previous_uv;
+    if (depth_is_far(depth)) {
+        vec4 world = params.inv_view_proj * vec4(uv * 2.0 - 1.0, DEPTH_FAR, 1.0);
+        vec4 previous = params.prev_view_proj * vec4(world.xyz / world.w, 1.0);
+        previous_uv = (previous.xy / previous.w) * 0.5 + 0.5;
+    } else {
+        previous_uv = uv - texelFetch(u_velocity, under, 0).rg;
+    }
+    float speed = sqrt(5.0 * length(uv - previous_uv));
+    imageStore(u_speed, pixel, vec4(speed));
+
+    // Each sample's surface through the unjittered inverse with the jitter
+    // taken off: its clip w is its distance now, and through the last view
+    // where it was then, had it held still. The sky is farther than anything,
+    // not at the far plane, whose distance a turn of the view changes.
+    float first = texelFetch(u_depth_samples, under, 0).r;
+    float second = texelFetch(u_depth_samples, under, 1).r;
+    vec2 ndc = uv * 2.0 - 1.0 - params.jitter.xy;
+    float distance_now = HALF_MAX;
+    if (!depth_is_far(depth_farthest(first, second))) {
+        vec4 farther = params.inv_view_proj * vec4(ndc, depth_farthest(first, second), 1.0);
+        distance_now = min(1.0 / farther.w, HALF_MAX);
+    }
+    float nearer_now = HALF_MAX;
+    float distance_then = HALF_MAX;
+    if (!depth_is_far(depth_nearest(first, second))) {
+        vec4 nearer = params.inv_view_proj * vec4(ndc, depth_nearest(first, second), 1.0);
+        nearer_now = min(1.0 / nearer.w, HALF_MAX);
+        distance_then = (params.prev_view_proj * nearer).w / nearer.w;
+    }
+
+    bool responsive = responsive_at(pixel);
+    float signed_distance = responsive ? -distance_now : distance_now;
+    imageStore(u_depth_kept, pixel, vec4(signed_distance, nearer_now, 0.0, 0.0));
+    bool outside = any(lessThan(previous_uv, vec2(0.0))) || any(greaterThan(previous_uv, vec2(1.0)));
+
+    vec3 resolved = current;
+    if (params.flags.x == 0u && !responsive && !outside) {
+        float previous_speed = textureLod(u_speed_history, previous_uv, 0.0).r;
+        float speed_now = min(speed, 1.0);
+        float delta = abs(speed_now * speed_now - previous_speed * previous_speed) / 5.0;
+        float weight = 0.5 * clamp(1.0 - sqrt(delta) * SMAA_REPROJECTION_WEIGHT_SCALE, 0.0, 1.0);
+
+        // The texel the point-sampled history reads, and the eight around it.
+        ivec2 last = clamp(ivec2(previous_uv * vec2(size)), ivec2(0), size - 1);
+        if (weight > 0.0 && texelFetch(u_depth_history, last, 0).r < 0.0) {
+            bool near = false;
+            for (int y = -1; y <= 1; y++) {
+                for (int x = -1; x <= 1; x++) {
+                    near = near || responsive_at(clamp(pixel + ivec2(x, y), ivec2(0), size - 1));
+                }
+            }
+            weight = near ? weight : 0.0;
+        }
+        if (weight > 0.0) {
+            float farthest = 0.0;
+            for (int y = -1; y <= 1; y++) {
+                for (int x = -1; x <= 1; x++) {
+                    ivec2 at = clamp(last + ivec2(x, y), ivec2(0), size - 1);
+                    farthest = max(farthest, abs(texelFetch(u_depth_history, at, 0).r));
+                }
+            }
+            weight = distance_then > farthest * (1.0 + HIDDEN_RATIO) ? 0.0 : weight;
+        }
+        float shown = texelFetch(u_depth_history, last, 0).g;
+        if (weight > 0.0 && distance_then > shown * (1.0 + HIDDEN_RATIO)) {
+            float nearest = HALF_MAX;
+            for (int y = -1; y <= 1; y++) {
+                for (int x = -1; x <= 1; x++) {
+                    ivec2 at = clamp(pixel + ivec2(x, y), ivec2(0), size - 1);
+                    nearest = min(nearest, nearer_then(at, size));
+                }
+            }
+            weight = nearest > shown * (1.0 + HIDDEN_RATIO) ? 0.0 : weight;
+        }
+        if (weight > 0.0) {
+            vec3 previous = display_decode(textureLod(u_history, previous_uv, 0.0).rgb);
+            resolved = mix(current, previous, weight);
+        }
+    }
+    imageStore(u_output, pixel, vec4(display_encode(resolved), 1.0));
+}

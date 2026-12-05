@@ -1,6 +1,7 @@
 #version 460
 
 #include "depth.glsl"
+#include "dof_weights.glsl"
 
 // Depth of field, step three: put the two gathered fields back over the sharp
 // frame, at full resolution.
@@ -57,13 +58,13 @@ void main() {
 
     ivec2 under = texel_under(texel, size, textureSize(u_depth, 0));
     float depth = linear_depth(texelFetch(u_depth, under, 0).r);
-    float coc = dof.coc_scale * (1.0 - dof.focus_distance / max(depth, 1e-4));
+    float coc = DOF_COC(depth, dof.coc_scale, dof.focus_distance);
 
     vec4 far = texture(u_far, uv);
-    color = mix(color, resolve(far), clamp(far.a, 0.0, 1.0) * clamp(coc, 0.0, 1.0));
+    color = mix(color, resolve(far), DOF_FAR_WEIGHT(far.a, coc));
 
     vec4 near = texture(u_near, uv);
-    color = mix(color, resolve(near), clamp(near.a, 0.0, 1.0));
+    color = mix(color, resolve(near), DOF_NEAR_WEIGHT(near.a));
 
     imageStore(u_target, texel, vec4(color, 1.0));
 }

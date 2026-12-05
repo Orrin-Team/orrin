@@ -4,6 +4,7 @@ use crate::gfx::rhi::{
     SamplerDesc, SamplerId, TextureViewId, Viewport,
 };
 use crate::gfx::shaders::ShaderId;
+use crate::scene::ToneCurve;
 
 /// Offscreen colour format the frame's radiance is carried in. Float, so values
 /// can exceed 1.0 before tonemapping clamps them back to displayable range.
@@ -45,6 +46,12 @@ pub const HDR_WIDE_FORMAT: crate::gfx::format::Format = crate::gfx::format::Form
 
 pub struct HdrPass {
     tonemap_pipeline: PipelineId,
+    /// The tonemap through [`ToneCurve::GranTurismo`], a variant of its own
+    /// so the ACES one is the shader it was. Built on the first frame that
+    /// asks for it.
+    gran_turismo_pipeline: Option<PipelineId>,
+    swapchain_format: Format,
+    curve: ToneCurve,
     sampler: SamplerId,
     /// The exposure applied when metering is off, already carrying the
     /// compensation dial. With metering on the shader ignores it and reads the
@@ -75,11 +82,33 @@ impl HdrPass {
 
         Self {
             tonemap_pipeline,
+            gran_turismo_pipeline: None,
+            swapchain_format,
+            curve: ToneCurve::Aces,
             sampler,
             manual_exposure: 1.0,
             auto_exposure: true,
             bloom_strength: 0.0,
         }
+    }
+
+    /// The curve this frame is displayed through, building its pipeline the
+    /// first time it is asked for.
+    pub fn set_curve(&mut self, device: &Device, curve: ToneCurve) {
+        if curve == ToneCurve::GranTurismo && self.gran_turismo_pipeline.is_none() {
+            self.gran_turismo_pipeline = Some(device.create_graphics_pipeline(
+                &GraphicsPipelineDesc::fullscreen(
+                    ShaderId::FullscreenVert,
+                    ShaderId::TonemapFragGt,
+                    &[self.swapchain_format],
+                ),
+            ));
+        }
+        self.curve = curve;
+    }
+
+    pub fn curve(&self) -> ToneCurve {
+        self.curve
     }
 
     /// `hdr_view` is the graph's resolved HDR color target, declared as this
@@ -94,8 +123,14 @@ impl HdrPass {
         exposure: BufferId,
         bloom_view: TextureViewId,
     ) {
+        let pipeline = match self.curve {
+            ToneCurve::Aces => self.tonemap_pipeline,
+            ToneCurve::GranTurismo => self
+                .gran_turismo_pipeline
+                .expect("set_curve builds the curve's pipeline"),
+        };
         let set = device.create_bind_group(
-            self.tonemap_pipeline,
+            pipeline,
             0,
             &[
                 Binding {
@@ -124,7 +159,7 @@ impl HdrPass {
             extent: [extent[0] as f32, extent[1] as f32],
             depth_range: [0.0, 1.0],
         });
-        encoder.bind_pipeline(self.tonemap_pipeline);
+        encoder.bind_pipeline(pipeline);
         encoder.bind_group(0, set);
         encoder.push_constants(&[
             self.manual_exposure.to_bits(),

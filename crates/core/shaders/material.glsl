@@ -31,6 +31,12 @@ struct GpuMaterial {
     uvec4 surface;         // x = the first word of this material's parameters in SurfaceParams
 };
 
+// The squared length under which an anisotropy direction map holds no
+// direction. Not a test for zero: an 8-bit texel has no exact half, so the
+// neutral fill decodes to 1/255 on each axis, 3e-5 squared, where the
+// shortest authored direction, one code off centre, is 1.5e-4.
+const float ANISOTROPY_NEUTRAL = 1e-4;
+
 // Feature bits in `tex_flags.y`, mirroring `material_flags` in forward.rs.
 //
 // `v_material` is one value for a whole draw, so every test against these is a

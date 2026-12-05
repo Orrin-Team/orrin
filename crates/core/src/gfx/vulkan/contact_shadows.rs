@@ -99,7 +99,10 @@ impl ContactShadowPass {
     /// — the same call the forward pass shades with, so the two cannot disagree
     /// about which side of a surface the sun is on. The view matrix here is the
     /// frame's, not the camera's own, for the reason every rasterising pass
-    /// takes its matrices from `FrameView`.
+    /// takes its matrices from `FrameView`. `phases` is how many frames the
+    /// picture averages the dither over where that is not the temporal
+    /// resolve's: SMAA 4x's two, or one for a frame with no history, whose
+    /// grain would otherwise change every frame with nothing to average it.
     pub(super) fn begin_frame(
         &mut self,
         device: &Device,
@@ -107,6 +110,7 @@ impl ContactShadowPass {
         view: &FrameView,
         to_sun: Vec3,
         frame: BufferId,
+        phases: Option<u64>,
     ) -> ContactShadowUniforms {
         // A direction, so the view matrix's translation must not apply.
         let light_direction = view.view.transform_vector3(to_sun).normalize_or_zero();
@@ -132,7 +136,7 @@ impl ContactShadowPass {
             settings.intensity.clamp(0.0, 1.0),
             fade_start,
             fade_end,
-            (self.frame % DITHER_PHASES) as f32,
+            (self.frame % phases.unwrap_or(DITHER_PHASES)) as f32,
         ];
         let direction = [light_direction.x, light_direction.y, light_direction.z, 0.0];
         let mut words = [0u32; 12];
@@ -149,7 +153,8 @@ impl ContactShadowPass {
     }
 
     /// `depth_view` and `normal_view` are the prepass's graph outputs, declared
-    /// as this pass's `Sampled` inputs.
+    /// as this pass's `Sampled` inputs; the depth is the detail depth where a
+    /// deferred frame imprints one (`vulkan::gbuffer`).
     pub(super) fn record(
         &self,
         device: &Device,

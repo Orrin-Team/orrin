@@ -321,4 +321,76 @@ Lobes brdf(Surface s, vec3 L, vec3 radiance, float visibility, float back_visibi
     return lobes;
 }
 
+// `brdf`'s `direct` for a surface that does not scatter, with the diffuse lobe
+// apart from the specular ones, for a pass that accumulates the two into
+// separate targets. The same terms in the same order, so the two halves sum to
+// what `brdf` returns; a scattering surface's wrapped and transmitted terms are
+// `brdf`'s alone.
+struct SplitLobes {
+    vec3 diffuse;
+    vec3 specular;
+};
+
+SplitLobes brdf_split(Surface s, vec3 L, vec3 radiance, float visibility) {
+    SplitLobes lobes;
+    lobes.diffuse = vec3(0.0);
+    lobes.specular = vec3(0.0);
+
+    float n_dot_l = max(dot(s.N, L), 0.0);
+    if (n_dot_l <= 0.0) {
+        return lobes;
+    }
+    vec3 H = normalize(L + s.V);
+    float n_dot_h = max(dot(s.N, H), 0.0);
+    float v_dot_h = max(dot(s.V, H), 0.0);
+
+    vec3 F = fresnel_schlick(v_dot_h, s.f0);
+    vec3 specular = base_specular(s, L, H, n_dot_l, n_dot_h) * F * s.energy;
+    vec3 diffuse = (vec3(1.0) - F) * (1.0 - s.metallic) * s.albedo / PI;
+
+    if ((s.flags & MATERIAL_SHEEN) != 0u) {
+        specular += s.sheen_color
+                  * distribution_charlie(n_dot_h, s.sheen_a)
+                  * visibility_neubelt(s.n_dot_v, n_dot_l);
+    }
+
+    if ((s.flags & MATERIAL_CLEARCOAT) == 0u) {
+        lobes.diffuse = diffuse * radiance * n_dot_l * visibility;
+        lobes.specular = specular * radiance * n_dot_l * visibility;
+        return lobes;
+    }
+
+    float Fc = fresnel_schlick(v_dot_h, 0.04) * s.coat;
+    float coat_n_dot_l = max(dot(s.coat_N, L), 0.0);
+    float coat_n_dot_h = max(dot(s.coat_N, H), 0.0);
+    float coat_spec = distribution_ggx(coat_n_dot_h, s.coat_a)
+                    * visibility_kelemen(v_dot_h) * Fc;
+    lobes.diffuse = diffuse * (1.0 - Fc) * n_dot_l * radiance * visibility;
+    lobes.specular = (specular * (1.0 - Fc) * n_dot_l + coat_spec * coat_n_dot_l)
+                   * radiance * visibility;
+    return lobes;
+}
+
+// Where the environment is sampled from for the base lobe.
+//
+// A stretched highlight reflects the world along a normal bent toward the
+// stretch, not along the surface normal: without this an anisotropic surface
+// gets the correct elongated response from every analytic light and a perfectly
+// round one from the sky, which reads as the effect failing on exactly the
+// materials it exists for.
+vec3 ibl_reflection(Surface s) {
+    if ((s.flags & MATERIAL_ANISOTROPY) == 0u) {
+        return reflect(-s.V, s.N);
+    }
+    // The lobe stretches *across* its own axis, so the bend is about the other
+    // one — the bitangent for a positive strength, the tangent for a negative.
+    vec3 axis = s.anisotropy >= 0.0 ? s.B : s.T;
+    vec3 tangent = cross(axis, s.V);
+    vec3 bent = cross(tangent, axis);
+    // Rough surfaces bend further, because a wide lobe reaches further around
+    // the stretch before the environment stops changing across it.
+    float amount = abs(s.anisotropy) * clamp(5.0 * s.perceptual_roughness, 0.0, 1.0);
+    return reflect(-s.V, normalize(mix(s.N, normalize(bent), amount)));
+}
+
 #endif

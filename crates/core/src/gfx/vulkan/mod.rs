@@ -4,6 +4,7 @@ mod contact_shadows;
 mod context;
 mod convert;
 mod cull;
+mod deferred;
 mod descriptors;
 #[cfg(all(feature = "dlss", windows))]
 mod dlss;
@@ -16,6 +17,7 @@ mod forward;
 pub mod frame;
 #[cfg(all(feature = "fsr", windows))]
 mod fsr;
+mod gbuffer;
 mod gi;
 mod gi_gather;
 pub(crate) mod gizmo;
@@ -38,6 +40,7 @@ mod rendering;
 mod resources;
 mod shadow;
 mod skin;
+mod smaa;
 mod ssao;
 mod ssr;
 mod subsurface;
@@ -82,7 +85,7 @@ use crate::scene::{
     BloomSettings, Camera, ContactShadowSettings, CpuMesh, DofSettings, EnvironmentSettings,
     FogSettings, HdrSettings, MaterialHandle, MeshHandle, MotionBlurSettings, PresentSettings,
     RefractionSettings, ShadowSettings, SsaoSettings, SsrSettings, SubsurfaceSettings, TaaSettings,
-    TransparencySettings,
+    ToneCurve, TransparencySettings,
 };
 
 use self::contact_shadows::ContactShadowPass;
@@ -185,6 +188,7 @@ pub use context::upscaler_instance_extensions;
 pub use cull::MAX_SURFACE_SHADERS;
 pub use gizmo::GizmoVertex;
 pub use outline::OutlineItem;
+pub use smaa::SmaaView;
 pub use ui_window::UiSurface;
 
 /// Tightly packed sRGB RGBA8 rows, and the width and height they are rows of.
@@ -273,6 +277,30 @@ pub struct VulkanRenderer {
     bloom: BloomPass,
     /// The one geometry pass in front of shading, shared by SSAO and TAA.
     prepass: GeometryPrepass,
+    /// The deferred path's basepass and resolve. Built on the first frame that
+    /// asks for the path, so a session that never does compiles none of it.
+    gbuffer: Option<gbuffer::GbufferPass>,
+    /// The same at two samples, built on the first frame drawn so.
+    gbuffer_msaa: Option<gbuffer::GbufferPass>,
+    /// Whether a two-sample deferred frame paints the pixels it found edges
+    /// at, as [`set_deferred_edges_view`](Self::set_deferred_edges_view) left it.
+    deferred_edges_view: bool,
+    /// The deferred path's lighting, built beside the basepass.
+    deferred: Option<deferred::DeferredPass>,
+    /// A two-sample deferred frame's samples tone-mapped apart, built on the
+    /// first frame that separates them.
+    smaa: Option<smaa::SmaaPass>,
+    /// Why the last frame that asked to separate its samples could not, so
+    /// that each reason is warned of once.
+    smaa_refused: Option<&'static str>,
+    /// Whether the last frame asked for a two-sample G-buffer the device
+    /// cannot draw, so that it is warned of once.
+    msaa_refused: bool,
+    /// The render path the last frame was drawn on, as the log last said it.
+    path_said: Option<&'static str>,
+    /// What a frame that resolves by SMAA shows, as
+    /// [`set_smaa_view`](Self::set_smaa_view) left it.
+    smaa_view: SmaaView,
     ssao: SsaoPass,
     /// The short march toward the sun, and the visibility mask the forward pass
     /// multiplies its sun term by. Holds only a pipeline and the dither's frame
@@ -336,6 +364,9 @@ pub struct VulkanRenderer {
     /// Which punctual lights can reach each cluster of this frame's view, binned
     /// before the forward pass uploads them. See `gfx::clusters`.
     light_clusters: crate::gfx::clusters::LightClusters,
+    /// The point and spot lights a deferred frame lights through stencil
+    /// volumes, planned beside the clusters. See `gfx::light_volumes`.
+    light_volumes: crate::gfx::light_volumes::LightVolumes,
     /// Debug lines, recorded into the forward pass. Fed only through
     /// `render_with_overlay`.
     line: LinePass,
@@ -367,6 +398,10 @@ pub struct VulkanRenderer {
     /// written into it — the same reason the object sets are kept apart.
     material_set: Option<BindGroupId>,
     texture_set: Option<BindGroupId>,
+    /// Whether some loaded material is flagged on the deferred path, kept
+    /// between frames: `None` once a material or a surface shader changes,
+    /// and answered again by the next frame that asks.
+    any_flagged: Option<bool>,
     prepass_material_set: Option<BindGroupId>,
     prepass_texture_set: Option<BindGroupId>,
     /// The same two again for the shadow pass's cutout pipeline. A third copy
@@ -411,6 +446,15 @@ pub struct VulkanRenderer {
     /// them. Off until then, so a harness that never asks draws the frame it
     /// always did.
     gi_settings: crate::scene::GiSettings,
+    /// How the next frame lights its opaque surfaces, as
+    /// [`set_render_path`](Self::set_render_path) last left it.
+    render_path: crate::scene::RenderPath,
+    /// What a deferred frame draws into depth before its basepass, as
+    /// [`set_deferred`](Self::set_deferred) last left it.
+    deferred_settings: crate::scene::DeferredSettings,
+    /// The cull's views of the camera this frame, which
+    /// [`render_frame`](Self::render_frame) decides with the graph.
+    camera_split: CameraSplit,
     /// The mode the material texture sets were last built for, and a sampler
     /// per mode that has been used, each with that mode's level-of-detail
     /// bias. A handful at most, and kept: a device sampler is not something
@@ -583,13 +627,34 @@ pub(crate) struct VkBackend {
 
 impl VulkanRenderer {
     /// The class `material`'s batches draw in: its built-in one, with the
-    /// surface swapped for a working surface shader that reads it.
+    /// surface swapped for a working surface shader that reads it, flagged
+    /// only on the deferred path.
     fn variant_of(&self, material: u32) -> cull::Variant {
+        self.variant_on(material, self.deferred())
+    }
+
+    /// `variant_of` as it would be on the deferred path or not.
+    fn variant_on(&self, material: u32, deferred: bool) -> cull::Variant {
         let built_in = self
             .materials
             .get(material as usize)
-            .map_or(cull::Variant::STANDARD, GpuMaterial::built_in_variant);
-        self.surfaces.variant(material, built_in)
+            .map_or(cull::Variant::STANDARD, |gpu| {
+                gpu.built_in_variant(deferred)
+            });
+        self.surfaces.variant(material, built_in, deferred)
+    }
+
+    /// Whether any loaded material is flagged on the deferred path, whichever
+    /// path is drawn. Asked every deferred frame, and answered by a walk over
+    /// the materials only after a change, since every change clears it.
+    fn any_flagged(&mut self) -> bool {
+        if let Some(any) = self.any_flagged {
+            return any;
+        }
+        let any = (0..self.materials.len() as u32)
+            .any(|material| self.variant_on(material, true).flagged);
+        self.any_flagged = Some(any);
+        any
     }
 
     /// Every material's class, for comparing across a change to `shader`.
@@ -611,7 +676,16 @@ impl VulkanRenderer {
                 subsurface: self.config.subsurface,
                 masked: false,
             },
-            surface::Twin::Prepass { masked: false },
+            if self.config.deferred {
+                surface::Twin::Basepass {
+                    masked: false,
+                    msaa: self.config.deferred_msaa,
+                    flagged: false,
+                    second_normal: self.config.decals,
+                }
+            } else {
+                surface::Twin::Prepass { masked: false }
+            },
         ]
     }
 
@@ -919,6 +993,16 @@ impl VulkanRenderer {
             skinning: false,
             upscaling: crate::scene::Upscaling::Native,
             vendor_resolve: false,
+            deferred: false,
+            sun_shadow_mask: false,
+            decals: false,
+            decal_materials: false,
+            deferred_prepass: false,
+            deferred_flagged: false,
+            detail_depth: false,
+            deferred_msaa: false,
+            smaa: false,
+            smaa_temporal: false,
         };
         let frame = frame::declare(config).expect("the engine's frame must compile");
         let slots = image_slots(&frame.graph);
@@ -934,6 +1018,15 @@ impl VulkanRenderer {
             exposure,
             bloom,
             prepass,
+            gbuffer: None,
+            gbuffer_msaa: None,
+            deferred_edges_view: false,
+            deferred: None,
+            smaa: None,
+            smaa_refused: None,
+            msaa_refused: false,
+            path_said: None,
+            smaa_view: SmaaView::Picture,
             ssao,
             contact_shadows,
             fog,
@@ -955,6 +1048,7 @@ impl VulkanRenderer {
             shadow_plan: Arc::new(ShadowPlan::default()),
             shadow_atlas_fresh: false,
             light_clusters: Default::default(),
+            light_volumes: Default::default(),
             line,
             gizmo,
             outline,
@@ -967,6 +1061,7 @@ impl VulkanRenderer {
             material_buffer: None,
             material_set: None,
             texture_set: None,
+            any_flagged: None,
             prepass_material_set: None,
             prepass_texture_set: None,
             shadow_material_set: None,
@@ -986,6 +1081,9 @@ impl VulkanRenderer {
                 enabled: false,
                 ..Default::default()
             },
+            render_path: crate::scene::RenderPath::ForwardPlus,
+            deferred_settings: crate::scene::DeferredSettings::default(),
+            camera_split: CameraSplit::Whole,
             texture_bias: crate::scene::Upscaling::Native,
             biased_samplers: Vec::new(),
             upscaler: upscaler::VendorUpscaler::new(),
@@ -1094,6 +1192,36 @@ impl VulkanRenderer {
         if self.config != config {
             self.frame = frame::declare(config).expect("the engine's frame must compile");
             self.config = config;
+            if config.deferred && self.deferred.is_none() {
+                self.deferred = Some(deferred::DeferredPass::new(&self.device, &self.forward));
+            }
+            let basepass = if config.deferred_msaa {
+                &mut self.gbuffer_msaa
+            } else {
+                &mut self.gbuffer
+            };
+            if config.deferred && basepass.is_none() {
+                *basepass = Some(gbuffer::GbufferPass::new(
+                    &self.device,
+                    &self.prepass,
+                    config.deferred_msaa,
+                ));
+            }
+            if config.deferred_msaa {
+                self.deferred
+                    .as_mut()
+                    .expect("built above")
+                    .build_msaa(&self.device, &self.forward);
+                if config.subsurface {
+                    self.subsurface.build_msaa(&self.device);
+                }
+            }
+            if config.smaa && self.smaa.is_none() {
+                self.smaa = Some(smaa::SmaaPass::new(&self.device, config.color_format));
+            }
+            if config.smaa && config.motion_blur {
+                self.motion_blur.build_display(&self.device);
+            }
         } else if !self.backend.is_stale(self.extents()) {
             return;
         }
@@ -1117,6 +1245,9 @@ impl VulkanRenderer {
     /// of the next. Nothing here detects a cut; the caller knows it made one.
     pub fn reset_temporal_history(&self) {
         self.taa.reset();
+        if let Some(smaa) = &self.smaa {
+            smaa.reset();
+        }
     }
 
     /// What resolved the last frame, against what was asked for, and why the
@@ -1527,6 +1658,7 @@ impl VulkanRenderer {
         overlay: Option<&OverlayFrame>,
         lighting: &SceneLighting,
         environment: &EnvironmentSettings,
+        curve: ToneCurve,
     ) -> Option<(material_preview::Viewer, PreviewRequest)> {
         let subjects = overlay?.material_previews;
         let known = |subject: &material_preview::Subject| {
@@ -1550,6 +1682,7 @@ impl VulkanRenderer {
             let side = material_preview::SIZE * material_preview::SUPERSAMPLE;
             Some(PreviewRequest {
                 subject,
+                curve,
                 exposure: material_preview::exposure(
                     &rig,
                     &irradiance,
@@ -1573,6 +1706,7 @@ impl VulkanRenderer {
                 .is_some_and(|request| pass.due(viewer, &request.key(self.preview_inputs)))
         });
         let viewer = pass.choose(due)?;
+        pass.build_curve(&self.device, curve);
         Some((viewer, requests[viewer as usize].take()?))
     }
 
@@ -1713,10 +1847,21 @@ impl RenderBackend for VulkanRenderer {
     }
 
     fn load_material(&mut self, material: &Material) -> MaterialHandle {
+        // The G-buffer names a material by its row in 16 bits (`gbuffer`), so
+        // a row past that would light as whichever material it wraps onto.
+        if self.materials.len() > usize::from(u16::MAX) {
+            tracing::error!(
+                "material table full ({} rows): the G-buffer names a material by a 16-bit \
+                 row, so this material is refused and draws as the default one",
+                self.materials.len()
+            );
+            return MaterialHandle(0);
+        }
         let handle = MaterialHandle(self.materials.len() as u32);
         self.materials.push(forward::to_gpu_material(material));
         self.blends.push(material.blend);
         self.invalidate_material_sets();
+        self.any_flagged = None;
         handle
     }
 
@@ -1735,6 +1880,7 @@ impl RenderBackend for VulkanRenderer {
         if self.variant_of(handle.0) != before {
             self.cull.forget_classes();
         }
+        self.any_flagged = None;
         // The same invalidation an upload does: the buffer and the sets that
         // bind it are rebuilt on the next frame. An edit costs a rebuild per
         // frame while a slider is dragged, and nothing once it is let go.
@@ -1826,6 +1972,7 @@ impl RenderBackend for VulkanRenderer {
         let passes = twin_passes!(self);
         let build = |twin, fragment| passes.build(twin, fragment);
         let handle = self.surfaces.load(&self.device, artifact, &first, &build)?;
+        self.any_flagged = None;
         self.preview_inputs += 1;
         Ok(handle)
     }
@@ -1849,6 +1996,7 @@ impl RenderBackend for VulkanRenderer {
         if self.variants_of(shader) != before {
             self.cull.forget_classes();
         }
+        self.any_flagged = None;
         self.preview_inputs += 1;
         Ok(warnings)
     }
@@ -1867,6 +2015,7 @@ impl RenderBackend for VulkanRenderer {
         if self.variant_of(material.0) != before {
             self.cull.forget_classes();
         }
+        self.any_flagged = None;
         self.preview_inputs += 1;
         Ok(ignored)
     }
@@ -2000,6 +2149,101 @@ impl VulkanRenderer {
     /// on a device that cannot trace, and where ray tracing is off.
     pub fn set_gi(&mut self, settings: crate::scene::GiSettings) {
         self.gi_settings = settings;
+    }
+
+    /// How the frames from here on light their opaque surfaces.
+    pub fn set_render_path(&mut self, path: crate::scene::RenderPath) {
+        if path != self.render_path
+            && path == crate::scene::RenderPath::Deferred
+            && !self.device.supports(Feature::Stencil)
+        {
+            tracing::warn!(
+                "this device cannot render into or sample a D32 depth with a stencil, which \
+                 the G-buffer is, so the deferred path draws as forward+"
+            );
+        }
+        let deferred = self.deferred();
+        self.render_path = path;
+        // The flag is a class bit only the deferred path sets.
+        if self.deferred() != deferred {
+            self.cull.forget_classes();
+        }
+    }
+
+    /// What the deferred frames from here on draw into depth before their
+    /// basepass, and at how many samples.
+    pub fn set_deferred(&mut self, settings: crate::scene::DeferredSettings) {
+        self.deferred_settings = settings;
+    }
+
+    /// Whether a deferred frame at two samples paints the pixels whose
+    /// samples are different surfaces, over its lit frame: what the edges the
+    /// multisampled resolve found look like, as a debug view.
+    pub fn set_deferred_edges_view(&mut self, on: bool) {
+        self.deferred_edges_view = on;
+    }
+
+    /// What a deferred frame resolved by SMAA shows: the picture, or as a
+    /// debug view its first sample's edges or blending weights.
+    pub fn set_smaa_view(&mut self, view: SmaaView) {
+        self.smaa_view = view;
+    }
+
+    /// Whether the next frame takes the deferred path: asked for, and possible
+    /// on this device. Where it is not, [`set_render_path`](Self::set_render_path)
+    /// said so once.
+    fn deferred(&self) -> bool {
+        self.render_path == crate::scene::RenderPath::Deferred
+            && self.device.supports(Feature::Stencil)
+    }
+
+    /// Whether the next frame draws its G-buffer at two samples, as
+    /// `DeferredSettings::msaa` asks. Where a deferred frame asks and the
+    /// device cannot, says so once, and the frame draws one.
+    fn multisamples(&mut self) -> bool {
+        let asked = self.deferred() && self.deferred_settings.msaa;
+        let refused = asked && !self.device.supports(Feature::DeferredMsaa);
+        if refused && !self.msaa_refused {
+            tracing::warn!(
+                "this device cannot draw the G-buffer at two samples and read each of them, \
+                 so the deferred path draws at one"
+            );
+        }
+        self.msaa_refused = refused;
+        asked && !refused
+    }
+
+    /// Whether the next frame is drawn deferred at two samples and tone-maps
+    /// them apart, as `DeferredSettings::resolve` asks. Where it asks and
+    /// cannot, says why once, and the frame averages them.
+    fn separates(&mut self, taa: &TaaSettings) -> bool {
+        let asked = self.deferred()
+            && self.deferred_settings.msaa
+            && self.deferred_settings.resolve != crate::scene::DeferredResolve::Average
+            && self.device.supports(Feature::DeferredMsaa);
+        let refused = if !asked {
+            None
+        } else if !self.device.supports(Feature::DeferredSmaa) {
+            Some("this device cannot store the separated samples")
+        } else if taa.upscaling != crate::scene::Upscaling::Native {
+            Some("an upscaling mode needs the temporal resolve")
+        } else if taa.resolves() && taa.upscaler != crate::scene::Upscaler::BuiltIn {
+            Some("a vendor's upscaler is asked to resolve the frame")
+        } else if self.raytrace.is_some() && self.ray_settings.path_traces() {
+            Some("the path-traced reference is shown in its place")
+        } else {
+            None
+        };
+        if refused != self.smaa_refused {
+            if let Some(reason) = refused {
+                tracing::warn!(
+                    "the deferred frame averages its two samples rather than tone-mapping \
+                     them apart: {reason}"
+                );
+            }
+            self.smaa_refused = refused;
+        }
+        asked && refused.is_none()
     }
 
     /// Whether the next frame traces and reads the irradiance volumes.
@@ -2217,9 +2461,14 @@ impl VulkanRenderer {
             }
         }
 
+        let curve = hdr.curve.resolve(if self.deferred() {
+            crate::scene::RenderPath::Deferred
+        } else {
+            crate::scene::RenderPath::ForwardPlus
+        });
         // Decided before the graph is, because whether the sphere is redrawn is
         // part of the frame's structure.
-        let preview = self.preview_request(overlay, lighting, environment);
+        let preview = self.preview_request(overlay, lighting, environment, curve);
         let preview_due = preview.is_some();
 
         // Laid out before the graph is declared, because whether anything casts
@@ -2234,6 +2483,21 @@ impl VulkanRenderer {
             );
         }
         self.plan_shadows(shadows, camera, lighting);
+
+        // A frame that separates its samples resolves them in place of the
+        // temporal resolve, so the upscaler and the jitter below are handed
+        // settings that do not resolve.
+        let smaa = self.separates(taa);
+        let unresolved;
+        let taa = if smaa {
+            unresolved = TaaSettings {
+                enabled: false,
+                ..*taa
+            };
+            &unresolved
+        } else {
+            taa
+        };
 
         // Whether a vendor's upscaler can resolve this frame is part of its
         // structure, so it is settled first.
@@ -2256,9 +2520,43 @@ impl VulkanRenderer {
         // The frame's structure, and the only thing that recompiles the graph.
         // Everything else about this call — how many objects, which camera, what
         // exposure — flows through the same compiled schedule.
+        let deferred = self.deferred();
+        let deferred_msaa = self.multisamples();
+        let path = match (deferred, deferred_msaa, smaa) {
+            (false, ..) => "forward+",
+            (true, false, _) => "deferred, one sample",
+            (true, true, false) => "deferred, two samples averaged",
+            (true, true, true)
+                if self.deferred_settings.resolve == crate::scene::DeferredResolve::Smaa4x =>
+            {
+                "deferred, two samples resolved by SMAA 4x"
+            }
+            (true, true, true) => "deferred, two samples resolved by SMAA S2x",
+        };
+        if self.path_said != Some(path) {
+            tracing::info!("render path: {path}");
+            self.path_said = Some(path);
+        }
+        // Whether a mesh is marked is asked only where the size alone leaves
+        // the prepass empty.
+        self.camera_split = if deferred {
+            CameraSplit::deferred(self.deferred_settings.prepass_size, || {
+                (0..draws.len()).any(|index| draws.item(index).always_prepass)
+            })
+        } else {
+            CameraSplit::Whole
+        };
+        let sun = deferred::SunDraw::new(
+            &lighting.sun,
+            (self.shadow_plan.views.sun > 0 && shadows.is_some_and(|s| s.strength > 0.0))
+                || contact_shadows.enabled,
+        );
+        let deferred_flagged = deferred && self.any_flagged();
         self.ensure_graph(FrameConfig {
             color_format: self.backend.format(),
-            msaa: taa.msaa,
+            // The G-buffer is single-sample until it has a multisampled shape
+            // of its own, so a deferred frame is too.
+            msaa: taa.msaa && !deferred,
             ssao: ssao.enabled,
             ssao_half_res: ssao.half_resolution,
             contact_shadows: contact_shadows.enabled,
@@ -2336,9 +2634,73 @@ impl VulkanRenderer {
                 0
             },
             skinning: self.skin.live(),
+            deferred,
+            sun_shadow_mask: deferred && sun == deferred::SunDraw::Masked,
+            decals: deferred && !decals.is_empty(),
+            decal_materials: deferred
+                && decals
+                    .iter()
+                    .take(crate::gfx::MAX_DECALS)
+                    .any(|decal| decal.material.is_some()),
+            deferred_prepass: self.camera_split != CameraSplit::Whole,
+            deferred_flagged,
+            detail_depth: deferred && self.deferred_settings.detail_depth,
+            deferred_msaa,
+            smaa,
+            smaa_temporal: smaa
+                && self.deferred_settings.resolve == crate::scene::DeferredResolve::Smaa4x,
         });
 
         self.follow_texture_bias();
+
+        // SMAA 4x's two pairs, this frame's halves and last frame's, as the
+        // images the frame imports them as.
+        if let Some(pass) = self.smaa.as_mut() {
+            let temporal = self.frame.ids.smaa.and_then(|ids| ids.temporal);
+            let views = pass.begin_frame(&self.device, temporal.is_some(), self.backend.extent());
+            if let (Some(ids), Some(views)) = (self.frame.ids.smaa, views) {
+                let temporal = temporal.expect("views only for a frame over time");
+                for (id, whole) in [
+                    (ids.color, views.color),
+                    (temporal.history, views.history),
+                    (temporal.speed, views.speed),
+                    (temporal.speed_history, views.speed_history),
+                    (temporal.depth, views.depth),
+                    (temporal.depth_history, views.depth_history),
+                ] {
+                    self.table.import(
+                        id,
+                        crate::gfx::images::ImageEntry {
+                            whole,
+                            levels: Vec::new(),
+                            layers: Vec::new(),
+                            extent: views.extent,
+                            mip_levels: 1,
+                        },
+                    );
+                }
+            }
+        }
+        // The lookup tables the SMAA weights sample, as the images the frame
+        // imports them as.
+        if let (Some(ids), Some(pass)) = (self.frame.ids.smaa, self.smaa.as_ref()) {
+            let (area, search) = pass.tables();
+            for (id, whole, extent) in [
+                (ids.area, area, smaa::AREA_EXTENT),
+                (ids.search, search, smaa::SEARCH_EXTENT),
+            ] {
+                self.table.import(
+                    id,
+                    crate::gfx::images::ImageEntry {
+                        whole,
+                        levels: Vec::new(),
+                        layers: Vec::new(),
+                        extent,
+                        mip_levels: 1,
+                    },
+                );
+            }
+        }
 
         // Atlases allocated for this frame hold nothing, whatever the plan
         // expected to find in them.
@@ -2499,6 +2861,10 @@ impl VulkanRenderer {
         self.ssao.power = ssao.power;
         self.hdr.manual_exposure = hdr.manual_exposure();
         self.hdr.auto_exposure = hdr.auto_exposure;
+        self.hdr.set_curve(&self.device, curve);
+        if let Some(smaa) = &mut self.smaa {
+            smaa.build_curve(&self.device, curve);
+        }
         self.exposure.begin_frame(hdr, dt);
         self.bloom.begin_frame(bloom, hdr);
         // The scene's passes are sized to `render`, and those after the
@@ -2508,9 +2874,14 @@ impl VulkanRenderer {
         // Before anything records: this is where the frame's subpixel jitter is
         // chosen, and every pass that rasterises geometry has to be drawn with
         // the matrices it returns rather than deriving its own from `camera`.
-        let view = self
-            .taa
-            .begin_frame(&self.device, taa, camera, extents, vendor_resolve);
+        let view = self.taa.begin_frame(
+            &self.device,
+            taa,
+            camera,
+            extents,
+            vendor_resolve,
+            self.config.smaa_temporal,
+        );
         let upscale = upscaler::FrameInputs {
             jitter: view.jitter_pixels.to_array(),
             render,
@@ -2648,14 +3019,21 @@ impl VulkanRenderer {
         if self.surfaces.loaded() > 0 {
             let msaa = self.frame.ids.msaa.is_some();
             let subsurface = self.frame.ids.subsurface.is_some();
+            let deferred = self.frame.ids.gbuffer.is_some();
+            let deferred_msaa = self.config.deferred_msaa;
+            let prepassed = self.frame.ids.deferred_prepass;
+            let decals = self.frame.ids.deferred_decals;
             let previewed = preview
                 .as_ref()
                 .map(|(_, request)| request.subject.material.0);
             let (materials, blends) = (&self.materials, &self.blends);
-            let wants = |material: u32| {
+            let wants = |material: u32, writes_emission: bool| {
                 use crate::gfx::BlendMode;
                 use surface::Twin;
                 let masked = materials[material as usize].is_masked();
+                // As `variant_of` flags it, on the deferred path this is.
+                let flagged = materials[material as usize].is_flagged() || writes_emission;
+                let second_normal = flagged || decals;
                 let preview =
                     (previewed == Some(material)).then_some(Twin::MaterialPreview { masked });
                 match blends[material as usize] {
@@ -2665,17 +3043,38 @@ impl VulkanRenderer {
                             subsurface,
                             masked,
                         }),
-                        Some(Twin::Prepass { masked }),
+                        // Flagged and unmasked is only ever redrawn equal-tested.
+                        if !deferred {
+                            Some(Twin::Prepass { masked })
+                        } else {
+                            (masked || !flagged).then_some(Twin::Basepass {
+                                masked,
+                                msaa: deferred_msaa,
+                                flagged,
+                                second_normal,
+                            })
+                        },
+                        // Unflagged content is redrawn equal-tested where a
+                        // depth prepass ran; flagged content in every
+                        // deferred frame, behind its motion prepass.
+                        (!masked && if flagged { deferred } else { prepassed }).then_some(
+                            Twin::Prepassed {
+                                msaa: deferred_msaa,
+                                flagged,
+                                second_normal,
+                            },
+                        ),
                         preview,
                     ],
-                    BlendMode::Blend => [Some(Twin::Transparency), None, preview],
-                    BlendMode::Transmissive => [Some(Twin::Refraction), None, preview],
+                    BlendMode::Blend => [Some(Twin::Transparency), None, None, preview],
+                    BlendMode::Transmissive => [Some(Twin::Refraction), None, None, preview],
                 }
             };
             let passes = twin_passes!(self);
             let build = |twin, fragment| passes.build(twin, fragment);
             if self.surfaces.ensure(wants, &build) {
                 self.cull.forget_classes();
+                self.any_flagged = None;
                 self.preview_inputs += 1;
             }
         }
@@ -2741,6 +3140,7 @@ impl VulkanRenderer {
                         .zip(surfaces.group(twin)),
                     view_proj: camera.projection(1.0) * camera.view(),
                     exposure: request.exposure,
+                    curve: request.curve,
                 })
             }
             _ => None,
@@ -2963,14 +3363,36 @@ impl VulkanRenderer {
         // the plan's order. A shadow view the plan leaves alone offers the
         // dispatch nothing, so it has no block and no number.
         let cull_views: Vec<CullView> = {
-            let mut views = vec![CullView {
-                volume: CullVolume::Frustum(Frustum::from_view_projection(
-                    view.unjittered_view_proj,
-                )),
-                casters: crate::gfx::shadow_casters::FLAG_VISIBLE,
-                cutoff: [0.0; 2],
-                channels: crate::scene::ALL_CHANNELS,
-            }];
+            let camera_view = |split| {
+                let frustum = Frustum::from_view_projection(view.unjittered_view_proj);
+                if split == cull::Split::None {
+                    return CullView {
+                        volume: CullVolume::Frustum(frustum),
+                        casters: crate::gfx::shadow_casters::FLAG_VISIBLE,
+                        cutoff: [0.0; 2],
+                        channels: crate::scene::ALL_CHANNELS,
+                        split,
+                    };
+                }
+                // The near plane fifth, where the cutoff's depth is measured
+                // from: see `CullView::cutoff`.
+                let p = frustum.planes();
+                let mut planes = [glam::Vec4::ZERO; cull::MAX_PLANES];
+                planes[..6].copy_from_slice(&[p[0], p[1], p[2], p[3], p[5], p[4]]);
+                CullView {
+                    volume: CullVolume::Planes(planes, 6),
+                    casters: crate::gfx::shadow_casters::FLAG_VISIBLE,
+                    cutoff: prepass_cutoff(self.deferred_settings.prepass_size, camera),
+                    channels: crate::scene::ALL_CHANNELS,
+                    split,
+                }
+            };
+            let halves = self.camera_split == CameraSplit::Halves;
+            let mut views = vec![camera_view(if halves {
+                cull::Split::Small
+            } else {
+                cull::Split::None
+            })];
             if let Some(shadows) = shadows {
                 views.extend(shadows.plan.draws.iter().map(|draw| CullView {
                     volume: match draw.volume {
@@ -2985,7 +3407,11 @@ impl VulkanRenderer {
                     casters: draw.casters.mask(),
                     cutoff: draw.cutoff,
                     channels: shadows.views.views[draw.view].channels,
+                    split: cull::Split::None,
                 }));
+            }
+            if halves {
+                views.push(camera_view(cull::Split::Large));
             }
             views
         };
@@ -2994,6 +3420,7 @@ impl VulkanRenderer {
             let materials = &self.materials;
             let surfaces = &self.surfaces;
             let casters = &self.shadow_casters;
+            let deferred = self.deferred();
             self.cull.prepare(
                 &self.device,
                 draws,
@@ -3005,8 +3432,10 @@ impl VulkanRenderer {
                 |material| {
                     let built_in = materials
                         .get(material as usize)
-                        .map_or(cull::Variant::STANDARD, GpuMaterial::built_in_variant);
-                    surfaces.variant(material, built_in)
+                        .map_or(cull::Variant::STANDARD, |gpu| {
+                            gpu.built_in_variant(deferred)
+                        });
+                    surfaces.variant(material, built_in, deferred)
                 },
                 |row| casters.flags(row),
                 cull_views.len() as u32,
@@ -3077,6 +3506,11 @@ impl VulkanRenderer {
                 &view,
                 lighting.sun.direction_to_light(),
                 frame_uniforms.expect("contact shadows read the geometry prepass"),
+                match (self.config.smaa, self.config.smaa_temporal) {
+                    (_, true) => Some(2),
+                    (true, false) => Some(1),
+                    (false, false) => None,
+                },
             )
         });
 
@@ -3123,6 +3557,21 @@ impl VulkanRenderer {
                 camera.projection(aspect),
                 camera.near,
                 camera.far,
+            );
+        }
+        if self.frame.ids.gbuffer.is_some() {
+            profile_scope!("light volumes");
+            let extent = self.backend.extent();
+            let aspect = extent[0] as f32 / extent[1].max(1) as f32;
+            self.light_volumes.plan(
+                lighting,
+                camera.view(),
+                camera.projection(aspect),
+                camera.near,
+                camera.far,
+                |kind, index| {
+                    shadows.is_some_and(|shadows| shadows.views.caster(kind, index).is_some())
+                },
             );
         }
 
@@ -3198,6 +3647,15 @@ impl VulkanRenderer {
             objects.indices,
         ));
 
+        let basepass_frame_set = self.frame.ids.gbuffer.and(frame_uniforms).map(|frame| {
+            if self.config.deferred_msaa {
+                self.gbuffer_msaa.as_ref()
+            } else {
+                self.gbuffer.as_ref()
+            }
+            .expect("a deferred frame builds its basepass")
+            .frame_set(&self.device, frame, decal_block)
+        });
         let record = FrameRecord {
             vk: match &self.backend {
                 Backend::Vulkan(vk) => Some(VkFrame {
@@ -3238,6 +3696,17 @@ impl VulkanRenderer {
             motion_blur: &self.motion_blur,
             oit: &self.oit,
             prepass: &self.prepass,
+            gbuffer: if self.config.deferred_msaa {
+                self.gbuffer_msaa.as_ref()
+            } else {
+                self.gbuffer.as_ref()
+            },
+            deferred_edges_view: self.deferred_edges_view,
+            deferred: self.deferred.as_ref(),
+            smaa: self.smaa.as_ref(),
+            smaa_view: self.smaa_view,
+            light_volumes: &self.light_volumes.volumes,
+            deferred_sun: sun,
             refraction: &self.refraction,
             shadow: &self.shadow,
             ssao: &self.ssao,
@@ -3271,6 +3740,7 @@ impl VulkanRenderer {
             object_rows,
             cull_frame,
             cull_views: &cull_views,
+            camera_split: self.camera_split,
             occlusion_test: self.occlusion.test(occlusion_live),
             occlusion: &self.occlusion,
             caster_sets,
@@ -3283,7 +3753,9 @@ impl VulkanRenderer {
             prepass_object_set,
             prepass_material_set,
             prepass_texture_set,
+            basepass_frame_set,
             decal_block,
+            decals,
             scene_color,
             metered_color,
             shadow_atlas_view: atlas_view,
@@ -3601,6 +4073,8 @@ macro_rules! twin_passes {
             device: &$renderer.device,
             forward: &$renderer.forward,
             prepass: &$renderer.prepass,
+            gbuffer: $renderer.gbuffer.as_ref(),
+            gbuffer_msaa: $renderer.gbuffer_msaa.as_ref(),
             oit: &$renderer.oit,
             refraction: &$renderer.refraction,
         }
@@ -3612,11 +4086,24 @@ struct TwinPasses<'a> {
     device: &'a Device,
     forward: &'a ForwardPass,
     prepass: &'a GeometryPrepass,
+    gbuffer: Option<&'a gbuffer::GbufferPass>,
+    gbuffer_msaa: Option<&'a gbuffer::GbufferPass>,
     oit: &'a OitPass,
     refraction: &'a RefractionPass,
 }
 
 impl TwinPasses<'_> {
+    fn basepass(&self, msaa: bool) -> Result<&gbuffer::GbufferPass, String> {
+        if msaa {
+            self.gbuffer_msaa
+        } else {
+            self.gbuffer
+        }
+        .ok_or_else(|| {
+            "the basepass is not built: no frame has been deferred at its samples".to_string()
+        })
+    }
+
     /// Ask the pass that owns `twin`'s built-in pipeline to build it with
     /// `fragment`.
     fn build(
@@ -3634,6 +4121,33 @@ impl TwinPasses<'_> {
                 .forward
                 .build_twin(self.device, msaa, subsurface, masked, fragment),
             Twin::Prepass { masked } => self.prepass.build_twin(self.device, masked, fragment),
+            // A twin is asked for only in a frame shaped like it, and a
+            // deferred frame builds the pass first.
+            Twin::Basepass {
+                masked,
+                msaa,
+                flagged,
+                second_normal,
+            } => self.basepass(msaa)?.build_twin(
+                self.device,
+                masked,
+                false,
+                flagged,
+                second_normal,
+                fragment,
+            ),
+            Twin::Prepassed {
+                msaa,
+                flagged,
+                second_normal,
+            } => self.basepass(msaa)?.build_twin(
+                self.device,
+                false,
+                true,
+                flagged,
+                second_normal,
+                fragment,
+            ),
             Twin::Transparency => self.oit.build_twin(self.device, fragment),
             Twin::Refraction => self.refraction.build_twin(self.device, fragment),
             Twin::MaterialPreview { masked } => {
@@ -3698,6 +4212,18 @@ struct FrameRecord<'a> {
     motion_blur: &'a MotionBlurPass,
     oit: &'a OitPass,
     prepass: &'a GeometryPrepass,
+    /// Built once a frame has taken the deferred path, at this frame's
+    /// sample count.
+    gbuffer: Option<&'a gbuffer::GbufferPass>,
+    /// Whether the composite paints a two-sample frame's edges.
+    deferred_edges_view: bool,
+    deferred: Option<&'a deferred::DeferredPass>,
+    smaa: Option<&'a smaa::SmaaPass>,
+    smaa_view: SmaaView,
+    /// This frame's planned volumes, in a deferred frame.
+    light_volumes: &'a [crate::gfx::light_volumes::LightVolume],
+    /// How a deferred frame lights the sun.
+    deferred_sun: deferred::SunDraw,
     refraction: &'a RefractionPass,
     shadow: &'a ShadowPass,
     ssao: &'a SsaoPass,
@@ -3730,6 +4256,7 @@ struct FrameRecord<'a> {
     /// geometry pass draws its indirect commands through.
     cull_frame: cull::CullFrame,
     cull_views: &'a [CullView],
+    camera_split: CameraSplit,
     /// The previous frame's pyramid, and whether the cull may conclude anything
     /// from it. Assembled here rather than reached for through `self` because
     /// what the cull binds when the frame does not test is a fallback the pass
@@ -3747,7 +4274,12 @@ struct FrameRecord<'a> {
     prepass_object_set: Option<BindGroupId>,
     prepass_material_set: BindGroupId,
     prepass_texture_set: BindGroupId,
+    /// Set 0 of the deferred depth prepass and both basepass nodes, in a
+    /// deferred frame (`GbufferPass::frame_set`).
+    basepass_frame_set: Option<BindGroupId>,
     decal_block: BufferId,
+    /// What `decal_block` holds, for the deferred path's draw of each.
+    decals: &'a [DecalInstance],
     scene_color: TextureViewId,
     /// What the exposure is metered from. See `FrameIds::metered_color`.
     metered_color: TextureViewId,
@@ -3767,6 +4299,7 @@ struct PreviewRequest {
     subject: material_preview::Subject,
     lighting: forward::PreviewLighting,
     exposure: f32,
+    curve: ToneCurve,
 }
 
 impl PreviewRequest {
@@ -3774,6 +4307,7 @@ impl PreviewRequest {
         material_preview::Key {
             material: self.subject.material,
             orbit: self.subject.orbit,
+            curve: self.curve,
             generation,
             lighting: self.lighting.bytes(),
         }
@@ -3815,6 +4349,46 @@ fn require_gpu_culling(ctx: &VkContext) {
          (`multiDrawIndirect` and `drawIndirectFirstInstance`), which drawing the \
          GPU-culled opaque queue needs"
     );
+}
+
+/// How the cull views the camera, which on a deferred frame with a depth
+/// prepass is as two halves split by size (`cull::Split`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum CameraSplit {
+    /// One view and no prepass: a forward frame, or a deferred one where
+    /// nothing is large.
+    Whole,
+    /// One view, all of it large: a size of zero, which has no small half to
+    /// cull or to draw.
+    Large,
+    /// The small half as view 0 and the large after every shadow view, so the
+    /// shadow views keep their numbers.
+    Halves,
+}
+
+impl CameraSplit {
+    /// For a deferred frame whose prepass takes what spans `size` of the view
+    /// and whatever `marked` says it has marked.
+    fn deferred(size: f32, marked: impl FnOnce() -> bool) -> Self {
+        if size <= 0.0 {
+            CameraSplit::Large
+        } else if size.is_finite() || marked() {
+            CameraSplit::Halves
+        } else {
+            CameraSplit::Whole
+        }
+    }
+}
+
+/// A split camera's cutoff for surfaces spanning `size` of the view's height:
+/// what that share is in metres at the near plane, and its growth per metre
+/// past it.
+fn prepass_cutoff(size: f32, camera: &Camera) -> [f32; 2] {
+    if !size.is_finite() {
+        return [f32::INFINITY, 0.0];
+    }
+    let per_metre = size * 2.0 * (camera.fov_y * 0.5).tan();
+    [per_metre * camera.near, per_metre]
 }
 
 /// Whether the cull also drops what the previous frame's depth already covered:
@@ -3909,10 +4483,26 @@ impl FrameRecord<'_> {
         match self.frame.bodies[pass_id.index()] {
             // A shadow view records one multi-draw per pipeline variant, which
             // the dispatch filled; its cost does not grow with what it casts.
-            PassBody::GeometryPrepass | PassBody::Forward => self.draws.len() as u32,
+            PassBody::GeometryPrepass
+            | PassBody::DeferredPrepassMotion
+            | PassBody::Basepass
+            | PassBody::BasepassFlagged
+            | PassBody::Forward => self.draws.len() as u32,
             PassBody::OitAccumulate => self.transparent.len() as u32,
             PassBody::RefractionDraw => self.refractive.len() as u32,
             _ => 0,
+        }
+    }
+
+    /// The second normal the lighting's set binds: the normal in its place
+    /// where nothing writes it, a frame with neither decals nor flagged
+    /// content, since only the flagged models read it and its format is the
+    /// normal's.
+    fn second_normal(&self, ids: frame::LitGbuffer) -> ResourceId {
+        if self.frame.ids.deferred_decals || self.frame.ids.deferred_flagged {
+            ids.dual_normal
+        } else {
+            ids.normal
         }
     }
 
@@ -3921,14 +4511,34 @@ impl FrameRecord<'_> {
     /// culled for it.
     ///
     /// The view numbering is `cull.rs`'s and is stated once here — the camera,
-    /// then each shadow view in the plan's order — because the dispatch wrote
-    /// its blocks in that order and a pass reading the wrong one draws another
-    /// view's visible set without anything failing.
+    /// then each shadow view in the plan's order, then a split camera's large
+    /// half — because the dispatch wrote its blocks in that order and a pass
+    /// reading the wrong one draws another view's visible set without anything
+    /// failing.
     fn opaque_draws(&self, view: u32) -> Draws<'_> {
         Draws {
             frame: &self.cull_frame,
             view,
             commands: self.cull.commands(),
+        }
+    }
+
+    /// The camera's halves, as the deferred prepass and basepass draw them.
+    fn basepass_draws(&self) -> gbuffer::BasepassDraws<'_> {
+        let camera = Some(self.opaque_draws(0));
+        match self.camera_split {
+            CameraSplit::Whole => gbuffer::BasepassDraws {
+                small: camera,
+                large: None,
+            },
+            CameraSplit::Large => gbuffer::BasepassDraws {
+                small: None,
+                large: camera,
+            },
+            CameraSplit::Halves => gbuffer::BasepassDraws {
+                small: camera,
+                large: Some(self.opaque_draws(self.cull_views.len() as u32 - 1)),
+            },
         }
     }
 
@@ -3949,6 +4559,14 @@ impl FrameRecord<'_> {
     fn vk_view(&self, id: TextureViewId) -> Arc<ImageView> {
         let driver = self.device.vulkan();
         driver.vk_view(id)
+    }
+
+    fn display_motion_blur(&self) -> frame::DisplayMotionBlurIds {
+        self.frame
+            .ids
+            .smaa
+            .and_then(|smaa| smaa.motion_blur)
+            .expect("the graph scheduled motion blur without its images")
     }
 
     fn texture_of(&self, id: ResourceId) -> TextureViewId {
@@ -4101,6 +4719,7 @@ impl FrameRecord<'_> {
             self.swapchain_id,
             body,
             self.env.background,
+            self.environment.draws_skybox(self.env),
         )
         .expect("the executor reached a graphics pass with nothing to render into");
         Encoder::Vulkan(VkEncoder::new(builder, self.device.vulkan())).begin_pass(&rendering);
@@ -4152,6 +4771,7 @@ impl FrameRecord<'_> {
                         swapchain,
                         body,
                         self.env.background,
+                        self.environment.draws_skybox(self.env),
                     )
                     .expect("the executor reached a graphics pass with nothing to render into");
                     encoder.begin_pass(&targets);
@@ -4366,12 +4986,27 @@ impl FrameRecord<'_> {
                 } else {
                     (ids.diffusible, ids.blurred_x)
                 };
+                // A two-sample deferred frame's diffuse light is its
+                // G-buffer's two-sample emissive.
+                let multisampled = !vertical
+                    && self
+                        .frame
+                        .ids
+                        .gbuffer
+                        .is_some_and(|gbuffer| gbuffer.msaa.is_some());
                 let source = self.table.texture(source);
                 let depth = self.table.texture(prepass.depth);
                 let target = self.table.texture(target);
 
-                self.subsurface
-                    .record_blur(self.device, encoder, source, depth, target, vertical);
+                self.subsurface.record_blur(
+                    self.device,
+                    encoder,
+                    source,
+                    depth,
+                    target,
+                    vertical,
+                    multisampled,
+                );
             }
             PassBody::SubsurfaceComposite => {
                 let ids = self
@@ -4381,10 +5016,162 @@ impl FrameRecord<'_> {
                     .expect("subsurface diffusion without its targets");
                 let source = self.texture_of(ids.source);
                 let diffused = self.table.texture(ids.blurred_y);
-                let target = self.table.texture(ids.output);
+                let target = self.table.texture(
+                    ids.output
+                        .expect("the forward path's diffusion composites into its own target"),
+                );
 
                 self.subsurface
                     .record_composite(self.device, encoder, source, diffused, target);
+            }
+            PassBody::DeferredSeparate => {
+                let ids = self
+                    .frame
+                    .ids
+                    .smaa
+                    .expect("the graph scheduled the separation with no images");
+                let msaa = self
+                    .frame
+                    .ids
+                    .gbuffer
+                    .and_then(|gbuffer| gbuffer.msaa)
+                    .expect("a frame separates its samples only at two");
+                let inputs = smaa::SeparateInputs {
+                    frame: self.scene_color,
+                    lit: self.table.texture(msaa.lit),
+                    edges: self.table.texture(msaa.edges),
+                    exposure: self.exposure.exposure_buffer(),
+                    bloom: match self.frame.ids.bloom {
+                        Some(ids) => self.table.texture(ids.result()),
+                        None => self.bloom.black_view(),
+                    },
+                    reveal: self
+                        .frame
+                        .ids
+                        .transparency
+                        .map(|ids| self.table.texture(ids.reveal)),
+                    refraction: self
+                        .frame
+                        .ids
+                        .refraction
+                        .map(|ids| self.table.texture(ids.accum)),
+                    dof: self.frame.ids.dof.map(|ids| smaa::DofInputs {
+                        depth: self.table.texture(
+                            self.frame
+                                .ids
+                                .prepass
+                                .expect("depth of field reads the geometry prepass")
+                                .depth,
+                        ),
+                        near: self.table.texture(ids.near),
+                        far: self.table.texture(ids.far),
+                        constants: self.dof.composite_constants(),
+                    }),
+                };
+                let display = smaa::Display {
+                    manual_exposure: self.hdr.manual_exposure,
+                    auto_exposure: self.hdr.auto_exposure,
+                    bloom_strength: self.hdr.bloom_strength,
+                    curve: self.hdr.curve(),
+                };
+                self.smaa
+                    .expect("a frame that separates its samples builds the pass")
+                    .record_separate(
+                        self.device,
+                        encoder,
+                        &inputs,
+                        &display,
+                        ids.separated.map(|image| self.table.texture(image)),
+                    );
+            }
+            PassBody::SmaaEdges
+            | PassBody::SmaaWeights
+            | PassBody::SmaaBlend
+            | PassBody::TssmaaResolve => {
+                let ids = self
+                    .frame
+                    .ids
+                    .smaa
+                    .expect("the graph scheduled SMAA with no images");
+                let pass = self
+                    .smaa
+                    .expect("a frame that separates its samples builds the pass");
+                let separated = ids.separated.map(|image| self.table.texture(image));
+                let weights = ids.weights.map(|image| self.table.texture(image));
+                let edges = self.table.texture(ids.edges);
+                match body {
+                    PassBody::SmaaEdges => {
+                        let geometric = self
+                            .frame
+                            .ids
+                            .gbuffer
+                            .and_then(|gbuffer| gbuffer.msaa)
+                            .expect("a frame separates its samples only at two")
+                            .edges;
+                        pass.record_edges(
+                            self.device,
+                            encoder,
+                            separated,
+                            self.table.texture(geometric),
+                            edges,
+                        );
+                    }
+                    PassBody::SmaaWeights => {
+                        let phase = ids.temporal.map(|_| self.view.smaa_phase);
+                        pass.record_weights(self.device, encoder, edges, weights, phase);
+                    }
+                    PassBody::TssmaaResolve => {
+                        let temporal = ids.temporal.expect("the resolve over time has its images");
+                        let prepass = self
+                            .frame
+                            .ids
+                            .prepass
+                            .expect("SMAA 4x reprojects by the prepass's motion");
+                        let inputs = smaa::ResolveInputs {
+                            color: self.table.texture(ids.color),
+                            history: self.table.texture(temporal.history),
+                            speed_history: self.table.texture(temporal.speed_history),
+                            depth_history: self.table.texture(temporal.depth_history),
+                            velocity: self.table.texture(prepass.velocity),
+                            depth: self.table.texture(prepass.depth),
+                            samples: self.table.texture(
+                                self.frame
+                                    .ids
+                                    .gbuffer
+                                    .and_then(|gbuffer| gbuffer.msaa)
+                                    .expect("a frame separates its samples only at two")
+                                    .depth,
+                            ),
+                            reveal: self
+                                .frame
+                                .ids
+                                .transparency
+                                .map(|ids| self.table.texture(ids.reveal)),
+                            refraction: self
+                                .frame
+                                .ids
+                                .refraction
+                                .map(|ids| self.table.texture(ids.accum)),
+                        };
+                        pass.record_resolve(
+                            self.device,
+                            encoder,
+                            &self.view,
+                            &inputs,
+                            [temporal.speed, temporal.depth].map(|image| self.table.texture(image)),
+                            self.table.texture(temporal.output),
+                        );
+                    }
+                    _ => pass.record_blend(
+                        self.device,
+                        encoder,
+                        separated,
+                        weights,
+                        edges,
+                        self.table.texture(ids.color),
+                        self.smaa_view,
+                    ),
+                }
             }
             PassBody::OitComposite => {
                 let ids = self
@@ -4551,13 +5338,15 @@ impl FrameRecord<'_> {
                 );
             }
             PassBody::MotionBlurNeighbourMax => {
-                let ids = self
-                    .frame
-                    .ids
-                    .motion_blur
-                    .expect("motion blur without its images");
-                let tiles = self.table.texture(ids.tile);
-                let target = self.table.texture(ids.neighbour);
+                let (tile, neighbour) = match self.frame.ids.motion_blur {
+                    Some(ids) => (ids.tile, ids.neighbour),
+                    None => {
+                        let ids = self.display_motion_blur();
+                        (ids.tile, ids.neighbour)
+                    }
+                };
+                let tiles = self.table.texture(tile);
+                let target = self.table.texture(neighbour);
 
                 self.motion_blur
                     .record_neighbour_max(self.device, encoder, tiles, target);
@@ -4588,6 +5377,42 @@ impl FrameRecord<'_> {
                     depth,
                     neighbour,
                     target,
+                );
+            }
+            PassBody::MotionBlurPack => {
+                let ids = self.display_motion_blur();
+                let prepass = self
+                    .frame
+                    .ids
+                    .prepass
+                    .expect("the graph scheduled motion blur with no prepass");
+                self.motion_blur.record_pack(
+                    self.device,
+                    encoder,
+                    &self.view,
+                    self.table.texture(prepass.velocity),
+                    self.table.texture(prepass.depth),
+                    self.table.texture(ids.packed),
+                    self.table.texture(ids.tile),
+                );
+            }
+            PassBody::MotionBlurDisplayGather | PassBody::MotionBlurSmooth => {
+                let ids = self.display_motion_blur();
+                let smoothing = body == PassBody::MotionBlurSmooth;
+                let (source, target) = if smoothing {
+                    (ids.blurred, ids.smoothed)
+                } else {
+                    let smaa = self.frame.ids.smaa.expect("checked by display_motion_blur");
+                    (smaa.resolved(), ids.blurred)
+                };
+                self.motion_blur.record_display(
+                    self.device,
+                    encoder,
+                    self.table.texture(source),
+                    self.table.texture(ids.packed),
+                    self.table.texture(ids.neighbour),
+                    self.table.texture(target),
+                    smoothing,
                 );
             }
             PassBody::CullReset => {
@@ -4717,6 +5542,158 @@ impl FrameRecord<'_> {
                     self.surfaces,
                 );
             }
+            PassBody::DeferredPrepass => {
+                self.gbuffer
+                    .expect("a deferred frame builds its basepass")
+                    .record_prepass(
+                        encoder,
+                        self.basepass_draws()
+                            .large
+                            .expect("the graph scheduled a prepass with nothing large"),
+                        self.render_extent,
+                        self.basepass_frame_set.unwrap(),
+                        self.prepass_object_set.unwrap(),
+                    );
+            }
+            PassBody::DeferredPrepassMotion => {
+                self.gbuffer
+                    .expect("a deferred frame builds its basepass")
+                    .record_motion(
+                        encoder,
+                        self.basepass_draws(),
+                        self.render_extent,
+                        self.basepass_frame_set.unwrap(),
+                        self.prepass_object_set.unwrap(),
+                    );
+            }
+            PassBody::Basepass | PassBody::BasepassFlagged => {
+                self.gbuffer
+                    .expect("a deferred frame builds its basepass")
+                    .record(
+                        encoder,
+                        self.basepass_draws(),
+                        matches!(body, PassBody::BasepassFlagged),
+                        self.frame.ids.deferred_decals,
+                        self.render_extent,
+                        self.basepass_frame_set.unwrap(),
+                        self.prepass_object_set.unwrap(),
+                        self.prepass_material_set,
+                        self.prepass_texture_set,
+                        self.surfaces,
+                    );
+            }
+            PassBody::DeferredDecals => {
+                let drawn = self
+                    .frame
+                    .ids
+                    .drawn_gbuffer()
+                    .expect("a deferred frame has the basepass's depth");
+                self.gbuffer
+                    .expect("a deferred frame builds its basepass")
+                    .record_decals(
+                        self.device,
+                        encoder,
+                        self.render_extent,
+                        self.frame_uniforms.unwrap(),
+                        self.decal_block,
+                        self.prepass_texture_set,
+                        self.table.texture(drawn.depth),
+                        self.table.texture(drawn.dual_normal),
+                        self.decals,
+                        self.view.view_proj,
+                    );
+            }
+            PassBody::DeferredDecalIds => {
+                let drawn = self
+                    .frame
+                    .ids
+                    .drawn_gbuffer()
+                    .expect("a deferred frame has the basepass's depth");
+                self.gbuffer
+                    .expect("a deferred frame builds its basepass")
+                    .record_decal_ids(
+                        self.device,
+                        encoder,
+                        self.render_extent,
+                        self.frame_uniforms.unwrap(),
+                        self.decal_block,
+                        self.prepass_material_set,
+                        self.prepass_texture_set,
+                        self.table.texture(drawn.depth),
+                        self.decals,
+                        self.view.view_proj,
+                    );
+            }
+            PassBody::DeferredMsaaResolve => {
+                let ids = self
+                    .frame
+                    .ids
+                    .gbuffer
+                    .and_then(|gbuffer| gbuffer.msaa)
+                    .expect("the graph scheduled the multisampled resolve with no samples");
+                let texture = |id| self.table.texture(id);
+                let gbuffer_ids = self.frame.ids.gbuffer.expect("checked above");
+                self.gbuffer
+                    .expect("a deferred frame builds its basepass")
+                    .record_msaa_resolve(
+                        self.device,
+                        encoder,
+                        self.render_extent,
+                        gbuffer::MsaaViews {
+                            depth: texture(ids.depth),
+                            velocity: texture(ids.velocity),
+                            normal: texture(ids.normal),
+                            albedo: texture(gbuffer_ids.albedo),
+                            surface: texture(gbuffer_ids.surface),
+                        },
+                        gbuffer_ids.detail_depth.map(|_| {
+                            self.frame_uniforms
+                                .expect("a deferred frame uploads the prepass's camera")
+                        }),
+                    );
+            }
+            PassBody::DeferredSampleDepth => {
+                let ids = self
+                    .frame
+                    .ids
+                    .gbuffer
+                    .and_then(|gbuffer| gbuffer.msaa)
+                    .expect("the graph scheduled the sample depth with no samples");
+                self.deferred
+                    .expect("a deferred frame builds its lighting")
+                    .record_sample_depth(
+                        self.device,
+                        encoder,
+                        self.render_extent,
+                        self.table.texture(ids.depth),
+                    );
+            }
+            PassBody::DeferredResolve => {
+                let ids = self
+                    .frame
+                    .ids
+                    .gbuffer
+                    .expect("the graph scheduled the resolve with no G-buffer");
+                let prepass = self
+                    .frame
+                    .ids
+                    .prepass
+                    .expect("a deferred frame has the basepass's depth");
+                self.gbuffer
+                    .expect("a deferred frame builds its basepass")
+                    .record_resolve(
+                        self.device,
+                        encoder,
+                        self.render_extent,
+                        self.table.texture(prepass.depth),
+                        self.table.texture(ids.albedo),
+                        self.table.texture(ids.surface),
+                        ids.detail_depth.map(|_| {
+                            self.frame_uniforms
+                                .expect("a deferred frame uploads the prepass's camera")
+                        }),
+                    );
+            }
             // Both AO passes take their viewport from the target they draw
             // into rather than from the frame, because that target is the
             // one thing here that is not always the frame's size. They still
@@ -4726,7 +5703,7 @@ impl FrameRecord<'_> {
             PassBody::SsaoResolve => {
                 let prepass = self.frame.ids.prepass.unwrap();
                 let ids = self.frame.ids.ssao.unwrap();
-                let depth = self.table.texture(prepass.depth);
+                let depth = self.table.texture(self.frame.ids.detail_depth().unwrap());
                 let normal = self.table.texture(prepass.normal);
 
                 self.ssao.record_ao(
@@ -4740,9 +5717,8 @@ impl FrameRecord<'_> {
             }
             PassBody::SsaoBlur => {
                 let ids = self.frame.ids.ssao.unwrap();
-                let prepass = self.frame.ids.prepass.unwrap();
                 let raw_ao = self.table.texture(ids.raw_ao);
-                let depth = self.table.texture(prepass.depth);
+                let depth = self.table.texture(self.frame.ids.detail_depth().unwrap());
 
                 self.ssao.record_blur(
                     self.device,
@@ -4770,7 +5746,7 @@ impl FrameRecord<'_> {
                     .ids
                     .prepass
                     .expect("the graph scheduled contact shadows with no prepass");
-                let depth = self.table.texture(ids.depth);
+                let depth = self.table.texture(self.frame.ids.detail_depth().unwrap());
                 let normal = self.table.texture(ids.normal);
 
                 self.contact_shadows.record(
@@ -4783,6 +5759,186 @@ impl FrameRecord<'_> {
                     depth,
                     normal,
                 );
+            }
+            PassBody::DeferredStencil => {
+                let ids = self
+                    .frame
+                    .ids
+                    .gbuffer
+                    .expect("the graph scheduled the stencil with no G-buffer");
+                self.deferred
+                    .expect("a deferred frame builds its lighting")
+                    .record_stencil(
+                        self.device,
+                        encoder,
+                        self.render_extent,
+                        self.table.texture(ids.surface),
+                        ids.msaa.map(|msaa| self.table.texture(msaa.edges)),
+                    );
+            }
+            PassBody::DeferredShadowMask => {
+                let ids = self
+                    .frame
+                    .ids
+                    .lit_gbuffer()
+                    .expect("the graph scheduled the shadow mask with no G-buffer");
+                self.deferred
+                    .expect("a deferred frame builds its lighting")
+                    .record_shadow_mask(
+                        self.device,
+                        encoder,
+                        self.render_extent,
+                        &self.forward_sets,
+                        self.frame_uniforms
+                            .expect("a deferred frame uploads the prepass's camera"),
+                        deferred::GbufferViews {
+                            depth: self.table.texture(ids.depth),
+                            normal: self.table.texture(ids.normal),
+                            albedo: self.table.texture(ids.albedo),
+                            surface: self.table.texture(ids.surface),
+                            dual_normal: self.table.texture(self.second_normal(ids)),
+                            shadow_mask: None,
+                            edges: self
+                                .frame
+                                .ids
+                                .gbuffer
+                                .and_then(|gbuffer| gbuffer.msaa)
+                                .map(|msaa| self.table.texture(msaa.edges)),
+                        },
+                        self.frame
+                            .ids
+                            .gbuffer
+                            .is_some_and(|gbuffer| gbuffer.msaa.is_some()),
+                    );
+            }
+            PassBody::DeferredLighting => {
+                let ids = self
+                    .frame
+                    .ids
+                    .lit_gbuffer()
+                    .expect("the graph scheduled the lighting with no G-buffer");
+                self.deferred
+                    .expect("a deferred frame builds its lighting")
+                    .record_lighting(
+                        self.device,
+                        encoder,
+                        self.render_extent,
+                        &self.forward_sets,
+                        self.frame_uniforms
+                            .expect("a deferred frame uploads the prepass's camera"),
+                        deferred::GbufferViews {
+                            depth: self.table.texture(ids.depth),
+                            normal: self.table.texture(ids.normal),
+                            albedo: self.table.texture(ids.albedo),
+                            surface: self.table.texture(ids.surface),
+                            dual_normal: self.table.texture(self.second_normal(ids)),
+                            shadow_mask: self
+                                .frame
+                                .ids
+                                .shadow_mask
+                                .map(|id| self.table.texture(id)),
+                            edges: None,
+                        },
+                        self.frame.ids.subsurface.is_some(),
+                        self.frame
+                            .ids
+                            .gbuffer
+                            .is_some_and(|gbuffer| gbuffer.msaa.is_some()),
+                        self.deferred_sun,
+                        self.light_volumes,
+                        self.view.view_proj,
+                    );
+            }
+            PassBody::DeferredComposite => {
+                let ids = self
+                    .frame
+                    .ids
+                    .gbuffer
+                    .expect("the graph scheduled the composite with no G-buffer");
+                let specular = self
+                    .frame
+                    .ids
+                    .deferred_specular
+                    .expect("the composite without the specular light");
+                let lit = self
+                    .frame
+                    .ids
+                    .lit_gbuffer()
+                    .expect("a deferred frame has the basepass's depth");
+                let blurred = self.frame.ids.subsurface.map(|sss| sss.blurred_y);
+                let (diffuse, diffused) = match (blurred, ids.msaa) {
+                    (Some(blurred), None) => (blurred, None),
+                    _ => (ids.emissive, blurred),
+                };
+                self.deferred
+                    .expect("a deferred frame builds its lighting")
+                    .record_composite(
+                        self.device,
+                        encoder,
+                        self.render_extent,
+                        &self.forward_sets,
+                        self.frame_uniforms
+                            .expect("a deferred frame uploads the prepass's camera"),
+                        self.table.texture(lit.depth),
+                        // What `declare` gave the composite as the diffuse
+                        // light: the diffusion's, where it ran at one
+                        // sample, and beside the samples' own at two.
+                        self.table.texture(diffuse),
+                        diffused.map(|diffused| self.table.texture(diffused)),
+                        self.table.texture(specular),
+                        ids.msaa.is_some(),
+                        ids.msaa
+                            .filter(|_| self.deferred_edges_view)
+                            .map(|msaa| self.table.texture(msaa.edges)),
+                    );
+            }
+            // What the forward pass draws after its geometry, in its order.
+            PassBody::DeferredSky => {
+                let deferred = self.deferred.expect("a deferred frame builds its lighting");
+                deferred.begin_sky(encoder);
+                let msaa = self
+                    .frame
+                    .ids
+                    .gbuffer
+                    .is_some_and(|gbuffer| gbuffer.msaa.is_some());
+                self.environment.record_skybox(
+                    self.device,
+                    encoder,
+                    deferred.sky_pipeline(msaa),
+                    &self.view,
+                    self.render_extent,
+                    self.env,
+                    self.fog.uniforms(),
+                    self.fog.volume_or_fallback(
+                        self.frame.ids.fog.map(|ids| self.table.texture(ids.volume)),
+                    ),
+                    self.fog.sampler(),
+                );
+                self.line.record(
+                    self.device,
+                    encoder,
+                    deferred.line_pipeline(msaa),
+                    self.debug_lines,
+                    &self.view,
+                    self.render_extent,
+                );
+            }
+            PassBody::DeferredLitResolve => {
+                let msaa = self
+                    .frame
+                    .ids
+                    .gbuffer
+                    .and_then(|gbuffer| gbuffer.msaa)
+                    .expect("the graph scheduled the lit frame's resolve with no samples");
+                self.deferred
+                    .expect("a deferred frame builds its lighting")
+                    .record_lit_resolve(
+                        self.device,
+                        encoder,
+                        self.render_extent,
+                        self.table.texture(msaa.lit),
+                        self.table.texture(msaa.edges),
+                    );
             }
             PassBody::Forward => {
                 // One question, asked once: the graph decided which render
@@ -4810,11 +5966,10 @@ impl FrameRecord<'_> {
                 self.environment.record_skybox(
                     self.device,
                     encoder,
+                    self.environment.skybox_pipeline(msaa, subsurface),
                     &self.view,
                     self.render_extent,
                     self.env,
-                    subsurface,
-                    msaa,
                     self.fog.uniforms(),
                     self.fog.volume_or_fallback(
                         self.frame.ids.fog.map(|ids| self.table.texture(ids.volume)),
@@ -4827,11 +5982,10 @@ impl FrameRecord<'_> {
                 self.line.record(
                     self.device,
                     encoder,
+                    self.line.pipeline(msaa, subsurface),
                     self.debug_lines,
                     &self.view,
                     self.render_extent,
-                    subsurface,
-                    msaa,
                 );
             }
             PassBody::OitAccumulate => {
@@ -4873,6 +6027,17 @@ impl FrameRecord<'_> {
                 self.raytrace
                     .expect("the graph scheduled a traced pass on a device that cannot trace")
                     .record_debug(self.device, encoder, self.output_extent);
+            }
+            PassBody::Tonemap | PassBody::Screenshot if self.frame.ids.smaa.is_some() => {
+                let ids = self.frame.ids.smaa.expect("checked above");
+                self.smaa
+                    .expect("a frame that separates its samples builds the pass")
+                    .record_display(
+                        self.device,
+                        encoder,
+                        self.output_extent,
+                        self.table.texture(ids.display()),
+                    );
             }
             PassBody::Tonemap | PassBody::Screenshot => {
                 // With bloom off the graph has no chain, so the tonemap
@@ -4967,12 +6132,7 @@ impl FrameRecord<'_> {
                     .ids
                     .material_preview
                     .expect("a preview resolve without its targets");
-                pass.record_resolve(
-                    self.device,
-                    encoder,
-                    self.table.texture(ids.hdr),
-                    frame.exposure,
-                );
+                pass.record_resolve(self.device, encoder, self.table.texture(ids.hdr), frame);
             }
             PassBody::SsrHiz
             | PassBody::SsrSource
@@ -4985,6 +6145,11 @@ impl FrameRecord<'_> {
             | PassBody::SubsurfaceBlurVertical
             | PassBody::SubsurfaceComposite
             | PassBody::OitComposite
+            | PassBody::DeferredSeparate
+            | PassBody::SmaaEdges
+            | PassBody::SmaaWeights
+            | PassBody::SmaaBlend
+            | PassBody::TssmaaResolve
             | PassBody::RefractionScene
             | PassBody::RefractionComposite
             | PassBody::TaaResolve
@@ -4996,6 +6161,9 @@ impl FrameRecord<'_> {
             | PassBody::MotionBlurTileMax
             | PassBody::MotionBlurNeighbourMax
             | PassBody::MotionBlurGather
+            | PassBody::MotionBlurPack
+            | PassBody::MotionBlurDisplayGather
+            | PassBody::MotionBlurSmooth
             | PassBody::LuminanceHistogram
             | PassBody::LuminanceAverage
             | PassBody::UpscalerExposure

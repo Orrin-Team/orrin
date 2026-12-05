@@ -1,0 +1,110 @@
+#version 460
+#extension GL_EXT_samplerless_texture_functions : require
+
+// Each sample of a two-sample deferred frame through the display transform,
+// into an image of its own (`gfx/vulkan/smaa.rs` has the argument). Where the
+// edges leave a pixel clear its samples are one surface and both are the
+// finished frame's colour; there the second sample of the lit frame was never
+// lit and is not read. Where they mark it, each sample moves the finished
+// colour by its own share of the samples' difference, as much of it as the
+// blended queues and the lens let through.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+// The finished single-sample frame: the lit resolve's mean and everything the
+// post chain did to it.
+layout(set = 0, binding = 0) uniform texture2D u_frame;
+layout(set = 0, binding = 1) uniform texture2DMS u_lit;
+layout(set = 0, binding = 2) uniform texture2D u_edges;
+layout(set = 0, binding = 3) readonly buffer Exposure {
+    float exposure;
+    float average_luminance;
+    float ev100;
+} auto_exposure;
+// Sampled as the tonemap samples it, at the pixel's centre.
+layout(set = 0, binding = 4) uniform sampler2D u_bloom;
+// The blended queue's transmittance and the refraction's premultiplied
+// target; bound to something else and unread where the frame has neither.
+layout(set = 0, binding = 5) uniform texture2D u_reveal;
+layout(set = 0, binding = 6) uniform texture2D u_refraction;
+layout(set = 0, binding = 7, rgb10_a2) uniform writeonly image2D u_first;
+layout(set = 0, binding = 8, rgb10_a2) uniform writeonly image2D u_second;
+// What the depth-of-field composite mixed its fields by: the prepass depth,
+// and the two fields sampled as it samples them. Each bound to something else
+// and unread where the frame has no lens.
+layout(set = 0, binding = 9) uniform texture2D u_depth;
+layout(set = 0, binding = 10) uniform sampler2D u_dof_near;
+layout(set = 0, binding = 11) uniform sampler2D u_dof_far;
+
+const uint BLENDED = 1u;
+const uint REFRACTED = 2u;
+const uint FOCUSED = 4u;
+
+layout(push_constant) uniform Push {
+    float manual_exposure;
+    uint use_auto;
+    float bloom_strength;
+    // Which of the passes after the lit resolve that mix it ran this frame.
+    uint queues;
+    // The depth-of-field composite's own push constants.
+    float coc_scale;
+    float focus_distance;
+    float near;
+    float far;
+} push;
+
+#include "depth.glsl"
+#include "dof_weights.glsl"
+#include "tonemap.glsl"
+
+// `oit_composite.comp`'s threshold, under which it keeps the opaque frame as
+// it was.
+const float FULLY_REVEALED = 1.0 - (0.5 / 255.0);
+
+void main() {
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(u_first);
+    if (any(greaterThanEqual(pixel, size))) {
+        return;
+    }
+
+    float exposure = push.use_auto != 0 ? auto_exposure.exposure : push.manual_exposure;
+    vec3 bloom = textureLod(u_bloom, (vec2(pixel) + 0.5) / vec2(size), 0.0).rgb;
+    vec3 frame = texelFetch(u_frame, pixel, 0).rgb;
+    vec3 first = frame;
+    vec3 second = frame;
+    bool edge = texelFetch(u_edges, pixel, 0).r > 0.5;
+
+    if (edge) {
+        // Every pass after the lit resolve is affine in the opaque colour at
+        // this pixel, so a sample's departure from the mean reaches the
+        // picture scaled by what the passes over it keep of it.
+        float transmittance = 1.0;
+        if ((push.queues & BLENDED) != 0u) {
+            float reveal = texelFetch(u_reveal, pixel, 0).r;
+            transmittance = reveal >= FULLY_REVEALED ? 1.0 : reveal;
+        }
+        if ((push.queues & REFRACTED) != 0u) {
+            transmittance *= 1.0 - texelFetch(u_refraction, pixel, 0).a;
+        }
+        if ((push.queues & FOCUSED) != 0u) {
+            vec2 uv = (vec2(pixel) + 0.5) / vec2(size);
+            ivec2 under = texel_under(pixel, size, textureSize(u_depth, 0));
+            float depth = depth_linear(texelFetch(u_depth, under, 0).r, push.near, push.far);
+            float coc = DOF_COC(depth, push.coc_scale, push.focus_distance);
+            transmittance *= (1.0 - DOF_FAR_WEIGHT(textureLod(u_dof_far, uv, 0.0).a, coc))
+                           * (1.0 - DOF_NEAR_WEIGHT(textureLod(u_dof_near, uv, 0.0).a));
+        }
+        vec3 half_difference =
+            0.5 * transmittance * (texelFetch(u_lit, pixel, 0).rgb - texelFetch(u_lit, pixel, 1).rgb);
+        first = max(frame + half_difference, vec3(0.0));
+        second = max(frame - half_difference, vec3(0.0));
+    }
+
+    vec3 shown = display_encode(display(first, exposure, bloom, push.bloom_strength));
+    imageStore(u_first, pixel, vec4(shown, 1.0));
+    if (edge) {
+        shown = display_encode(display(second, exposure, bloom, push.bloom_strength));
+    }
+    imageStore(u_second, pixel, vec4(shown, 1.0));
+}

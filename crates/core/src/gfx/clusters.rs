@@ -23,7 +23,7 @@
 //! which costs that cluster's pixels one attenuation test; it never omits one
 //! that reaches it. The shader still applies each light's own range test.
 //!
-//! `cluster_of` here and `light_cluster` in `shading.glsl` are a lock-step pair,
+//! `cluster_of` here and `light_cluster` in `clusters.glsl` are a lock-step pair,
 //! as are the three grid constants.
 
 use glam::{Mat4, Vec3, Vec4Swizzles};
@@ -62,7 +62,7 @@ impl DepthSlicing {
     }
 }
 
-/// `light_cluster` in `shading.glsl`: the cluster a fragment at framebuffer
+/// `light_cluster` in `clusters.glsl`: the cluster a fragment at framebuffer
 /// position `frag` (pixels, origin top-left) and `view_depth` reads.
 pub fn cluster_of(
     frag: [f32; 2],

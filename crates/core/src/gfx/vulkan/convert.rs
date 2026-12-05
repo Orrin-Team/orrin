@@ -24,6 +24,7 @@ pub(crate) const fn vk_format(format: Format) -> VkFormat {
         Format::Rgba8Unorm => VkFormat::R8G8B8A8_UNORM,
         Format::Rgba8Srgb => VkFormat::R8G8B8A8_SRGB,
         Format::Bgra8Srgb => VkFormat::B8G8R8A8_SRGB,
+        Format::R16Float => VkFormat::R16_SFLOAT,
         Format::Rg16Float => VkFormat::R16G16_SFLOAT,
         Format::Rgba16Float => VkFormat::R16G16B16A16_SFLOAT,
         Format::R32Float => VkFormat::R32_SFLOAT,
@@ -31,6 +32,12 @@ pub(crate) const fn vk_format(format: Format) -> VkFormat {
         Format::D16Unorm => VkFormat::D16_UNORM,
         Format::D32Float => VkFormat::D32_SFLOAT,
         Format::Rg11B10Float => VkFormat::B10G11R11_UFLOAT_PACK32,
+        // Red in the low bits, as GLSL's `rgb10_a2` and Metal's `RGB10A2Unorm`
+        // lay it out; Vulkan names packed formats from the high bits down.
+        Format::Rgb10A2Unorm => VkFormat::A2B10G10R10_UNORM_PACK32,
+        Format::D32FloatS8 => VkFormat::D32_SFLOAT_S8_UINT,
+        Format::Rgba16Uint => VkFormat::R16G16B16A16_UINT,
+        Format::Rgba16Unorm => VkFormat::R16G16B16A16_UNORM,
     }
 }
 
@@ -70,6 +77,9 @@ pub(crate) fn vk_layout(layout: ImageLayout) -> VkLayout {
         ImageLayout::ColorAttachmentOptimal => VkLayout::ColorAttachmentOptimal,
         ImageLayout::DepthStencilAttachmentOptimal => VkLayout::DepthStencilAttachmentOptimal,
         ImageLayout::DepthStencilReadOnlyOptimal => VkLayout::DepthStencilReadOnlyOptimal,
+        ImageLayout::DepthReadOnlyStencilAttachmentOptimal => {
+            VkLayout::DepthReadOnlyStencilAttachmentOptimal
+        }
         ImageLayout::ShaderReadOnlyOptimal => VkLayout::ShaderReadOnlyOptimal,
         ImageLayout::TransferSrcOptimal => VkLayout::TransferSrcOptimal,
         ImageLayout::TransferDstOptimal => VkLayout::TransferDstOptimal,
@@ -196,7 +206,7 @@ mod tests {
     use vulkano::buffer::BufferUsage as VkBufferUsage;
     use vulkano::format::Format as Vk;
     use vulkano::image::{
-        ImageLayout as VkLayout, ImageUsage as VkImageUsage, SampleCount as VkSamples,
+        ImageAspects, ImageLayout as VkLayout, ImageUsage as VkImageUsage, SampleCount as VkSamples,
     };
     use vulkano::sync::{AccessFlags as VkAccess, PipelineStages as VkStages};
 
@@ -212,6 +222,7 @@ mod tests {
             (Format::Rgba8Unorm, Vk::R8G8B8A8_UNORM),
             (Format::Rgba8Srgb, Vk::R8G8B8A8_SRGB),
             (Format::Bgra8Srgb, Vk::B8G8R8A8_SRGB),
+            (Format::R16Float, Vk::R16_SFLOAT),
             (Format::Rg16Float, Vk::R16G16_SFLOAT),
             (Format::Rgba16Float, Vk::R16G16B16A16_SFLOAT),
             (Format::R32Float, Vk::R32_SFLOAT),
@@ -219,11 +230,27 @@ mod tests {
             (Format::D16Unorm, Vk::D16_UNORM),
             (Format::D32Float, Vk::D32_SFLOAT),
             (Format::Rg11B10Float, Vk::B10G11R11_UFLOAT_PACK32),
+            (Format::Rgb10A2Unorm, Vk::A2B10G10R10_UNORM_PACK32),
+            (Format::D32FloatS8, Vk::D32_SFLOAT_S8_UINT),
+            (Format::Rgba16Uint, Vk::R16G16B16A16_UINT),
+            (Format::Rgba16Unorm, Vk::R16G16B16A16_UNORM),
         ];
         assert_eq!(named.len(), Format::ALL.len(), "a format has no row");
         for (format, vk) in named {
             assert_eq!(vk_format(format), vk, "{format:?}");
             assert_eq!(format_from_vk(vk), Some(format), "{vk:?}");
+            // What the views and barriers on an image are derived from.
+            let aspects = vk.aspects();
+            assert_eq!(
+                aspects.intersects(ImageAspects::DEPTH),
+                format.is_depth(),
+                "{format:?}"
+            );
+            assert_eq!(
+                aspects.intersects(ImageAspects::STENCIL),
+                format.has_stencil(),
+                "{format:?}"
+            );
         }
         assert_eq!(format_from_vk(Vk::BC7_UNORM_BLOCK), None);
     }
@@ -260,6 +287,10 @@ mod tests {
             (
                 ImageLayout::DepthStencilReadOnlyOptimal,
                 VkLayout::DepthStencilReadOnlyOptimal,
+            ),
+            (
+                ImageLayout::DepthReadOnlyStencilAttachmentOptimal,
+                VkLayout::DepthReadOnlyStencilAttachmentOptimal,
             ),
             (
                 ImageLayout::ShaderReadOnlyOptimal,

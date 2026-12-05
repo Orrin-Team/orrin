@@ -7,8 +7,8 @@ use std::sync::Arc;
 use orrin_ecs::{Entity, World};
 
 use crate::diff::FieldChange;
-use crate::reflect::{Reflect, Resolve};
-use crate::value::{Value, ValueError};
+use crate::reflect::{Reflect, Resolve, Variant};
+use crate::value::{PathSegment, Value, ValueError};
 
 /// Why a batch of [`FieldChange`]s could not land on a component.
 ///
@@ -134,6 +134,9 @@ pub struct FieldInfo {
 /// The v1 set is closed — presence, read, write, remove, diff, apply,
 /// default. No method invocation and no open-ended metadata queries; additions
 /// need a consumer that demonstrably needs them.
+///
+/// `variants` is one: the inspector offers an enum field's alternatives, which
+/// a `Value` cannot name.
 pub struct ComponentVtable {
     pub id: ComponentId,
     /// Display name for the inspector. Unlike `id`, this may change freely.
@@ -172,6 +175,10 @@ pub struct ComponentVtable {
     /// them does not fit.
     pub apply: fn(&Self, &mut World, Entity, &[FieldChange]) -> Result<(), ApplyError>,
     pub default: fn(&Self) -> Value,
+    /// [`Reflect::variants`] of the component's type, for `value` as `read`
+    /// gave it. `None` for a script or resolved component, whose types the
+    /// registry has no table for.
+    pub variants: fn(&Self, &Value, &[PathSegment]) -> Option<&'static [Variant]>,
 }
 
 /// The calling half of the table. A field and a method may share a name in
@@ -215,6 +222,10 @@ impl ComponentVtable {
 
     pub fn default(&self) -> Value {
         (self.default)(self)
+    }
+
+    pub fn variants(&self, value: &Value, path: &[PathSegment]) -> Option<&'static [Variant]> {
+        (self.variants)(self, value, path)
     }
 
     /// The binding a script entry's own functions were built to read. Panicking
@@ -298,6 +309,7 @@ impl Registry {
                 Ok(())
             },
             default: |_| T::default().to_value(),
+            variants: |_, value, path| T::variants(value, path),
         });
         self.by_type.insert(type_id, index);
     }
@@ -348,6 +360,7 @@ impl Registry {
                 v.write(world, entity, &value).map_err(ApplyError::Value)
             },
             default: |_| T::default_value(),
+            variants: |_, _, _| None,
         });
         self.by_type.insert(type_id, index);
     }
@@ -421,6 +434,7 @@ impl Registry {
                 let b = v.binding();
                 b.bridge.default(&b.type_name)
             },
+            variants: |_, _, _| None,
         });
     }
 

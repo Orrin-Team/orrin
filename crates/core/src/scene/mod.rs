@@ -30,6 +30,7 @@ mod present;
 mod previews;
 mod ray_tracing;
 pub mod registry;
+mod render_path;
 pub mod render_settings;
 mod shadow;
 mod ssao;
@@ -62,7 +63,7 @@ pub use editor_hidden::EditorHidden;
 pub use environment::{EnvironmentSettings, Hdri, HdriError, load_hdri, sky_pixels};
 pub use fog::FogSettings;
 pub use gi::{GiDebugView, GiGatherResolution, GiSettings};
-pub use hdr::HdrSettings;
+pub use hdr::{HdrSettings, ToneCurve, ToneCurveChoice};
 pub use hierarchy::{
     Hierarchy, HierarchyError, can_reparent, despawn_recursive, ensure_current, is_transform_root,
     parent_world_matrix, propagate_transforms, reparent,
@@ -81,6 +82,7 @@ pub use previews::{
 };
 pub use ray_tracing::{RayDebugView, RayTracingSettings};
 pub use registry::register_components;
+pub use render_path::{DeferredResolve, DeferredSettings, RenderPath};
 pub use render_settings::RenderSettings;
 pub use shadow::{MAX_SHADOW_SHARPNESS, MAX_SUN_ANGLE, ShadowDebugView, ShadowSettings};
 pub use ssao::SsaoSettings;

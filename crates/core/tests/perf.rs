@@ -29,6 +29,9 @@
 //! - `ORRIN_PERF_EMPTY=1` despawns everything with a mesh after the scene is
 //!   built, leaving the camera, the lights and the environment: what the frame
 //!   costs with nothing in it.
+//! - `ORRIN_PERF_DECALS=0` despawns every decal, so the deferred frame takes
+//!   its decal-free shape: no decal nodes, and no second normal from the
+//!   basepass.
 //! - `ORRIN_PERF_SSAO_HALF=0` resolves the occlusion at the full extent, which
 //!   is the pair of numbers the `SsaoSettings::half_resolution` default is
 //!   judged against.
@@ -50,6 +53,10 @@
 //!   with a parameter and the time in it: what the feature costs in use, from
 //!   the extra classes, the twins and the parameter buffer. Needs the default
 //!   `shader-compiler` feature.
+//! - `ORRIN_PERF_FLAGGED=<percent>` gives that share of the `ORRIN_STRESS`
+//!   cubes a material the deferred path draws as flagged content, half of
+//!   them emissive and half anisotropic: the `basepass_flagged` row's load,
+//!   against the `basepass` it takes from.
 //! - `ORRIN_PERF_MOTION=1` plays the scene rather than photographing it: every
 //!   `Spin` turns and the camera walks a circle at about walking pace. Without
 //!   it nothing in the frame changes from one to the next, which is the one
@@ -88,6 +95,35 @@
 //!   half of the comparison `TaaSettings::msaa` exists for: multisampled, the
 //!   pass writes and resolves its own targets and cannot depth-test `EQUAL`
 //!   against the prepass, so it rasterises every triangle a second time.
+//! - `ORRIN_PERF_DEFERRED=1` lights the opaque surfaces from a G-buffer
+//!   rather than forward+ (`RenderPath::Deferred`): the `basepass`,
+//!   `deferred_resolve`, `deferred_stencil`, `deferred_shadow_mask`,
+//!   `deferred_lighting`, `deferred_composite` and `deferred_sky` rows in the
+//!   `geometry_prepass` and `forward` rows' place, and `deferred_prepass`
+//!   before the basepass where the prepass takes anything. Where a material
+//!   is flagged (`cull::Variant::flagged`), as the demo scene's neon and
+//!   lobes are, `deferred_prepass_motion` before the basepass and
+//!   `basepass_flagged` after it, the draft's prepass steps 2/3 and 3/3 and
+//!   basepass step 5/5.
+//! - `ORRIN_PERF_PREPASS` is the deferred depth prepass's
+//!   `DeferredSettings::prepass_size`: the share of the view's height a
+//!   surface must span to be drawn into depth first, `0` for every unmasked
+//!   surface and `inf` for none, which declares no prepass. Unset, the
+//!   default.
+//! - `ORRIN_PERF_DETAIL_DEPTH=0` keeps the deferred contact shadows and
+//!   occlusion on the flat depth (`DeferredSettings::detail_depth`), so the
+//!   resolve writes no detail depth.
+//! - `ORRIN_PERF_DEFERRED_MSAA=1`, with `ORRIN_PERF_DEFERRED=1`, draws the
+//!   G-buffer at two samples (`DeferredSettings::msaa`): the `deferred_prepass`,
+//!   `basepass` and decal rows at two samples, and `deferred_msaa_resolve`
+//!   copying sample 0 to the single-sample G-buffer before the
+//!   `deferred_resolve` row. On a device without `Feature::DeferredMsaa` the
+//!   frame is the single-sample one, and the log says so.
+//! - `ORRIN_PERF_DEFERRED_SMAA=1`, with both of those, tone-maps the two
+//!   samples apart and resolves them by SMAA S2x (`DeferredResolve::Smaa`): no
+//!   `taa_resolve` row, and `deferred_separate`, `smaa_edges`, `smaa_weights`
+//!   and `smaa_blend` before the tonemap. `=4x` resolves by SMAA 4x
+//!   (`DeferredResolve::Smaa4x`), with a `tssmaa_resolve` row after them.
 //! - `ORRIN_PERF_UPSCALE` is `quality`, `balanced`, `performance` or `ultra`:
 //!   the scene rendered at that fraction of `ORRIN_PERF_EXTENT` and the
 //!   temporal resolve bringing it up. Every pass up to the resolve is then
@@ -149,6 +185,45 @@ fn read_every_material_through_a_surface_shader(renderer: &mut VulkanRenderer) {
 #[cfg(not(feature = "shader-compiler"))]
 fn read_every_material_through_a_surface_shader(_: &mut VulkanRenderer) {
     panic!("ORRIN_PERF_SURFACE needs the shader-compiler feature");
+}
+
+/// `percent` of every hundred stress cubes moved onto a glowing clay or an
+/// anisotropic one, alternately.
+fn flag_stress_cubes(world: &mut World, renderer: &mut VulkanRenderer, percent: usize) {
+    use orrin_core::gfx::{Material, RenderBackend};
+    use orrin_core::scene::Name;
+    let base = Material {
+        base_color: glam::Vec3::splat(0.6),
+        roughness: 0.6,
+        ..Material::default()
+    };
+    let materials = [
+        renderer.load_material(&Material {
+            emissive: glam::Vec3::new(200.0, 120.0, 60.0),
+            ..base
+        }),
+        renderer.load_material(&Material {
+            anisotropy: 0.8,
+            ..base
+        }),
+    ];
+    let cubes: Vec<_> = world
+        .entities()
+        .filter_map(|entity| {
+            let index = world
+                .get::<Name>(entity)?
+                .as_str()
+                .strip_prefix("Stress Cube ")?
+                .parse::<usize>()
+                .ok()?;
+            (index % 100 < percent).then_some((entity, index))
+        })
+        .collect();
+    let count = cubes.len();
+    for (entity, index) in cubes {
+        world.insert(entity, materials[index % 2]);
+    }
+    println!("{count} stress cubes flagged");
 }
 
 /// Frames whose numbers are thrown away: the temporal resolve has no history on
@@ -274,6 +349,20 @@ fn frame_cost() {
         }
     }
 
+    if env_usize("ORRIN_PERF_DECALS", 1) == 0 {
+        let decals: Vec<_> = world
+            .entities()
+            .filter(|&entity| world.has::<orrin_core::scene::Decal>(entity))
+            .collect();
+        for entity in decals {
+            world.despawn(entity);
+        }
+    }
+
+    let flagged = env_usize("ORRIN_PERF_FLAGGED", 0);
+    if flagged > 0 {
+        flag_stress_cubes(&mut world, &mut renderer, flagged);
+    }
     if env_usize("ORRIN_PERF_SURFACE", 0) != 0 {
         read_every_material_through_a_surface_shader(&mut renderer);
     }
@@ -374,6 +463,25 @@ fn frame_cost() {
         fitted_cascades: env_usize("ORRIN_PERF_FITTED", 0) as u32,
         ..ShadowSettings::default()
     });
+
+    if env_usize("ORRIN_PERF_DEFERRED", 0) != 0 {
+        renderer.set_render_path(orrin_core::scene::RenderPath::Deferred);
+    }
+    let mut deferred = orrin_core::scene::DeferredSettings::default();
+    if let Ok(size) = std::env::var("ORRIN_PERF_PREPASS") {
+        deferred.prepass_size = size
+            .trim()
+            .parse()
+            .expect("ORRIN_PERF_PREPASS is a share of the view's height, or inf");
+    }
+    deferred.detail_depth = env_usize("ORRIN_PERF_DETAIL_DEPTH", 1) != 0;
+    deferred.msaa = env_usize("ORRIN_PERF_DEFERRED_MSAA", 0) != 0;
+    deferred.resolve = match std::env::var("ORRIN_PERF_DEFERRED_SMAA").as_deref() {
+        Ok("4x") => orrin_core::scene::DeferredResolve::Smaa4x,
+        Ok(value) if value.trim() != "0" => orrin_core::scene::DeferredResolve::Smaa,
+        _ => orrin_core::scene::DeferredResolve::Average,
+    };
+    renderer.set_deferred(deferred);
 
     if env_usize("ORRIN_PERF_RAYS", 0) != 0 {
         renderer.set_ray_tracing(orrin_core::scene::RayTracingSettings {

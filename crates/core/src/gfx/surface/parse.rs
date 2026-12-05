@@ -14,6 +14,8 @@ pub struct SurfaceShader {
     /// Every macro the source `#define`s, so the stitched file can undefine
     /// them before the engine's code resumes.
     defines: Vec<String>,
+    /// See [`writes_emission`](Self::writes_emission).
+    writes_emission: bool,
 }
 
 /// A problem with a surface shader, at a 1-based line of its source when there
@@ -67,6 +69,7 @@ impl SurfaceShader {
         // The last two tokens at file scope, to spot `void surface (`.
         let mut last: [Option<Token>; 2] = [None, None];
         let mut has_surface = false;
+        let mut writes_emission = false;
 
         for (index, line) in stripped.lines().enumerate() {
             let number = index as u32 + 1;
@@ -83,6 +86,11 @@ impl SurfaceShader {
                     if let ("define", Some(Token::Ident(defined))) = (name, rest.first()) {
                         defines.push(defined.to_string());
                     }
+                    // A pasted token could spell the field without naming it.
+                    writes_emission |= mentions_emission(&rest)
+                        || rest
+                            .windows(2)
+                            .any(|pair| pair == [Token::Punct('#'), Token::Punct('#')]);
                     for token in rest {
                         if let Some(reason) = forbidden_token(token) {
                             errors.push(SurfaceError::at(number, reason));
@@ -95,6 +103,7 @@ impl SurfaceShader {
             }
 
             let tokens = tokens(line);
+            writes_emission |= mentions_emission(&tokens);
             if depth.file_scope() && tokens.first() == Some(&Token::Ident("param")) {
                 match declaration(&tokens[1..]) {
                     Ok((name, kind)) => {
@@ -161,11 +170,20 @@ impl SurfaceShader {
             lines,
             body,
             defines,
+            writes_emission,
         })
     }
 
     pub fn params(&self) -> &ParamTable {
         &self.params
+    }
+
+    /// Whether the function may write `o.emissive`: it names `emissive`
+    /// anywhere, or pastes a token together. A function that never does leaves
+    /// the material's own emission, which its record says; one that might is
+    /// drawn as emissive content on the deferred path whatever it writes.
+    pub fn writes_emission(&self) -> bool {
+        self.writes_emission
     }
 
     #[cfg_attr(
@@ -309,6 +327,10 @@ impl Depth {
             _ => {}
         }
     }
+}
+
+fn mentions_emission(tokens: &[Token]) -> bool {
+    tokens.contains(&Token::Ident("emissive"))
 }
 
 fn forbidden_directive(name: &str) -> Option<String> {
@@ -1049,6 +1071,29 @@ void surface(in SurfaceIn i, inout SurfaceOut o) {
             assert_eq!(line, 2, "{name}");
             assert!(message.contains(name), "{name}: {message}");
         }
+    }
+
+    /// The flag must never miss a function that can write emission, since a
+    /// miss would leave its emission out of the basepass that draws it;
+    /// a false alarm costs only a draw in the flagged range.
+    #[test]
+    fn only_a_function_that_may_write_emission_says_so() {
+        let flag = |body: &str| {
+            SurfaceShader::parse(&format!(
+                "void surface(in SurfaceIn i, inout SurfaceOut o) {{\n{body}\n}}\n"
+            ))
+            .unwrap()
+            .writes_emission()
+        };
+        assert!(!flag(
+            "    o.albedo = vec3(1.0); // o.emissive = vec3(1.0);"
+        ));
+        assert!(!flag("    float emissiveness = 1.0;"));
+        assert!(flag("    o.emissive = vec3(1.0);"));
+        assert!(flag("#define GLOW(x) x.emissive\n    GLOW(o) = vec3(1.0);"));
+        assert!(flag(
+            "#define PASTE(a, b) a##b\n    o.PASTE(emis, sive) = vec3(1.0);"
+        ));
     }
 
     #[test]

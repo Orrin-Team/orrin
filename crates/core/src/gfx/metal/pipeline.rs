@@ -14,7 +14,8 @@ use objc2_metal::{
     MTLBlendFactor, MTLBlendOperation, MTLColorWriteMask, MTLCompareFunction, MTLCompileOptions,
     MTLComputePipelineState, MTLCullMode, MTLDepthStencilDescriptor, MTLDepthStencilState,
     MTLDevice, MTLFunction, MTLLibrary, MTLPrimitiveType, MTLRenderPipelineDescriptor,
-    MTLRenderPipelineState, MTLSize, MTLVertexDescriptor, MTLVertexFormat, MTLVertexStepFunction,
+    MTLRenderPipelineState, MTLSize, MTLStencilDescriptor, MTLStencilOperation,
+    MTLVertexDescriptor, MTLVertexFormat, MTLVertexStepFunction,
 };
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
@@ -24,8 +25,9 @@ use super::convert::pixel_format;
 use super::{Held, MtlDriver, Shared, bind};
 use crate::gfx::format::SampleCount;
 use crate::gfx::rhi::{
-    Blend, ComputePipelineDesc, CullMode, DepthCompare, GraphicsPipelineDesc, PipelineId,
-    SamplerId, ShaderModuleId, ShaderRef, Topology, VertexFormat, VertexStream,
+    Blend, ColorMask, ComputePipelineDesc, CullMode, DepthCompare, GraphicsPipelineDesc,
+    PipelineId, SamplerId, ShaderModuleId, ShaderRef, StencilCompare, StencilFace, StencilOp,
+    StencilTest, Topology, VertexFormat, VertexStream,
 };
 use crate::gfx::shaders::{CompiledShader, ShaderId, ShaderView, VERTEX_STREAM_BASE};
 
@@ -241,12 +243,20 @@ impl MtlDriver {
             }
             // The shader declares one output, and an undeclared one left
             // unmasked is undefined data under every blur tap near a silhouette.
-            if desc.mask_extra_attachments && index > 0 {
-                attachment.setWriteMask(MTLColorWriteMask::empty());
-            }
+            attachment.setWriteMask(match desc.color_writes.mask(index) {
+                ColorMask::All => MTLColorWriteMask::All,
+                ColorMask::Rgb => {
+                    MTLColorWriteMask::Red | MTLColorWriteMask::Green | MTLColorWriteMask::Blue
+                }
+                ColorMask::Alpha => MTLColorWriteMask::Alpha,
+                ColorMask::None => MTLColorWriteMask::empty(),
+            });
         }
         if let Some(format) = desc.depth_format {
             descriptor.setDepthAttachmentPixelFormat(pixel_format(format));
+            if format.has_stencil() {
+                descriptor.setStencilAttachmentPixelFormat(pixel_format(format));
+            }
         }
         descriptor.setRasterSampleCount(match desc.samples {
             SampleCount::Sample1 => 1,
@@ -261,17 +271,28 @@ impl MtlDriver {
             .newRenderPipelineStateWithDescriptor_error(&descriptor)
             .map_err(|error| named(&error))?;
 
-        let depth = desc.depth_test.map(|test| {
+        let tested = desc.depth_test.is_some() || desc.stencil.is_some();
+        let depth = tested.then(|| {
             let stencil = MTLDepthStencilDescriptor::new();
-            stencil.setDepthCompareFunction(match test.compare {
-                DepthCompare::Less => MTLCompareFunction::Less,
-                DepthCompare::Equal => MTLCompareFunction::Equal,
-                DepthCompare::LessOrEqual => MTLCompareFunction::LessEqual,
-                DepthCompare::Greater => MTLCompareFunction::Greater,
-                DepthCompare::GreaterOrEqual => MTLCompareFunction::GreaterEqual,
-                DepthCompare::Always => MTLCompareFunction::Always,
-            });
-            stencil.setDepthWriteEnabled(test.write);
+            // A descriptor's own defaults are `Always` and no write, which is
+            // what a pipeline with no depth test but a stencil test wants.
+            if let Some(test) = desc.depth_test {
+                stencil.setDepthCompareFunction(match test.compare {
+                    DepthCompare::Less => MTLCompareFunction::Less,
+                    DepthCompare::Equal => MTLCompareFunction::Equal,
+                    DepthCompare::LessOrEqual => MTLCompareFunction::LessEqual,
+                    DepthCompare::Greater => MTLCompareFunction::Greater,
+                    DepthCompare::GreaterOrEqual => MTLCompareFunction::GreaterEqual,
+                    DepthCompare::Always => MTLCompareFunction::Always,
+                });
+                stencil.setDepthWriteEnabled(test.write);
+            }
+            if let Some(test) = desc.stencil {
+                let front = stencil_descriptor(test, test.front);
+                let back = stencil_descriptor(test, test.back);
+                stencil.setFrontFaceStencil(Some(&front));
+                stencil.setBackFaceStencil(Some(&back));
+            }
             self.device
                 .newDepthStencilStateWithDescriptor(&stencil)
                 .map(Shared)
@@ -300,6 +321,7 @@ impl MtlDriver {
             cull: match desc.cull {
                 CullMode::None => MTLCullMode::None,
                 CullMode::Back => MTLCullMode::Back,
+                CullMode::Front => MTLCullMode::Front,
             },
             topology: match desc.topology {
                 Topology::Triangles => MTLPrimitiveType::Triangle,
@@ -376,6 +398,29 @@ impl MtlDriver {
     }
 }
 
+/// One face's stencil test under the masks both faces share; the reference is
+/// the encoder's, set per draw.
+fn stencil_descriptor(test: StencilTest, face: StencilFace) -> Retained<MTLStencilDescriptor> {
+    let op = |op: StencilOp| match op {
+        StencilOp::Keep => MTLStencilOperation::Keep,
+        StencilOp::Replace => MTLStencilOperation::Replace,
+        StencilOp::IncrementWrap => MTLStencilOperation::IncrementWrap,
+        StencilOp::DecrementWrap => MTLStencilOperation::DecrementWrap,
+    };
+    let descriptor = MTLStencilDescriptor::new();
+    descriptor.setStencilCompareFunction(match face.compare {
+        StencilCompare::Always => MTLCompareFunction::Always,
+        StencilCompare::Equal => MTLCompareFunction::Equal,
+        StencilCompare::NotEqual => MTLCompareFunction::NotEqual,
+    });
+    descriptor.setStencilFailureOperation(op(face.fail));
+    descriptor.setDepthFailureOperation(op(face.depth_fail));
+    descriptor.setDepthStencilPassOperation(op(face.pass));
+    descriptor.setReadMask(u32::from(test.compare_mask));
+    descriptor.setWriteMask(u32::from(test.write_mask));
+    descriptor
+}
+
 struct Factors {
     src_color: MTLBlendFactor,
     dst_color: MTLBlendFactor,
@@ -409,6 +454,13 @@ fn blend_factors(blend: Blend) -> Option<Factors> {
         Blend::Revealage => Some(Factors {
             src_color: F::Zero,
             dst_color: F::OneMinusSourceColor,
+            src_alpha: F::Zero,
+            dst_alpha: F::OneMinusSourceAlpha,
+            op: Op::Add,
+        }),
+        Blend::Coverage => Some(Factors {
+            src_color: F::SourceAlpha,
+            dst_color: F::OneMinusSourceAlpha,
             src_alpha: F::Zero,
             dst_alpha: F::OneMinusSourceAlpha,
             op: Op::Add,

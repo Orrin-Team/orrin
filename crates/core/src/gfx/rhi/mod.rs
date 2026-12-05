@@ -27,11 +27,12 @@ pub(crate) use geometry::{Placement, grown};
 pub(crate) use pool::{Pool, has_retired};
 
 pub use desc::{
-    Binding, BindingResource, Blend, BlockKind, BufferCopy, BufferDesc, ColorAttachment,
-    ComputePipelineDesc, CullMode, DepthAttachment, DepthCompare, DepthTest, Feature,
+    Binding, BindingResource, Blend, BlockKind, BufferCopy, BufferDesc, ColorAttachment, ColorMask,
+    ColorWrites, ComputePipelineDesc, CullMode, DepthAttachment, DepthCompare, DepthTest, Feature,
     GeometryStream, GraphicsPipelineDesc, LoadOp, MemoryLocation, RayInstance, RenderTargets,
-    SamplerDesc, ShaderRef, StoreOp, TextureDesc, TextureDimension, Topology, VertexAttribute,
-    VertexFormat, VertexStream, Viewport,
+    SamplerDesc, ShaderRef, StencilAttachment, StencilCompare, StencilFace, StencilOp, StencilTest,
+    StoreOp, TextureDesc, TextureDimension, Topology, VertexAttribute, VertexFormat, VertexStream,
+    Viewport,
 };
 
 use super::format::Format;
@@ -390,6 +391,19 @@ impl Device {
         device_dispatch!(self, driver => driver.create_texture_2d(pixels, extent, format))
     }
 
+    /// A persistent single-level 2D table of constants, as
+    /// [`create_texture_2d`](Self::create_texture_2d), that a dispatch on either
+    /// of the frame's queues may sample. Reachable from both queue families,
+    /// which costs a table this small nothing.
+    pub fn create_lookup_texture(
+        &self,
+        pixels: &[u8],
+        extent: [u32; 2],
+        format: Format,
+    ) -> TextureViewId {
+        device_dispatch!(self, driver => driver.create_lookup_texture(pixels, extent, format))
+    }
+
     /// Per-frame uniform data: valid for the frame being recorded, then retired
     /// with it. The words are the block's std140 bytes.
     /// Per-frame vertex data, valid for the frame being recorded.
@@ -452,6 +466,13 @@ impl Encoder<'_> {
 
     pub fn set_depth_bias(&mut self, constant: f32, clamp: f32, slope: f32) {
         encoder_dispatch!(self, encoder => encoder.set_depth_bias(constant, clamp, slope))
+    }
+
+    /// The value a [`StencilTest`] compares against and writes, for the draws
+    /// that follow in this pass. Set inside the pass: Metal's encoder state
+    /// does not outlive it.
+    pub fn set_stencil_reference(&mut self, reference: u8) {
+        encoder_dispatch!(self, encoder => encoder.set_stencil_reference(reference))
     }
 
     pub fn bind_pipeline(&mut self, pipeline: PipelineId) {

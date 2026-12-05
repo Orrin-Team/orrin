@@ -31,7 +31,10 @@ use vulkano::pipeline::graphics::color_blend::{
     AttachmentBlend, BlendFactor, BlendOp, ColorBlendAttachmentState, ColorBlendState,
     ColorComponents,
 };
-use vulkano::pipeline::graphics::depth_stencil::{CompareOp, DepthState, DepthStencilState};
+use vulkano::pipeline::graphics::depth_stencil::{
+    CompareOp, DepthState, DepthStencilState, StencilOp as VkStencilOp, StencilOpState, StencilOps,
+    StencilState,
+};
 use vulkano::pipeline::graphics::input_assembly::{InputAssemblyState, PrimitiveTopology};
 use vulkano::pipeline::graphics::multisample::MultisampleState;
 use vulkano::pipeline::graphics::rasterization::RasterizationState;
@@ -59,10 +62,10 @@ use crate::gfx::Vertex;
 use crate::gfx::format::Format;
 use crate::gfx::rhi::{
     BindGroupId, Binding, BindingResource, Blend, BlockKind, BufferCopy, BufferDesc, BufferId,
-    ComputePipelineDesc, CullMode, DepthCompare, Encoder, Feature, GraphicsPipelineDesc, LoadOp,
-    MeshSpan, PipelineId, Pool, RayInstance, RenderTargets, SamplerDesc, SamplerId, ShaderModuleId,
-    ShaderRef, StoreOp, TextureDesc, TextureDimension, TextureViewId, Topology, VertexFormat,
-    VertexStream, Viewport,
+    ColorMask, ComputePipelineDesc, CullMode, DepthCompare, Encoder, Feature, GraphicsPipelineDesc,
+    LoadOp, MeshSpan, PipelineId, Pool, RayInstance, RenderTargets, SamplerDesc, SamplerId,
+    ShaderModuleId, ShaderRef, StencilCompare, StencilFace, StencilOp, StencilTest, StoreOp,
+    TextureDesc, TextureDimension, TextureViewId, Topology, VertexFormat, VertexStream, Viewport,
 };
 use crate::gfx::shaders::{CompiledBindings, CompiledShader};
 
@@ -334,6 +337,7 @@ impl VkDriver {
             extent,
             vk_format(format),
             super::texture::MipPolicy::Generate,
+            &[],
         );
         self.insert_uploaded(prepared, true)
     }
@@ -388,6 +392,9 @@ impl VkDriver {
         match feature {
             Feature::BlockCompression => self.ctx.samples_bc,
             Feature::RayTracing => self.ctx.ray_tracing,
+            Feature::Stencil => self.ctx.depth_stencil,
+            Feature::DeferredMsaa => self.ctx.deferred_msaa,
+            Feature::DeferredSmaa => self.ctx.deferred_smaa,
         }
     }
 
@@ -434,6 +441,7 @@ impl VkDriver {
                 } else {
                     usage
                 },
+                subresource_range: record::view_range(&image),
                 ..ImageViewCreateInfo::from_image(&image)
             },
         )
@@ -551,6 +559,28 @@ impl VkDriver {
             extent,
             vk_format(format),
             super::texture::MipPolicy::None,
+            &[],
+        );
+        self.insert_uploaded(prepared, false)
+    }
+
+    /// As [`create_texture_2d`](Self::create_texture_2d), shared by every
+    /// queue family the frame is split across, so a dispatch on the async
+    /// queue samples it as one on the graphics queue does.
+    pub fn create_lookup_texture(
+        &self,
+        pixels: &[u8],
+        extent: [u32; 2],
+        format: Format,
+    ) -> TextureViewId {
+        let prepared = super::texture::prepare_texture(
+            &self.ctx,
+            self.uploads.staging(),
+            pixels,
+            extent,
+            vk_format(format),
+            super::texture::MipPolicy::None,
+            &self.ctx.shared_queue_families(),
         );
         self.insert_uploaded(prepared, false)
     }
@@ -940,6 +970,10 @@ impl VkDriver {
             }
         };
         let colors: Vec<_> = desc.color_formats.iter().map(|&f| vk_format(f)).collect();
+        let stencil_reference = desc
+            .stencil
+            .is_some()
+            .then_some(DynamicState::StencilReference);
         let pipeline = GraphicsPipeline::new(
             device.clone(),
             self.cache_for(&[desc.vertex, desc.fragment]),
@@ -958,6 +992,7 @@ impl VkDriver {
                     cull_mode: match desc.cull {
                         CullMode::None => VkCullMode::None,
                         CullMode::Back => VkCullMode::Back,
+                        CullMode::Front => VkCullMode::Front,
                     },
                     depth_bias: desc.dynamic_depth_bias.then(DepthBiasState::default),
                     ..Default::default()
@@ -967,20 +1002,23 @@ impl VkDriver {
                     alpha_to_coverage_enable: desc.alpha_to_coverage,
                     ..Default::default()
                 }),
-                depth_stencil_state: desc.depth_test.map(|test| DepthStencilState {
-                    depth: Some(DepthState {
-                        write_enable: test.write,
-                        compare_op: match test.compare {
-                            DepthCompare::Less => CompareOp::Less,
-                            DepthCompare::Equal => CompareOp::Equal,
-                            DepthCompare::LessOrEqual => CompareOp::LessOrEqual,
-                            DepthCompare::Greater => CompareOp::Greater,
-                            DepthCompare::GreaterOrEqual => CompareOp::GreaterOrEqual,
-                            DepthCompare::Always => CompareOp::Always,
-                        },
-                    }),
-                    ..Default::default()
-                }),
+                depth_stencil_state: (desc.depth_test.is_some() || desc.stencil.is_some()).then(
+                    || DepthStencilState {
+                        depth: desc.depth_test.map(|test| DepthState {
+                            write_enable: test.write,
+                            compare_op: match test.compare {
+                                DepthCompare::Less => CompareOp::Less,
+                                DepthCompare::Equal => CompareOp::Equal,
+                                DepthCompare::LessOrEqual => CompareOp::LessOrEqual,
+                                DepthCompare::Greater => CompareOp::Greater,
+                                DepthCompare::GreaterOrEqual => CompareOp::GreaterOrEqual,
+                                DepthCompare::Always => CompareOp::Always,
+                            },
+                        }),
+                        stencil: desc.stencil.map(stencil_state),
+                        ..Default::default()
+                    },
+                ),
                 // A depth-only pass has no attachments to blend into.
                 color_blend_state: (!colors.is_empty()).then(|| {
                     let mut state = ColorBlendState::with_attachment_states(
@@ -994,9 +1032,14 @@ impl VkDriver {
                             .copied()
                             .unwrap_or(desc.blend);
                         attachment.blend = attachment_blend(blend);
-                        if desc.mask_extra_attachments && index > 0 {
-                            attachment.color_write_mask = ColorComponents::empty();
-                        }
+                        attachment.color_write_mask = match desc.color_writes.mask(index) {
+                            ColorMask::All => ColorComponents::all(),
+                            ColorMask::Rgb => {
+                                ColorComponents::R | ColorComponents::G | ColorComponents::B
+                            }
+                            ColorMask::Alpha => ColorComponents::A,
+                            ColorMask::None => ColorComponents::empty(),
+                        };
                     }
                     state
                 }),
@@ -1010,6 +1053,7 @@ impl VkDriver {
                         DynamicState::DepthBias,
                     ]
                     .into_iter()
+                    .chain(stencil_reference)
                     .collect()
                 } else {
                     // Scissor on every pipeline, not only the atlas's: the
@@ -1019,6 +1063,7 @@ impl VkDriver {
                     // narrower scissor gets its whole viewport.
                     [DynamicState::Viewport, DynamicState::Scissor]
                         .into_iter()
+                        .chain(stencil_reference)
                         .collect()
                 },
                 subpass: Some(
@@ -1356,6 +1401,48 @@ impl VkDriver {
     }
 }
 
+/// A colour clear in the type the target's format reads it as: an unsigned
+/// integer target takes each component as an integer.
+fn color_clear(format: VkFormat, clear: [f32; 4]) -> vulkano::format::ClearValue {
+    use vulkano::format::{ClearValue, NumericType};
+    match format
+        .numeric_format_color()
+        .map(|numeric| numeric.numeric_type())
+    {
+        Some(NumericType::Uint) => ClearValue::Uint(clear.map(|component| component as u32)),
+        _ => clear.into(),
+    }
+}
+
+/// The reference left here is a placeholder: the pipeline declares it dynamic.
+fn stencil_state(test: StencilTest) -> StencilState {
+    let op = |op: StencilOp| match op {
+        StencilOp::Keep => VkStencilOp::Keep,
+        StencilOp::Replace => VkStencilOp::Replace,
+        StencilOp::IncrementWrap => VkStencilOp::IncrementAndWrap,
+        StencilOp::DecrementWrap => VkStencilOp::DecrementAndWrap,
+    };
+    let face = |face: StencilFace| StencilOpState {
+        ops: StencilOps {
+            fail_op: op(face.fail),
+            pass_op: op(face.pass),
+            depth_fail_op: op(face.depth_fail),
+            compare_op: match face.compare {
+                StencilCompare::Always => CompareOp::Always,
+                StencilCompare::Equal => CompareOp::Equal,
+                StencilCompare::NotEqual => CompareOp::NotEqual,
+            },
+        },
+        compare_mask: u32::from(test.compare_mask),
+        write_mask: u32::from(test.write_mask),
+        reference: 0,
+    };
+    StencilState {
+        front: face(test.front),
+        back: face(test.back),
+    }
+}
+
 fn attachment_blend(blend: Blend) -> Option<AttachmentBlend> {
     let factors = |src, dst, op| AttachmentBlend {
         src_color_blend_factor: src,
@@ -1382,6 +1469,14 @@ fn attachment_blend(blend: Blend) -> Option<AttachmentBlend> {
         Blend::Revealage => Some(AttachmentBlend {
             src_color_blend_factor: BlendFactor::Zero,
             dst_color_blend_factor: BlendFactor::OneMinusSrcColor,
+            color_blend_op: BlendOp::Add,
+            src_alpha_blend_factor: BlendFactor::Zero,
+            dst_alpha_blend_factor: BlendFactor::OneMinusSrcAlpha,
+            alpha_blend_op: BlendOp::Add,
+        }),
+        Blend::Coverage => Some(AttachmentBlend {
+            src_color_blend_factor: BlendFactor::SrcAlpha,
+            dst_color_blend_factor: BlendFactor::OneMinusSrcAlpha,
             color_blend_op: BlendOp::Add,
             src_alpha_blend_factor: BlendFactor::Zero,
             dst_alpha_blend_factor: BlendFactor::OneMinusSrcAlpha,
@@ -1550,6 +1645,10 @@ impl<'a> VkEncoder<'a> {
 
     pub fn set_depth_bias(&mut self, constant: f32, clamp: f32, slope: f32) {
         self.recorder.set_depth_bias(constant, clamp, slope);
+    }
+
+    pub fn set_stencil_reference(&mut self, reference: u8) {
+        self.recorder.set_stencil_reference(reference);
     }
 
     pub fn bind_pipeline(&mut self, pipeline: PipelineId) {
@@ -1726,6 +1825,7 @@ impl<'a> VkEncoder<'a> {
         use vulkano::command_buffer::{
             RenderingAttachmentInfo, RenderingAttachmentResolveInfo, RenderingInfo,
         };
+        use vulkano::image::{ImageAspects, ImageLayout};
         use vulkano::render_pass::{AttachmentLoadOp, AttachmentStoreOp};
         let load = |op: LoadOp| match op {
             LoadOp::Load => AttachmentLoadOp::Load,
@@ -1741,34 +1841,68 @@ impl<'a> VkEncoder<'a> {
             .colors
             .iter()
             .map(|color| {
+                let target = view(color.target.0);
                 Some(RenderingAttachmentInfo {
                     load_op: load(color.load),
                     store_op: store(color.store),
-                    clear_value: (color.load == LoadOp::Clear).then(|| color.clear.into()),
+                    clear_value: (color.load == LoadOp::Clear)
+                        .then(|| color_clear(target.format(), color.clear)),
                     resolve_info: color
                         .resolve
                         .map(|resolve| RenderingAttachmentResolveInfo::image_view(view(resolve.0))),
-                    ..RenderingAttachmentInfo::image_view(view(color.target.0))
+                    ..RenderingAttachmentInfo::image_view(target)
                 })
             })
             .collect();
-        let depth = targets.depth.map(|depth| RenderingAttachmentInfo {
-            // `DepthStencilReadOnlyOptimal` is the layout the barrier plan says a
-            // borrowed depth is in, so stating it keeps this attachment from
-            // transitioning an image nobody wrote.
-            image_layout: if depth.read_only {
-                vulkano::image::ImageLayout::DepthStencilReadOnlyOptimal
-            } else {
-                vulkano::image::ImageLayout::DepthStencilAttachmentOptimal
-            },
-            load_op: load(depth.load),
-            store_op: store(depth.store),
-            clear_value: (depth.load == LoadOp::Clear).then(|| depth.clear.into()),
-            ..RenderingAttachmentInfo::image_view(view(depth.target.0))
-        });
+        let (depth, stencil) = match targets.depth {
+            Some(depth) => {
+                let image_view = view(depth.target.0);
+                let has_stencil = image_view
+                    .format()
+                    .aspects()
+                    .intersects(ImageAspects::STENCIL);
+                assert_eq!(
+                    depth.stencil.is_some(),
+                    has_stencil,
+                    "a depth target's stencil is stated exactly when its format has one",
+                );
+                // `DepthStencilReadOnlyOptimal` is the layout the barrier plan says a
+                // borrowed depth is in, so stating it keeps this attachment from
+                // transitioning an image nobody wrote.
+                //
+                // A stencil written under a borrowed depth is in
+                // `Access::StencilAttachment`'s layout instead, and depth and
+                // stencil are one image, so both attachments state the one layout.
+                let stencil_writes = depth.stencil.is_some_and(|stencil| !stencil.read_only);
+                let image_layout = match (depth.read_only, stencil_writes) {
+                    (false, _) => ImageLayout::DepthStencilAttachmentOptimal,
+                    (true, false) => ImageLayout::DepthStencilReadOnlyOptimal,
+                    (true, true) => ImageLayout::DepthReadOnlyStencilAttachmentOptimal,
+                };
+                let stencil = depth.stencil.map(|stencil| RenderingAttachmentInfo {
+                    image_layout,
+                    load_op: load(stencil.load),
+                    store_op: store(stencil.store),
+                    clear_value: (stencil.load == LoadOp::Clear).then_some(
+                        vulkano::format::ClearValue::Stencil(u32::from(stencil.clear)),
+                    ),
+                    ..RenderingAttachmentInfo::image_view(image_view.clone())
+                });
+                let depth = RenderingAttachmentInfo {
+                    image_layout,
+                    load_op: load(depth.load),
+                    store_op: store(depth.store),
+                    clear_value: (depth.load == LoadOp::Clear).then(|| depth.clear.into()),
+                    ..RenderingAttachmentInfo::image_view(image_view)
+                };
+                (Some(depth), stencil)
+            }
+            None => (None, None),
+        };
         self.recorder.begin_rendering(RenderingInfo {
             color_attachments: colors,
             depth_attachment: depth,
+            stencil_attachment: stencil,
             ..Default::default()
         });
     }

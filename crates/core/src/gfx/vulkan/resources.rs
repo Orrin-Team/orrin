@@ -30,6 +30,7 @@ use vulkano::sync::Sharing;
 
 use super::convert::{vk_format, vk_image_usage, vk_samples};
 use super::driver::VkDriver;
+use super::record::view_range;
 use crate::gfx::graph::{Extents, FrameGraph, ResourceId};
 use crate::gfx::images::{ImageEntry, ImageTable};
 use crate::gfx::rhi::TextureViewId;
@@ -363,6 +364,7 @@ impl GraphImages {
                         } else {
                             vk_image_usage(image.usage)
                         },
+                        subresource_range: view_range(&allocated),
                         ..ImageViewCreateInfo::from_image(&allocated)
                     },
                 )
@@ -449,7 +451,7 @@ fn layer_view(image: &Arc<Image>, layer: u32) -> Arc<ImageView> {
             view_type: ImageViewType::Dim2d,
             subresource_range: ImageSubresourceRange {
                 array_layers: layer..layer + 1,
-                ..image.subresource_range()
+                ..view_range(image)
             },
             ..ImageViewCreateInfo::from_image(image)
         },
@@ -541,7 +543,7 @@ fn level_view(image: &Arc<Image>, level: u32) -> Arc<ImageView> {
         view_type: ImageViewType::Dim2d,
         subresource_range: ImageSubresourceRange {
             mip_levels: level..level + 1,
-            ..image.subresource_range()
+            ..view_range(image)
         },
         ..ImageViewCreateInfo::from_image(image)
     };

@@ -13,23 +13,32 @@
 //! the one-sample forward pass borrow is one field rather than three hand-built
 //! `RenderPassCreateInfo`s.
 //!
+//! A depth target whose format has a stencil is attached as both the depth and
+//! the stencil attachment, one view in one layout: without
+//! `separateDepthStencilLayouts` the two must agree, and the layout is the one
+//! the graph's access names — `Access::StencilAttachment`'s when the depth is
+//! read-only and the stencil written.
+//!
 //! [`VK_KHR_dynamic_rendering`]: https://registry.khronos.org/vulkan/specs/latest/man/html/VK_KHR_dynamic_rendering.html
 
 use glam::Vec3;
 use vulkano::format::Format;
+use vulkano::image::ImageAspects;
 use vulkano::pipeline::graphics::subpass::PipelineRenderingCreateInfo;
 
 use super::frame::{FrameIds, PassBody};
 use crate::gfx::images::ImageTable;
 use crate::gfx::rhi::{
-    ColorAttachment, DepthAttachment, LoadOp, RenderTargets, StoreOp, TextureViewId,
+    ColorAttachment, DepthAttachment, LoadOp, RenderTargets, StencilAttachment, StoreOp,
+    TextureViewId,
 };
 
 /// The formats a pipeline will be used with.
 ///
 /// The whole of what a pipeline needs to know about its target. Each pass module
 /// builds its own from the format constants it already declares, so a format
-/// still has exactly one definition.
+/// still has exactly one definition. A depth format with a stencil is the
+/// stencil attachment's too, as `begin_pass` attaches it.
 pub(super) fn pipeline_info(
     color: &[Format],
     depth: Option<Format>,
@@ -37,6 +46,8 @@ pub(super) fn pipeline_info(
     PipelineRenderingCreateInfo {
         color_attachment_formats: color.iter().copied().map(Some).collect(),
         depth_attachment_format: depth,
+        stencil_attachment_format: depth
+            .filter(|format| format.aspects().intersects(ImageAspects::STENCIL)),
         ..Default::default()
     }
 }
@@ -63,6 +74,14 @@ fn overwritten(target: TextureViewId) -> ColorAttachment {
         clear: [0.0; 4],
         resolve: None,
     }
+}
+
+/// A deferred target whose draws write every pixel a later pass reads, and
+/// no other: the sky's are left undefined, and every reader of this target
+/// is stencil-tested off them. `overwritten`'s ops, kept apart because what
+/// makes them safe is the stencil and not the shader.
+fn written_where_read(target: TextureViewId) -> ColorAttachment {
+    overwritten(target)
 }
 
 /// A colour attachment drawn over what an earlier pass left in it.
@@ -101,6 +120,7 @@ fn depth_scratch(target: TextureViewId) -> DepthAttachment {
         store: StoreOp::DontCare,
         clear: crate::gfx::depth::CLEAR,
         read_only: false,
+        stencil: None,
     }
 }
 
@@ -115,6 +135,40 @@ fn depth_written(target: TextureViewId, clear: f32) -> DepthAttachment {
         store: StoreOp::Store,
         clear,
         read_only: false,
+        stencil: None,
+    }
+}
+
+/// The G-buffer's depth: every texel written by a full-screen draw and kept,
+/// with its stencil cleared to zero (the sky's shading model) and kept beside
+/// it.
+fn depth_stencil_written(target: TextureViewId) -> DepthAttachment {
+    DepthAttachment {
+        stencil: Some(StencilAttachment {
+            load: LoadOp::Clear,
+            store: StoreOp::Store,
+            clear: 0,
+            read_only: false,
+        }),
+        ..depth_overwritten(target)
+    }
+}
+
+/// A depth attachment every pixel of which a full-screen draw writes, and
+/// which is kept.
+fn depth_overwritten(target: TextureViewId) -> DepthAttachment {
+    DepthAttachment {
+        load: LoadOp::DontCare,
+        ..depth_written(target, crate::gfx::depth::CLEAR)
+    }
+}
+
+/// A depth attachment drawn into over what a pass before wrote, and kept: the
+/// basepass's after the deferred prepass.
+fn depth_drawn_over(target: TextureViewId) -> DepthAttachment {
+    DepthAttachment {
+        load: LoadOp::Load,
+        ..depth_written(target, crate::gfx::depth::CLEAR)
     }
 }
 
@@ -127,6 +181,7 @@ fn depth_kept(target: TextureViewId) -> DepthAttachment {
         store: StoreOp::Store,
         clear: crate::gfx::depth::SHADOW_CLEAR,
         read_only: false,
+        stencil: None,
     }
 }
 
@@ -143,6 +198,51 @@ fn depth_borrowed(target: TextureViewId) -> DepthAttachment {
         store: StoreOp::Store,
         clear: 0.0,
         read_only: true,
+        stencil: None,
+    }
+}
+
+/// A stencil a pass clears, marks and tests for itself, its depth unused.
+fn stencil_scratch(target: TextureViewId) -> DepthAttachment {
+    DepthAttachment {
+        target,
+        load: LoadOp::DontCare,
+        store: StoreOp::DontCare,
+        clear: crate::gfx::depth::CLEAR,
+        read_only: false,
+        stencil: Some(StencilAttachment {
+            load: LoadOp::Clear,
+            store: StoreOp::DontCare,
+            clear: 0,
+            read_only: false,
+        }),
+    }
+}
+
+/// The G-buffer's depth borrowed read-only with its stencil written: kept
+/// for every later reader of either.
+fn depth_stencil_marked(target: TextureViewId) -> DepthAttachment {
+    DepthAttachment {
+        stencil: Some(StencilAttachment {
+            load: LoadOp::Load,
+            store: StoreOp::Store,
+            clear: 0,
+            read_only: false,
+        }),
+        ..depth_borrowed(target)
+    }
+}
+
+/// The G-buffer's depth and stencil borrowed for a stencil test alone.
+fn depth_stencil_borrowed(target: TextureViewId) -> DepthAttachment {
+    DepthAttachment {
+        stencil: Some(StencilAttachment {
+            load: LoadOp::Load,
+            store: StoreOp::Store,
+            clear: 0,
+            read_only: true,
+        }),
+        ..depth_borrowed(target)
     }
 }
 
@@ -159,6 +259,7 @@ pub(super) fn rendering_info(
     swapchain: TextureViewId,
     body: PassBody,
     background: Vec3,
+    skybox: bool,
 ) -> Option<RenderTargets> {
     let color_only = |attachment: ColorAttachment| RenderTargets {
         colors: vec![attachment],
@@ -188,6 +289,272 @@ pub(super) fn rendering_info(
                 )),
             }
         }
+        // The prepass's clears for the two targets it shares, and zero for the
+        // rest: zero is the sky in every field of the albedo, surface and
+        // emissive targets, and the resolve decodes it to the black `f0` at
+        // zero roughness the prepass clears its material to. Those four are
+        // read on the sky's pixels: the velocity and the normal by every
+        // screen-space pass, the albedo and the surface by the resolve and the
+        // stencil, which is what makes them the sky's.
+        //
+        // The second normal is not cleared: the basepass writes it wherever it
+        // writes the surface target, and only the lighting, stencil tested to
+        // those pixels, and the decals, which discard the sky by its depth
+        // first, read it. Nor is the emissive in a frame that does not
+        // diffuse, for the same reason with the composite as a reader too;
+        // one that does blurs it across the silhouette and masks its taps by
+        // the zero radius the sky clears to.
+        //
+        // The emissive is not the basepass's at all, but flagged content's
+        // (`vulkan::gbuffer`), which leaves every other surface's unwritten:
+        // so whichever of the flagged node and the lighting attaches it first
+        // clears it to zero, the emission and the radius of every surface
+        // that has neither, in every frame.
+        //
+        // At two samples these are the two-sample targets, cleared alike:
+        // the multisampled resolve copies the velocity's and the normal's
+        // clears on, and the stencil reads the surface's sample by sample.
+        // Depth alone, cleared to far, for the basepass to draw over.
+        PassBody::DeferredPrepass => RenderTargets {
+            colors: Vec::new(),
+            depth: Some(depth_written(
+                images.texture(
+                    ids.drawn_gbuffer()
+                        .expect("a prepass without its depth")
+                        .depth,
+                ),
+                crate::gfx::depth::CLEAR,
+            )),
+        },
+        // The velocity cleared for the basepass, which then loads it, and the
+        // depth as the basepass would take it.
+        PassBody::DeferredPrepassMotion => {
+            let gbuffer = ids
+                .drawn_gbuffer()
+                .expect("a motion prepass without its G-buffer");
+            let depth = images.texture(gbuffer.depth);
+            RenderTargets {
+                colors: vec![cleared(images.texture(gbuffer.velocity), [0.0; 4])],
+                depth: Some(if ids.deferred_prepass {
+                    depth_drawn_over(depth)
+                } else {
+                    depth_written(depth, crate::gfx::depth::CLEAR)
+                }),
+            }
+        }
+        PassBody::Basepass => {
+            let gbuffer = ids
+                .drawn_gbuffer()
+                .expect("a basepass without its G-buffer");
+            let depth = images.texture(gbuffer.depth);
+            let velocity = images.texture(gbuffer.velocity);
+            let mut colors = Vec::with_capacity(5);
+            colors.extend([
+                if ids.deferred_flagged {
+                    drawn_over(velocity)
+                } else {
+                    cleared(velocity, [0.0; 4])
+                },
+                cleared(images.texture(gbuffer.normal), [0.5, 0.5, 1.0, 0.0]),
+                cleared(images.texture(gbuffer.albedo), [0.0; 4]),
+                cleared(images.texture(gbuffer.surface), [0.0; 4]),
+            ]);
+            if ids.deferred_decals {
+                colors.push(written_where_read(images.texture(gbuffer.dual_normal)));
+            }
+            RenderTargets {
+                colors,
+                depth: Some(if ids.deferred_prepass || ids.deferred_flagged {
+                    depth_drawn_over(depth)
+                } else {
+                    depth_written(depth, crate::gfx::depth::CLEAR)
+                }),
+            }
+        }
+        // Over what the basepass left, but the emissive, cleared as above, and
+        // the second normal where the basepass did not attach it, cleared to
+        // a normal facing the camera: the kind in its alpha is then never a
+        // direction, whatever reads an unflagged pixel of it.
+        PassBody::BasepassFlagged => {
+            let gbuffer = ids
+                .drawn_gbuffer()
+                .expect("flagged content without its G-buffer");
+            RenderTargets {
+                colors: vec![
+                    drawn_over(images.texture(gbuffer.velocity)),
+                    drawn_over(images.texture(gbuffer.normal)),
+                    drawn_over(images.texture(gbuffer.albedo)),
+                    drawn_over(images.texture(gbuffer.surface)),
+                    cleared(images.texture(gbuffer.emissive), [0.0; 4]),
+                    if ids.deferred_decals {
+                        drawn_over(images.texture(gbuffer.dual_normal))
+                    } else {
+                        cleared(images.texture(gbuffer.dual_normal), [0.5, 0.5, 1.0, 0.0])
+                    },
+                ],
+                depth: Some(depth_drawn_over(images.texture(gbuffer.depth))),
+            }
+        }
+        // Blended over what the basepass wrote, and kept for the resolve and
+        // the lighting.
+        PassBody::DeferredDecals => {
+            let gbuffer = ids
+                .drawn_gbuffer()
+                .expect("the decals without their G-buffer");
+            RenderTargets {
+                colors: vec![
+                    drawn_over(images.texture(gbuffer.albedo)),
+                    drawn_over(images.texture(gbuffer.normal)),
+                ],
+                depth: None,
+            }
+        }
+        // Cut into what the basepass wrote where a decal covers enough of it,
+        // and kept elsewhere.
+        PassBody::DeferredDecalIds => {
+            let gbuffer = ids
+                .drawn_gbuffer()
+                .expect("the decals without their G-buffer");
+            RenderTargets {
+                colors: vec![
+                    drawn_over(images.texture(gbuffer.surface)),
+                    drawn_over(images.texture(gbuffer.dual_normal)),
+                ],
+                depth: None,
+            }
+        }
+        // One triangle over every target and the depth, which
+        // `deferred_msaa_resolve.frag` writes on every path.
+        PassBody::DeferredMsaaResolve => {
+            let prepass = ids.prepass.expect("a resolve without the prepass");
+            let gbuffer = ids.gbuffer.expect("a resolve without its G-buffer");
+            let edges = gbuffer
+                .msaa
+                .expect("the multisampled resolve without its samples")
+                .edges;
+            let colors = [gbuffer.velocity, gbuffer.normal, prepass.material, edges]
+                .into_iter()
+                .chain(gbuffer.detail_depth)
+                .map(|target| overwritten(images.texture(target)))
+                .collect();
+            RenderTargets {
+                colors,
+                depth: Some(depth_overwritten(images.texture(prepass.depth))),
+            }
+        }
+        // Every sample's depth written by the copy, and the stencil cleared
+        // beside it, as the resolve leaves them at one sample.
+        PassBody::DeferredSampleDepth => RenderTargets {
+            colors: Vec::new(),
+            depth: Some(depth_stencil_written(
+                images.texture(
+                    ids.gbuffer
+                        .expect("the sample depth without its G-buffer")
+                        .depth,
+                ),
+            )),
+        },
+        // One triangle over both targets, which `deferred_resolve.frag` writes
+        // on every path.
+        PassBody::DeferredResolve => {
+            let prepass = ids
+                .prepass
+                .expect("a resolve without the prepass it writes");
+            let gbuffer = ids.gbuffer.expect("a resolve without its G-buffer");
+            let mut colors = vec![overwritten(images.texture(prepass.material))];
+            if let Some(detail) = gbuffer.detail_depth {
+                colors.push(overwritten(images.texture(detail)));
+            }
+            RenderTargets {
+                colors,
+                depth: Some(depth_stencil_written(images.texture(gbuffer.depth))),
+            }
+        }
+        // The G-buffer's depth with its stencil written under it, kept for the
+        // lighting and the composite that test it.
+        PassBody::DeferredStencil => {
+            let gbuffer = ids.gbuffer.expect("the stencil without its G-buffer");
+            RenderTargets {
+                colors: Vec::new(),
+                depth: Some(depth_stencil_marked(images.texture(gbuffer.depth))),
+            }
+        }
+        // Not cleared: the first draw writes both channels of every surface
+        // pixel, unblended, and the mark and the sun's draws that read it are
+        // stencil-tested to those. The stencil is attached as the lighting's
+        // is, which is how the graph declares it. At two samples the mask's
+        // draws write every pixel between them, and test a stencil of their
+        // own that the first clears and marks the edges in.
+        PassBody::DeferredShadowMask => {
+            let gbuffer = ids.gbuffer.expect("the shadow mask without its G-buffer");
+            let mask = images.texture(
+                ids.shadow_mask
+                    .expect("a shadow mask pass without its mask"),
+            );
+            match ids.shadow_mask_stencil {
+                Some(stencil) => RenderTargets {
+                    colors: vec![overwritten(mask)],
+                    depth: Some(stencil_scratch(images.texture(stencil))),
+                },
+                None => RenderTargets {
+                    colors: vec![written_where_read(mask)],
+                    depth: Some(depth_stencil_marked(images.texture(gbuffer.depth))),
+                },
+            }
+        }
+        // The diffuse light onto the emissive flagged content left, or onto
+        // zero where none was drawn. The specular
+        // is not cleared: each model's ambient draw writes it unblended over
+        // that model's pixels, every frame, before anything adds to it, and
+        // the composite reads it only where the stencil has a model. The
+        // light volumes count into the stencil and leave it as they found it.
+        PassBody::DeferredLighting => {
+            let gbuffer = ids.gbuffer.expect("the lighting without its G-buffer");
+            let specular = ids
+                .deferred_specular
+                .expect("the lighting without its specular target");
+            RenderTargets {
+                colors: vec![
+                    if ids.deferred_flagged {
+                        drawn_over(images.texture(gbuffer.emissive))
+                    } else {
+                        cleared(images.texture(gbuffer.emissive), [0.0; 4])
+                    },
+                    written_where_read(images.texture(specular)),
+                ],
+                depth: Some(depth_stencil_marked(images.texture(gbuffer.depth))),
+            }
+        }
+        // Cleared to the background the forward pass clears to, which is what
+        // a frame with no sky to draw shows there: the stencil keeps the sum
+        // off those pixels. Not cleared when the skybox draws, since its
+        // triangle then writes every pixel the stencil keeps the sum off,
+        // and the two leave none between them. Sample by sample, in a frame
+        // drawn at two, but for the repeated samples neither writes, which
+        // the lit frame's resolve never reads.
+        PassBody::DeferredComposite => {
+            let gbuffer = ids.gbuffer.expect("the composite without its G-buffer");
+            let color = images.texture(gbuffer.msaa.map_or(ids.hdr_color, |msaa| msaa.lit));
+            RenderTargets {
+                colors: vec![if skybox {
+                    overwritten(color)
+                } else {
+                    cleared(color, [background.x, background.y, background.z, 1.0])
+                }],
+                depth: Some(depth_stencil_borrowed(images.texture(gbuffer.depth))),
+            }
+        }
+        // Over the composite, which the stencil keeps the sky off.
+        PassBody::DeferredSky => {
+            let gbuffer = ids.gbuffer.expect("the sky without its G-buffer");
+            let color = gbuffer.msaa.map_or(ids.hdr_color, |msaa| msaa.lit);
+            RenderTargets {
+                colors: vec![drawn_over(images.texture(color))],
+                depth: Some(depth_stencil_borrowed(images.texture(gbuffer.depth))),
+            }
+        }
+        // Every pixel written by the one triangle that averages the samples.
+        PassBody::DeferredLitResolve => color_only(overwritten(images.texture(ids.hdr_color))),
         // Not cleared: each of these three is one triangle over its whole
         // target, drawn by a fragment shader that writes its output before
         // every `return` and never discards, so a clear is traffic the draw
@@ -394,6 +761,11 @@ pub(super) fn rendering_info(
         | PassBody::SubsurfaceBlurVertical
         | PassBody::SubsurfaceComposite
         | PassBody::OitComposite
+        | PassBody::DeferredSeparate
+        | PassBody::SmaaEdges
+        | PassBody::SmaaWeights
+        | PassBody::SmaaBlend
+        | PassBody::TssmaaResolve
         | PassBody::RefractionScene
         | PassBody::RefractionComposite
         | PassBody::TaaResolve
@@ -405,6 +777,9 @@ pub(super) fn rendering_info(
         | PassBody::MotionBlurTileMax
         | PassBody::MotionBlurNeighbourMax
         | PassBody::MotionBlurGather
+        | PassBody::MotionBlurPack
+        | PassBody::MotionBlurDisplayGather
+        | PassBody::MotionBlurSmooth
         | PassBody::LuminanceHistogram
         | PassBody::LuminanceAverage
         | PassBody::UpscalerExposure
@@ -447,6 +822,27 @@ mod tests {
             ShaderId::SsaoFrag,
             ShaderId::SsaoBlurFrag,
             ShaderId::ContactShadowsFrag,
+            ShaderId::DeferredMsaaResolveFrag,
+            ShaderId::DeferredMsaaResolveFragDetail,
+            ShaderId::DeferredResolveFrag,
+            ShaderId::DeferredResolveFragDetail,
+            ShaderId::DeferredLightFrag,
+            ShaderId::DeferredLightFragClearCoat,
+            ShaderId::DeferredLightFragSheen,
+            ShaderId::DeferredLightFragAnisotropy,
+            ShaderId::DeferredLightFragSubsurface,
+            ShaderId::DeferredLightFragMsaa,
+            ShaderId::DeferredLightFragClearCoatMsaa,
+            ShaderId::DeferredLightFragSheenMsaa,
+            ShaderId::DeferredLightFragAnisotropyMsaa,
+            ShaderId::DeferredLightFragSubsurfaceMsaa,
+            ShaderId::DeferredLightFragShadowMask,
+            ShaderId::DeferredLightFragShadowMaskMsaa,
+            ShaderId::DeferredCompositeFrag,
+            ShaderId::DeferredCompositeFragMsaa,
+            ShaderId::DeferredCompositeFragMsaaEdges,
+            ShaderId::DeferredLitResolveFrag,
+            ShaderId::SkyboxFrag,
         ] {
             let blob = shader.blob();
             assert_eq!(

@@ -1,0 +1,42 @@
+#version 460
+
+// SMAA's blending weights for both samples of a two-sample deferred frame, in
+// one dispatch: `z` is the sample (`gfx/vulkan/smaa.rs`), each with its own
+// edges and its own row of the area texture's subpixel offsets, S2x's.
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+// Linear and clamped, as the reference samples both: its searches read two
+// edges in one fetch by landing between them.
+layout(set = 0, binding = 0) uniform sampler2D u_edges;
+layout(set = 0, binding = 1) uniform sampler2D u_area;
+// Point sampled: every lookup lands on a texel's centre.
+layout(set = 0, binding = 2) uniform sampler2D u_search;
+layout(set = 0, binding = 3, rgba8) uniform writeonly image2D u_first;
+layout(set = 0, binding = 4, rgba8) uniform writeonly image2D u_second;
+
+layout(push_constant) uniform Push {
+    // Each sample's `subsampleIndices`, the reference's S2x rows.
+    vec4 indices[2];
+} push;
+
+#include "smaa.glsl"
+
+void main() {
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(u_first);
+    if (any(greaterThanEqual(pixel, size))) {
+        return;
+    }
+    smaa_sample = gl_GlobalInvocationID.z;
+    SMAA_RT_METRICS = vec4(1.0 / vec2(size), vec2(size));
+
+    vec2 texcoord = (vec2(pixel) + 0.5) * SMAA_RT_METRICS.xy;
+    vec4 weights = SMAABlendingWeightCalculation(u_edges, u_area, u_search, texcoord,
+                                                 push.indices[smaa_sample]);
+    if (smaa_sample == 0u) {
+        imageStore(u_first, pixel, weights);
+    } else {
+        imageStore(u_second, pixel, weights);
+    }
+}

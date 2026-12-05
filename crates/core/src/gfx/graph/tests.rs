@@ -268,6 +268,36 @@ fn an_attachment_only_image_is_marked_memoryless() {
     assert!(created.usage.contains(ImageUsage::TRANSIENT_ATTACHMENT));
 }
 
+/// But one attached by a second pass after the first has to be kept between
+/// them, however it is attached: a depth the next pass tests against is lost
+/// if it never leaves tile memory.
+#[test]
+fn an_image_attached_by_two_passes_is_not_memoryless() {
+    let mut builder = GraphBuilder::new();
+    let target = builder.import_image(
+        "target",
+        image(),
+        ImageLayout::Undefined,
+        ImageLayout::PresentSrc,
+    );
+    let depth = builder.create_image("depth", ImageDesc::new(Format::D32Float));
+    builder
+        .pass("draw", PassKind::Inline)
+        .access(target, Access::ColorAttachment)
+        .access(depth, Access::DepthAttachment)
+        .build();
+    builder
+        .pass("test", PassKind::Inline)
+        .access(target, Access::ColorAttachment)
+        .access(depth, Access::DepthAttachmentRead)
+        .build();
+
+    let graph = compile(builder).unwrap();
+    let (_, created) = graph.transient_images().next().unwrap();
+    assert!(!created.memoryless);
+    assert!(!created.usage.contains(ImageUsage::TRANSIENT_ATTACHMENT));
+}
+
 #[test]
 fn a_write_then_read_produces_one_transition_and_one_dependency() {
     let mut builder = GraphBuilder::new();
@@ -414,6 +444,90 @@ fn a_transition_waits_for_the_readers_it_moves_the_layout_out_from_under() {
     );
 }
 
+/// The deferred frame's stencil resolve: a base pass writes the depth, a pass
+/// writes the stencil under that depth read-only, and lighting samples the
+/// depth. The middle pass is a write in a layout of its own, so it waits for
+/// the depth write and the sampler waits for it.
+#[test]
+fn a_stencil_written_under_a_read_only_depth_is_ordered_between_its_writer_and_reader() {
+    let mut builder = GraphBuilder::new();
+    let present = builder.import_image(
+        "present",
+        image(),
+        ImageLayout::Undefined,
+        ImageLayout::PresentSrc,
+    );
+    let depth = builder.create_image("depth", ImageDesc::new(Format::D32FloatS8));
+    builder
+        .pass("write_depth", PassKind::Inline)
+        .access(depth, Access::DepthAttachment)
+        .build();
+    builder
+        .pass("write_stencil", PassKind::Inline)
+        .access(depth, Access::StencilAttachment)
+        .build();
+    builder
+        .pass("sample_depth", PassKind::Inline)
+        .access(depth, Access::Sampled)
+        .access(present, Access::ColorAttachment)
+        .build();
+
+    let graph = compile(builder).unwrap();
+    assert_eq!(
+        names(&graph),
+        vec!["write_depth", "write_stencil", "sample_depth"]
+    );
+    let on_depth = |slot: usize| {
+        let barriers: Vec<_> = graph
+            .barriers_before(slot)
+            .iter()
+            .filter(|barrier| graph.resource_name(barrier.resource) == "depth")
+            .copied()
+            .collect();
+        let [barrier] = barriers[..] else {
+            panic!("expected one barrier on the depth before slot {slot}: {barriers:?}");
+        };
+        barrier
+    };
+    let tests = PipelineStages::EARLY_FRAGMENT_TESTS | PipelineStages::LATE_FRAGMENT_TESTS;
+    let attachment_rw =
+        AccessFlags::DEPTH_STENCIL_ATTACHMENT_READ | AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE;
+
+    let first = on_depth(0);
+    assert_eq!(first.old_layout, ImageLayout::Undefined);
+    assert_eq!(first.new_layout, ImageLayout::DepthStencilAttachmentOptimal);
+
+    let stencil = on_depth(1);
+    assert_eq!(
+        stencil.old_layout,
+        ImageLayout::DepthStencilAttachmentOptimal
+    );
+    assert_eq!(
+        stencil.new_layout,
+        ImageLayout::DepthReadOnlyStencilAttachmentOptimal
+    );
+    assert_eq!(stencil.src_stages, tests);
+    assert_eq!(stencil.src_access, attachment_rw);
+    assert_eq!(stencil.dst_stages, tests);
+    assert_eq!(stencil.dst_access, attachment_rw);
+
+    let sample = on_depth(2);
+    assert_eq!(
+        sample.old_layout,
+        ImageLayout::DepthReadOnlyStencilAttachmentOptimal
+    );
+    assert_eq!(sample.new_layout, ImageLayout::ShaderReadOnlyOptimal);
+    assert_eq!(sample.src_stages, tests);
+    assert_eq!(sample.src_access, attachment_rw);
+    assert_eq!(sample.dst_access, AccessFlags::SHADER_SAMPLED_READ);
+
+    let (_, created) = graph.transient_images().next().unwrap();
+    assert_eq!(
+        created.usage,
+        ImageUsage::DEPTH_STENCIL_ATTACHMENT | ImageUsage::SAMPLED
+    );
+}
+
 /// An acquired swapchain image arrives `Undefined` and must be handed back as
 /// `PresentSrc`; nothing in the frame declares that, so the compiler owes it.
 #[test]
@@ -465,6 +579,45 @@ fn an_attachment_declared_by_a_compute_pass_is_rejected_by_name() {
             access: Access::ColorAttachment,
         }
     );
+}
+
+/// A render pass rasterises at one sample count, so a single-sample target
+/// beside a multisampled one is refused by name, as an attachment and as a
+/// depth; as the resolve of the multisampled one it is what a resolve is.
+#[test]
+fn attachments_at_different_sample_counts_are_rejected_unless_one_is_the_resolve() {
+    use crate::gfx::format::SampleCount;
+    let declare = |single: Access| {
+        let mut builder = GraphBuilder::new();
+        let two = builder.create_image("two", image().samples(SampleCount::Sample2));
+        let one = builder.import_image(
+            "one",
+            match single {
+                Access::DepthAttachment => ImageDesc::new(Format::D32Float),
+                _ => image(),
+            },
+            ImageLayout::Undefined,
+            ImageLayout::PresentSrc,
+        );
+        builder
+            .pass("draw", PassKind::Inline)
+            .access(two, Access::ColorAttachment)
+            .access(one, single)
+            .build();
+        compile(builder).map(|_| ())
+    };
+    for single in [Access::ColorAttachment, Access::DepthAttachment] {
+        assert_eq!(
+            declare(single),
+            Err(GraphError::AttachmentSamples {
+                pass: "draw",
+                first: "two",
+                second: "one",
+            }),
+            "{single:?}"
+        );
+    }
+    assert_eq!(declare(Access::ResolveAttachment), Ok(()));
 }
 
 /// An acceleration structure is not a buffer a shader stores to, and a barrier
@@ -634,6 +787,35 @@ fn a_frame_that_did_not_ask_for_a_second_queue_is_one_graphics_segment() {
     assert_eq!(graph.segments().len(), 1);
     assert_eq!(graph.segments()[0].queue, Queue::Graphics);
     assert_eq!(graph.segments()[0].passes, 0..2);
+}
+
+/// Dispatches with no draw ahead of them are the frame's beginning, which its
+/// own draws wait for, so they are not a tail and the frame stays whole. Cut
+/// in two, it is a plan the renderer has no submission order for.
+#[test]
+fn dispatches_ahead_of_every_draw_are_not_a_tail() {
+    let mut builder = GraphBuilder::new();
+    builder.request_async_compute();
+    let target = builder.import_image(
+        "target",
+        image(),
+        ImageLayout::Undefined,
+        ImageLayout::PresentSrc,
+    );
+    let visible = builder.create_image("visible", image());
+    builder
+        .pass("cull", PassKind::Compute)
+        .access(visible, Access::StorageWrite)
+        .build();
+    builder
+        .pass("draw", PassKind::Inline)
+        .access(visible, Access::Sampled)
+        .access(target, Access::ColorAttachment)
+        .build();
+
+    let graph = compile(builder).unwrap();
+    assert_eq!(graph.segments().len(), 1);
+    assert_eq!(graph.segments()[0].queue, Queue::Graphics);
 }
 
 /// The shape the split exists to produce: the frame's graphics head, the

@@ -682,6 +682,7 @@ mod tests {
         SurfaceArtifact {
             sources_hash,
             params: shader.params().clone(),
+            writes_emission: shader.writes_emission(),
             variants: crate::gfx::surface::DRAWN_VARIANTS
                 .iter()
                 .map(|id| crate::gfx::surface::CompiledVariant {

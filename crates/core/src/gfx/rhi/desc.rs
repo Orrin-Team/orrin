@@ -115,6 +115,7 @@ pub struct VertexStream {
 pub enum CullMode {
     None,
     Back,
+    Front,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -141,6 +142,12 @@ pub enum Blend {
     /// Premultiplied `over`: the fragment already composited its background, so
     /// what accumulates is radiance that replaced what was behind it.
     Premultiplied,
+    /// Source-alpha `over` on colour, and on alpha the destination scaled by
+    /// one minus the source's with nothing added: a value kept in alpha faded
+    /// by what the draw covers, for an additive draw after it to lay its own
+    /// share onto. One draw cannot do both, since its alpha would have to be
+    /// the weight and the value at once.
+    Coverage,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -168,6 +175,107 @@ pub struct DepthTest {
     pub compare: DepthCompare,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum StencilCompare {
+    Always,
+    /// Against the reference, under the compare mask: how a pass runs over
+    /// the pixels of one shading model and no other.
+    Equal,
+    /// Against the reference, under the compare mask: how a pass skips the
+    /// pixels nothing was rasterised into, whose model is zero.
+    NotEqual,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum StencilOp {
+    Keep,
+    /// Write the reference, under the write mask.
+    Replace,
+    /// Add one, wrapping to zero past the top, under the write mask: a write
+    /// mask of the low bits makes them a counter that wraps within itself.
+    IncrementWrap,
+    /// Take one away, wrapping to the top below zero, under the write mask.
+    DecrementWrap,
+}
+
+/// What one face's stencil test compares and does.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct StencilFace {
+    pub compare: StencilCompare,
+    /// Both tests passed.
+    pub pass: StencilOp,
+    /// The stencil test failed.
+    pub fail: StencilOp,
+    /// The stencil test passed and the depth test failed.
+    pub depth_fail: StencilOp,
+}
+
+/// The stencil test: a face of its own for front- and back-facing triangles,
+/// which a volume counted by its depth failures needs, under masks both share.
+/// The reference is not part of it: it is set per draw with
+/// [`Encoder::set_stencil_reference`], so one pipeline serves every value it
+/// is compared against or writes.
+///
+/// [`Encoder::set_stencil_reference`]: super::Encoder::set_stencil_reference
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct StencilTest {
+    pub front: StencilFace,
+    pub back: StencilFace,
+    /// The bits the comparison reads.
+    pub compare_mask: u8,
+    /// The bits a write may change.
+    pub write_mask: u8,
+}
+
+impl StencilTest {
+    /// The same test on both faces.
+    pub fn both(face: StencilFace, compare_mask: u8, write_mask: u8) -> Self {
+        Self {
+            front: face,
+            back: face,
+            compare_mask,
+            write_mask,
+        }
+    }
+}
+
+/// Which colour attachments a pipeline writes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ColorWrites<'a> {
+    All,
+    /// Only the first. For a pass that shares a render pass whose later
+    /// attachments belong to someone else and whose shader declares one
+    /// output: an undeclared output left unmasked is undefined data.
+    First,
+    /// None, for a draw whose whole purpose is the stencil it writes in a pass
+    /// whose colour attachments its neighbours draw into.
+    None,
+    /// The channels of each attachment in turn, for a draw that blends some
+    /// of a target's channels and must leave the others as they are.
+    Masked(&'a [ColorMask]),
+}
+
+/// The channels of one colour attachment a pipeline writes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ColorMask {
+    All,
+    Rgb,
+    Alpha,
+    None,
+}
+
+impl ColorWrites<'_> {
+    /// What attachment `index` of the pipeline writes.
+    pub fn mask(&self, index: usize) -> ColorMask {
+        match self {
+            ColorWrites::All => ColorMask::All,
+            ColorWrites::First if index == 0 => ColorMask::All,
+            ColorWrites::First | ColorWrites::None => ColorMask::None,
+            ColorWrites::Masked(masks) => masks.get(index).copied().unwrap_or(ColorMask::None),
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Viewport {
     pub origin: [f32; 2],
@@ -187,6 +295,8 @@ pub struct GraphicsPipelineDesc<'a> {
     pub vertex_streams: &'a [VertexStream],
     pub cull: CullMode,
     pub depth_test: Option<DepthTest>,
+    /// Only with a `depth_format` that has a stencil.
+    pub stencil: Option<StencilTest>,
     /// The set whose binding 0 is the material texture array, to be created
     /// partially bound where the device allows it.
     pub partial_texture_set: Option<u32>,
@@ -201,10 +311,7 @@ pub struct GraphicsPipelineDesc<'a> {
     pub immutable_samplers: &'a [(u32, u32, SamplerId)],
     pub blend: Blend,
     pub topology: Topology,
-    /// Write only the first colour attachment. For a pass that shares a render
-    /// pass whose later attachments belong to someone else and whose shader
-    /// declares one output: an undeclared output left unmasked is undefined data.
-    pub mask_extra_attachments: bool,
+    pub color_writes: ColorWrites<'a>,
     /// Blend per colour attachment, overriding `blend` where non-empty.
     pub attachment_blends: &'a [Blend],
     /// Use this pipeline's whole layout instead of deriving one, for a pipeline
@@ -230,6 +337,7 @@ impl<'a> GraphicsPipelineDesc<'a> {
             vertex_streams: &[],
             cull: CullMode::None,
             depth_test: None,
+            stencil: None,
             partial_texture_set: None,
             dynamic_depth_bias: false,
             samples: SampleCount::Sample1,
@@ -237,7 +345,7 @@ impl<'a> GraphicsPipelineDesc<'a> {
             immutable_samplers: &[],
             blend: Blend::None,
             topology: Topology::Triangles,
-            mask_extra_attachments: false,
+            color_writes: ColorWrites::All,
             attachment_blends: &[],
             layout_from: None,
             layout_prefix_from: None,
@@ -340,6 +448,23 @@ pub struct DepthAttachment {
     pub clear: f32,
     /// Tested against and never written: a depth another pass wrote, borrowed.
     pub read_only: bool,
+    /// `Some` exactly when the target's format has a stencil, which a pipeline
+    /// built for that format expects attached whether or not it tests it.
+    pub stencil: Option<StencilAttachment>,
+}
+
+/// The stencil half of a depth target that has one.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct StencilAttachment {
+    pub load: LoadOp,
+    pub store: StoreOp,
+    pub clear: u8,
+    /// Tested against and never written, as the depth's `read_only` is. A
+    /// stencil written under a read-only depth is the one combination with a
+    /// layout of its own, which [`Access::StencilAttachment`] declares.
+    ///
+    /// [`Access::StencilAttachment`]: crate::gfx::graph::Access::StencilAttachment
+    pub read_only: bool,
 }
 
 /// What a graphics pass renders into, stated once for every driver.
@@ -359,6 +484,19 @@ pub enum Feature {
     /// built on the device and ray queries against them. False on Metal until
     /// that driver builds acceleration structures of its own.
     RayTracing,
+    /// A [`Format::D32FloatS8`] target: rendered into with a stencil test and
+    /// its depth sampled. Vulkan mandates one of two depth-stencil formats, not
+    /// this one, though every desktop driver has it.
+    Stencil,
+    /// The deferred G-buffer at two samples: every target and the depth
+    /// attached and sampled at two, the standard sample locations, and
+    /// sample-rate shading (`vulkan::gbuffer`). False on Metal until its
+    /// driver draws one.
+    DeferredMsaa,
+    /// A two-sample deferred frame's samples tone-mapped apart: RGB10A2, R8 and
+    /// RG16F images written as storage and sampled (`vulkan::smaa`), which
+    /// Vulkan does not mandate. False on Metal until its driver draws one.
+    DeferredSmaa,
 }
 
 /// Which kind of buffer a per-frame block is bound as.

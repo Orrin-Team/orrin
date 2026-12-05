@@ -4,8 +4,17 @@
 // editor shows. Each output pixel is the mean of the SUPERSAMPLE x SUPERSAMPLE
 // shaded samples under it, taken after the curve rather than before, so a
 // highlight against the clear background does not alias into a bright stair.
+// The curve is the frame's, chosen by the define `tonemap.glsl` is built with.
+// Not its `display()`: shaderc compiles unoptimised, so the bloom blend and the
+// encode helpers would land in this module and change the ACES build's SPIR-V.
 
+#ifdef ORRIN_TONE_CURVE_GT
+#include "gran_turismo.glsl"
+#define PREVIEW_CURVE gran_turismo_display
+#else
 #include "aces.glsl"
+#define PREVIEW_CURVE aces
+#endif
 
 layout(location = 0) in vec2 v_uv;
 layout(location = 0) out vec4 f_color;
@@ -35,7 +44,7 @@ void main() {
     for (int y = 0; y < SUPERSAMPLE; ++y) {
         for (int x = 0; x < SUPERSAMPLE; ++x) {
             vec4 shaded = texelFetch(u_shaded, base + ivec2(x, y), 0);
-            encoded += srgb_from_linear(aces(shaded.rgb * push.exposure)) * shaded.a;
+            encoded += srgb_from_linear(PREVIEW_CURVE(shaded.rgb * push.exposure)) * shaded.a;
             coverage += shaded.a;
         }
     }

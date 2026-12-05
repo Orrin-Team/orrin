@@ -56,8 +56,10 @@ use crate::profile::{Profiler, Span};
 /// and it is why 40 was not enough: that test used to switch three features off,
 /// so the frame it called busiest was one nothing runs, while the editor's own
 /// default frame with every feature on overruns the pool and silently drops the
-/// passes at the end of the chain.
-const MAX_PASSES: usize = 64;
+/// passes at the end of the chain. The deferred frame resolved by SMAA 4x on
+/// the async queue, with its shutter after the resolve, is the busiest now, at
+/// 64.
+const MAX_PASSES: usize = 80;
 
 /// Frame slots in rotation: one more than the frames the CPU may be ahead by.
 ///
@@ -462,16 +464,42 @@ mod tests {
     /// Every structural flag is on, and that is the point: three of them used to
     /// be off here, which made the assertion about a frame nobody renders while
     /// the editor's own default — transparency and refraction included — quietly
-    /// overran the pool.
+    /// overran the pool. The deferred path at two samples is its own busiest
+    /// frame, averaged under the temporal resolve or tone-mapped apart, the
+    /// last with or without SMAA's temporal half.
     #[test]
     fn the_busiest_frame_fits_the_query_pool() {
         for async_compute in [false, true] {
-            busiest_frame_fits(async_compute);
+            let forward = busiest_frame(async_compute);
+            let deferred = FrameConfig {
+                msaa: false,
+                deferred: true,
+                sun_shadow_mask: true,
+                decals: true,
+                decal_materials: true,
+                deferred_prepass: true,
+                deferred_flagged: true,
+                detail_depth: true,
+                deferred_msaa: true,
+                ..forward
+            };
+            let separated = FrameConfig {
+                taa: false,
+                smaa: true,
+                ..deferred
+            };
+            let temporal = FrameConfig {
+                smaa_temporal: true,
+                ..separated
+            };
+            for config in [forward, deferred, separated, temporal] {
+                fits(config);
+            }
         }
     }
 
-    fn busiest_frame_fits(async_compute: bool) {
-        let config = FrameConfig {
+    fn busiest_frame(async_compute: bool) -> FrameConfig {
+        FrameConfig {
             skinning: false,
             color_format: crate::gfx::format::Format::Bgra8Srgb,
             msaa: false,
@@ -507,7 +535,20 @@ mod tests {
             gi_gather: 0,
             upscaling: crate::scene::Upscaling::Native,
             vendor_resolve: false,
-        };
+            deferred: false,
+            sun_shadow_mask: false,
+            decals: false,
+            decal_materials: false,
+            deferred_prepass: false,
+            deferred_flagged: false,
+            detail_depth: false,
+            deferred_msaa: false,
+            smaa: false,
+            smaa_temporal: false,
+        }
+    }
+
+    fn fits(config: FrameConfig) {
         let frame = declare(config).expect("the busiest frame must compile");
 
         // Every pass draws a pair from the pool, and so does each segment's
@@ -516,8 +557,8 @@ mod tests {
 
         assert!(
             timed <= MAX_PASSES,
-            "the busiest frame (async compute {async_compute}) times {timed} passes \
-             but the pool holds {MAX_PASSES}",
+            "the busiest frame ({config:?}) times {timed} passes but the pool holds \
+             {MAX_PASSES}",
         );
     }
 

@@ -8,10 +8,14 @@
 //! and tonemapped downstream, so a line's on-screen colour drifts from the exact
 //! RGBA the script requested. Drawing post-tonemap would fix the colour but lose
 //! depth occlusion — see the design notes on the issue.
+//!
+//! A deferred frame has no forward pass. It draws the lines in its sky's node,
+//! after the sky and against the G-buffer's depth, which is the depth the
+//! forward pass would have tested them against (`vulkan::deferred`).
 
-use crate::gfx::format::SampleCount;
+use crate::gfx::format::{Format, SampleCount};
 use crate::gfx::rhi::{
-    CullMode, DepthTest, Device, Encoder, GraphicsPipelineDesc, PipelineId, Topology,
+    ColorWrites, CullMode, DepthTest, Device, Encoder, GraphicsPipelineDesc, PipelineId, Topology,
     VertexAttribute, VertexFormat, VertexStream, Viewport,
 };
 use crate::gfx::shaders::ShaderId;
@@ -73,14 +77,6 @@ impl LinePass {
     pub fn new(device: &Device, targets: &ForwardTargets) -> Self {
         let pipeline = |msaa: bool, subsurface: bool| {
             device.create_graphics_pipeline(&GraphicsPipelineDesc {
-                vertex_streams: &[LineVertex::STREAM],
-                cull: CullMode::None,
-                // Tested against the scene, never written.
-                depth_test: Some(DepthTest {
-                    write: false,
-                    compare: crate::gfx::depth::NEARER,
-                }),
-                depth_format: Some(DEPTH_FORMAT),
                 // A description carries formats, not a sample count, and a
                 // pipeline whose count disagrees with the attachments it is used
                 // with is invalid. The two travel together from `ForwardTargets`.
@@ -89,16 +85,11 @@ impl LinePass {
                 } else {
                     SampleCount::Sample1
                 },
-                topology: Topology::Lines,
                 // Masked past the first attachment: this shader declares one
                 // output, and the subsurface target shape has two. See
-                // `GraphicsPipelineDesc::mask_extra_attachments`.
-                mask_extra_attachments: true,
-                ..GraphicsPipelineDesc::fullscreen(
-                    ShaderId::LineVert,
-                    ShaderId::LineFrag,
-                    &targets.colors(msaa, subsurface),
-                )
+                // `ColorWrites::First`.
+                color_writes: ColorWrites::First,
+                ..line_desc(&targets.colors(msaa, subsurface), DEPTH_FORMAT)
             })
         };
         Self {
@@ -109,23 +100,26 @@ impl LinePass {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// The lines against the forward pass's target shape, whichever one the
+    /// executor opened the rendering instance with.
+    pub fn pipeline(&self, msaa: bool, subsurface: bool) -> PipelineId {
+        self.pipelines[msaa as usize][subsurface as usize]
+    }
+
+    /// Record the lines with `pipeline`: one of [`Self::pipeline`], or the
+    /// deferred frame's, built from [`line_desc`] against its depth.
     pub fn record(
         &self,
         device: &Device,
         builder: &mut Encoder,
+        pipeline: PipelineId,
         lines: &[DebugLine],
         view: &FrameView,
         extent: [u32; 2],
-        subsurface: bool,
-        msaa: bool,
     ) {
         if lines.is_empty() {
             return;
         }
-
-        // Whichever shape the executor opened the rendering instance with.
-        let pipeline = self.pipelines[msaa as usize][subsurface as usize];
 
         // Flatten each segment into its two endpoints for `LineList` topology.
         let mut bytes = Vec::with_capacity(lines.len() * 2 * LineVertex::STREAM.stride as usize);
@@ -157,6 +151,23 @@ impl LinePass {
         builder.push_constants(&words);
         builder.bind_vertex_buffer(buffer);
         builder.draw(lines.len() as u32 * 2, 1, 0, 0);
+    }
+}
+
+/// The lines over `colors`, tested against a `depth_format` depth and never
+/// writing it: what each target shape adds its sample state to.
+pub(super) fn line_desc(colors: &[Format], depth_format: Format) -> GraphicsPipelineDesc<'_> {
+    GraphicsPipelineDesc {
+        vertex_streams: &[LineVertex::STREAM],
+        cull: CullMode::None,
+        // Tested against the scene, never written.
+        depth_test: Some(DepthTest {
+            write: false,
+            compare: crate::gfx::depth::NEARER,
+        }),
+        depth_format: Some(depth_format),
+        topology: Topology::Lines,
+        ..GraphicsPipelineDesc::fullscreen(ShaderId::LineVert, ShaderId::LineFrag, colors)
     }
 }
 

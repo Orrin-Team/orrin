@@ -24,6 +24,7 @@ fn artifact(text: &str) -> SurfaceArtifact {
     SurfaceArtifact {
         sources_hash: SOURCES_HASH,
         params: shader.params().clone(),
+        writes_emission: shader.writes_emission(),
         variants: DRAWN_VARIANTS
             .iter()
             .map(|id| CompiledVariant {

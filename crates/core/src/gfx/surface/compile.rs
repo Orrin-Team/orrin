@@ -89,6 +89,7 @@ pub fn compile(shader: &SurfaceShader, name: &str) -> Result<SurfaceArtifact, Ve
     Ok(SurfaceArtifact {
         sources_hash: SOURCES_HASH,
         params: shader.params().clone(),
+        writes_emission: shader.writes_emission(),
         variants: compiled,
     })
 }

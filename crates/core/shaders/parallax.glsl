@@ -25,6 +25,12 @@
 // screen-space — occlusion, reflections, contact shadows, the shadow maps —
 // sees the flat surface. That is the whole reason it costs one loop in two
 // fragment shaders and nothing anywhere else in the frame.
+//
+// The deferred basepass is the exception, and only through a copy:
+// `parallax_occlusion_below` also says how far behind the geometry the point
+// it landed on is, which the basepass stores as the G-buffer's depth bias and
+// the resolve imprints into a depth the contact shadows and the occlusion
+// read (`gfx/vulkan/gbuffer.rs`). The depth that is tested stays the flat one.
 
 #ifndef ORRIN_PARALLAX_GLSL
 #define ORRIN_PARALLAX_GLSL
@@ -102,7 +108,11 @@ mat2 parallax_uv_per_metre(vec3 T, vec3 B, vec2 duv_dx, vec2 duv_dy, vec3 dpos_d
 ///
 /// Nothing is clipped at the UV edges. A tiling detail map is the entire point
 /// of this, and it must be free to walk into the next repeat.
-vec2 parallax_occlusion(
+///
+/// `below` is how far the view ray travels past the geometry to the point
+/// returned, in metres: the depth the march reached, over the cosine it
+/// divided the crossing by. Zero wherever the coordinate is left alone.
+vec2 parallax_occlusion_below(
     uint height_tex,
     vec2 uv,
     vec3 view_ts,
@@ -111,8 +121,10 @@ vec2 parallax_occlusion(
     float min_steps,
     float max_steps,
     vec2 dx,
-    vec2 dy
+    vec2 dy,
+    out float below
 ) {
+    below = 0.0;
     float cosine = clamp(view_ts.z, 0.0, 1.0);
     // Flat where the march would smear rather than occlude; see the constants.
     float depth = depth_metres * smoothstep(PARALLAX_FADE_NONE, PARALLAX_FADE_FULL, cosine);
@@ -172,7 +184,25 @@ vec2 parallax_occlusion(
     float before = previous - (ray - layer);
     float denominator = after - before;
     float weight = abs(denominator) < 1e-6 ? 0.0 : after / denominator;
-    return mix(current, current - delta, clamp(weight, 0.0, 1.0));
+    float back = clamp(weight, 0.0, 1.0);
+    below = (ray - back * layer) * depth / max(cosine, PARALLAX_FADE_NONE);
+    return mix(current, current - delta, back);
+}
+
+vec2 parallax_occlusion(
+    uint height_tex,
+    vec2 uv,
+    vec3 view_ts,
+    float depth_metres,
+    mat2 uv_per_metre,
+    float min_steps,
+    float max_steps,
+    vec2 dx,
+    vec2 dy
+) {
+    float below;
+    return parallax_occlusion_below(
+        height_tex, uv, view_ts, depth_metres, uv_per_metre, min_steps, max_steps, dx, dy, below);
 }
 
 #endif

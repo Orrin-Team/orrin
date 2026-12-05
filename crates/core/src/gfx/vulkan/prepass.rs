@@ -23,9 +23,9 @@
 
 use crate::gfx::format::SampleCount;
 use crate::gfx::rhi::{
-    BindGroupId, Binding, BindingResource, Blend, BlockKind, BufferId, CullMode, DepthTest, Device,
-    Encoder, GraphicsPipelineDesc, PipelineId, SamplerDesc, SamplerId, TextureViewId, Topology,
-    Viewport,
+    BindGroupId, Binding, BindingResource, Blend, BlockKind, BufferId, ColorWrites, CullMode,
+    DepthTest, Device, Encoder, GraphicsPipelineDesc, PipelineId, SamplerDesc, SamplerId,
+    TextureViewId, Topology, Viewport,
 };
 use crate::gfx::shaders::ShaderId;
 use crate::gfx::{PositionVertex, SurfaceVertex};
@@ -108,13 +108,14 @@ fn pipeline_desc(
             compare: crate::gfx::depth::NEARER,
         }),
         partial_texture_set: Some(TEXTURE_SET as u32),
+        stencil: None,
         dynamic_depth_bias: false,
         samples: SampleCount::Sample1,
         alpha_to_coverage: false,
         immutable_samplers: &[],
         blend: Blend::None,
         topology: Topology::Triangles,
-        mask_extra_attachments: false,
+        color_writes: ColorWrites::All,
         attachment_blends: &[],
         layout_from: None,
         layout_prefix_from: None,
@@ -186,6 +187,12 @@ impl GeometryPrepass {
             layout_prefix_from: Some((built_in, TEXTURE_SET as u32 + 1)),
             ..pipeline_desc(fragment.into(), cull)
         })
+    }
+
+    /// The pipeline whose layout the basepass draws with, so the sets built
+    /// for this pass bind to that one too.
+    pub(super) fn layout_source(&self) -> PipelineId {
+        self.pipeline
     }
 
     /// Upload the camera block once for every pass in the frame that reads it.

@@ -3,6 +3,20 @@
 layout(location = 0) in vec2 v_uv;
 layout(location = 0) out vec4 f_color;
 
+#include "tonemap.glsl"
+
+#ifdef ORRIN_ENCODED
+
+// A two-sample deferred frame resolved by SMAA S2x (`gfx/vulkan/smaa.rs`):
+// exposure, bloom and the curve are already applied, so this only decodes.
+layout(set = 0, binding = 0) uniform sampler2D u_encoded;
+
+void main() {
+    f_color = vec4(display_decode(texelFetch(u_encoded, ivec2(gl_FragCoord.xy), 0).rgb), 1.0);
+}
+
+#else
+
 layout(set = 0, binding = 0) uniform sampler2D u_hdr;
 
 // Written by the luminance_average compute pass earlier in the frame. Read
@@ -27,19 +41,13 @@ layout(push_constant) uniform Push {
     float bloom_strength;
 } push;
 
-#include "aces.glsl"
-
 void main() {
     float exposure = push.use_auto != 0 ? auto_exposure.exposure : push.manual_exposure;
-    vec3 exposed = texture(u_hdr, v_uv).rgb * exposure;
-
-    // A blend, not an addition: bloom takes light from the scene rather than
-    // adding to it, so energy is conserved and raising the strength cannot blow
-    // the image out -- it only moves light around. Tonemapping happens after,
-    // on the combined result, so the glow rolls off with everything else.
-    vec3 combined = mix(exposed, texture(u_bloom, v_uv).rgb, push.bloom_strength);
-    vec3 mapped = aces(combined);
+    vec3 mapped = display(texture(u_hdr, v_uv).rgb, exposure, texture(u_bloom, v_uv).rgb,
+                          push.bloom_strength);
     // Swapchain is an sRGB format, so the hardware applies the sRGB
     // transfer function on store -- output linear here.
     f_color = vec4(mapped, 1.0);
 }
+
+#endif

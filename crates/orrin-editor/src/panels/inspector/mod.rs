@@ -8,9 +8,12 @@
 //! down. A drag starts from the value as it was when the button went down and
 //! never from what the last frame wrote, so it cannot accumulate rounding.
 //!
-//! What a `Value` cannot say — a variant's alternatives, a list element's
-//! default — is not offered: an enum shows its variant and a list its
-//! elements, and neither changes shape here.
+//! What a `Value` cannot say — a list element's default, a variant's fields —
+//! is not offered: a list shows its elements and does not change length here,
+//! and an enum with a variant that carries fields shows the one it holds. An
+//! enum's alternatives are its type's, which the registry answers
+//! (`Reflect::variants`), so an enum whose variants carry nothing is picked
+//! from a list of them.
 //!
 //! Each component is a card, as Unity's Inspector draws them: it folds, its
 //! header carries a switch where the component has a top-level `enabled`, and
@@ -900,7 +903,9 @@ fn fields(
             fields: members, ..
         } => {
             if let Value::Enum { variant, .. } = value {
-                rows.push(labelled(named(path, title), depth, text(variant)));
+                let editor = variant_picker(workspace, entity, component, variant, path, cx)
+                    .unwrap_or_else(|| text(variant));
+                rows.push(labelled(named(path, title), depth, editor));
             }
             for (name, value) in members {
                 member(
@@ -1005,11 +1010,89 @@ pub(super) fn member(
     path.pop();
 }
 
+/// An enum holding a variant without fields is its one row, the picker.
 fn is_group(value: &Value) -> bool {
-    matches!(
-        value,
-        Value::Struct(_) | Value::Enum { .. } | Value::List(_)
-    )
+    match value {
+        Value::Struct(_) | Value::List(_) => true,
+        Value::Enum { fields, .. } => !fields.is_empty(),
+        _ => false,
+    }
+}
+
+/// The variants of the enum at `path` as a list to pick from, the choice
+/// posted as the component's whole value. Only an enum whose every variant
+/// has no fields gets one: a variant with fields needs a value for each, which
+/// the type does not supply.
+fn variant_picker(
+    workspace: &Workspace,
+    entity: orrin_ecs::Entity,
+    component: &ComponentId,
+    current: &str,
+    path: &[Step],
+    cx: &mut Context<Workspace>,
+) -> Option<AnyElement> {
+    let segments = path
+        .iter()
+        .map(|step| match step {
+            Step::Field(name) => Some(orrin_registry::PathSegment::Field(name.clone())),
+            Step::Index(index) => Some(orrin_registry::PathSegment::Index(*index)),
+            Step::Axis(_) | Step::Euler(_) => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let vtable = workspace.runtime.registry.get(component)?;
+    let root = vtable.read(&workspace.runtime.world, entity)?;
+    let variants = vtable.variants(&root, &segments)?;
+    if !variants.iter().all(|variant| variant.unit) {
+        return None;
+    }
+    let current = variants
+        .iter()
+        .find(|variant| variant.name == current)?
+        .name;
+    let options: Vec<(&'static str, SharedString)> = variants
+        .iter()
+        .map(|variant| (variant.name, spaced(variant.name)))
+        .collect();
+    let (component, path) = (component.clone(), path.to_vec());
+    let key = format!("{}:{:?}", component.as_str(), path);
+    Some(widgets::select(
+        &key,
+        current,
+        &options,
+        move |workspace, chosen| {
+            let Some(mut value) = workspace
+                .runtime
+                .registry
+                .get(&component)
+                .and_then(|vtable| vtable.read(&workspace.runtime.world, entity))
+            else {
+                return;
+            };
+            if let Some(Value::Enum { variant, .. }) = leaf_mut(&mut value, &path)
+                && variant != chosen
+            {
+                *variant = chosen.to_owned();
+                all(&mut workspace.session.state, |state| {
+                    state.edit(entity, component.clone(), value)
+                });
+            }
+        },
+        cx,
+    ))
+}
+
+/// `UltraPerformance` as "Ultra performance".
+fn spaced(name: &str) -> SharedString {
+    let mut out = String::with_capacity(name.len() + 4);
+    for (index, c) in name.chars().enumerate() {
+        if index > 0 && c.is_uppercase() {
+            out.push(' ');
+            out.extend(c.to_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out.into()
 }
 
 fn leaf_editor(

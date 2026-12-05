@@ -1,0 +1,120 @@
+#version 460
+#extension GL_EXT_samplerless_texture_functions : require
+
+// Motion blur after antialiasing, over the resolved display colour
+// (`gfx/vulkan/motion_blur.rs`): the gather, and run again over its own
+// output as the smoothing pass. Uniform taps in mirrored pairs along the
+// neighbourhood's dominant vector, no noise, weighed after Jimenez's "Next
+// Generation Post Processing in Call of Duty: Advanced Warfare" (SIGGRAPH
+// 2014): each tap classed foreground or background by a soft depth
+// comparison, counted where its own streak, or the centre's, reaches it, the
+// farther of a pair given the nearer's weight where the nearer streaks
+// further, and the centre taking what the taps leave.
+//
+// The smoothing pass spans one of the gather's tap spacings, so the two
+// together sample the streak at the square of the taps' count.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+// The square root of the display colour, as SMAA resolved it.
+layout(set = 0, binding = 0) uniform texture2D u_color;
+// `motion_blur_pack.comp`'s vector and distance.
+layout(set = 0, binding = 1) uniform texture2D u_packed;
+layout(set = 0, binding = 2) uniform texture2D u_neighbour;
+layout(set = 0, binding = 3, rgb10_a2) uniform writeonly image2D u_target;
+
+layout(push_constant) uniform Push {
+    // Non-zero for the smoothing pass.
+    uint smoothing;
+} push;
+
+#include "depth.glsl"
+#include "tonemap.glsl"
+
+// Tap pairs per pass.
+const int PAIRS = 4;
+
+// Per metre of depth between a tap and the centre: the comparison ramps over
+// a tenth of a metre, as the HDR chain's gather does.
+const float DEPTH_SCALE = 10.0;
+
+// x: the tap's weight as background, behind the centre; y: as foreground.
+vec2 depth_compare(float center, float tap) {
+    return clamp(0.5 + vec2(DEPTH_SCALE, -DEPTH_SCALE) * (tap - center), 0.0, 1.0);
+}
+
+// Whether the centre's streak (x) and the tap's (y), each its half length in
+// taps, reach a tap `offset` taps out, with a ramp of one tap.
+vec2 spread_compare(float offset, vec2 spread) {
+    return clamp(spread - max(offset - 1.0, 0.0), 0.0, 1.0);
+}
+
+// A background tap shows where the centre is streaked away from it; a
+// foreground tap covers the centre where its own streak reaches it.
+float tap_weight(float center_depth, float center_spread, vec4 tap, float offset, float taps_per_pixel) {
+    vec2 spread = vec2(center_spread, 0.5 * length(tap.xy)) * taps_per_pixel;
+    return dot(depth_compare(center_depth, tap.z), spread_compare(offset, spread));
+}
+
+void main() {
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(u_target);
+    if (any(greaterThanEqual(pixel, size))) {
+        return;
+    }
+
+    vec4 center_texel = texelFetch(u_color, pixel, 0);
+    ivec2 tiles = textureSize(u_neighbour, 0);
+    vec2 dominant = texelFetch(u_neighbour, texel_under(pixel, size, tiles), 0).rg;
+    float dominant_length = length(dominant);
+    // Nothing near moves half a pixel: the texel as it was, not through a
+    // decode and encode, so a frame at rest is the frame SMAA resolved.
+    if (dominant_length < 0.5) {
+        imageStore(u_target, pixel, center_texel);
+        return;
+    }
+
+    vec4 center_packed = texelFetch(u_packed, pixel, 0);
+    float center_spread = 0.5 * length(center_packed.xy);
+    vec3 center = display_decode(center_texel.rgb);
+
+    // The streak reaches half the dominant vector either side; the smoothing
+    // pass, half of one of the gather's spacings.
+    float reach = 0.5 * dominant_length;
+    if (push.smoothing != 0u) {
+        reach *= 0.5 / float(PAIRS);
+    }
+    float spacing = reach / float(PAIRS);
+    vec2 direction = dominant / dominant_length;
+    vec2 centre = vec2(pixel) + 0.5;
+
+    vec3 sum = vec3(0.0);
+    float total = 0.0;
+    for (int i = 0; i < PAIRS; ++i) {
+        float offset = float(i) + 0.5;
+        vec2 along = direction * (offset * spacing);
+        ivec2 at[2] = ivec2[2](
+            clamp(ivec2(floor(centre + along)), ivec2(0), size - 1),
+            clamp(ivec2(floor(centre - along)), ivec2(0), size - 1));
+
+        vec4 tap[2] = vec4[2](texelFetch(u_packed, at[0], 0), texelFetch(u_packed, at[1], 0));
+        float weight[2] = float[2](
+            tap_weight(center_packed.z, center_spread, tap[0], offset, 1.0 / spacing),
+            tap_weight(center_packed.z, center_spread, tap[1], offset, 1.0 / spacing));
+
+        // The mirror: the farther tap of a pair takes the weight of a nearer
+        // one that streaks further, so what a moving edge uncovers is filled
+        // from the background on its other side rather than the centre alone.
+        bvec2 mirror = bvec2(tap[0].z > tap[1].z, length(tap[1].xy) > length(tap[0].xy));
+        float first = all(mirror) ? weight[1] : weight[0];
+        float second = any(mirror) ? weight[1] : weight[0];
+
+        sum += first * display_decode(texelFetch(u_color, at[0], 0).rgb)
+             + second * display_decode(texelFetch(u_color, at[1], 0).rgb);
+        total += first + second;
+    }
+
+    float taps = 2.0 * float(PAIRS);
+    vec3 result = sum / taps + max(1.0 - total / taps, 0.0) * center;
+    imageStore(u_target, pixel, vec4(display_encode(result), 1.0));
+}

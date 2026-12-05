@@ -36,7 +36,7 @@ pub use scene::{
 /// `serde::Serialize` does — the derive lives in the macro namespace and the
 /// trait in the type namespace, so one import brings both.
 pub use orrin_macros::Reflect;
-pub use reflect::{Reflect, Resolve, take, take_or};
+pub use reflect::{Reflect, Resolve, Variant, take, take_or};
 pub use registry::{
     ApplyError, ComponentId, ComponentVtable, FieldInfo, Registry, ScriptBinding, ScriptBridge,
 };

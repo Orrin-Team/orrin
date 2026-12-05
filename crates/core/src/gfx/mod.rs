@@ -6,6 +6,7 @@ pub mod graph;
 pub mod headless;
 pub mod images;
 pub mod light_grid;
+pub mod light_volumes;
 #[cfg(target_os = "macos")]
 pub mod metal;
 pub mod probes;
@@ -241,6 +242,9 @@ pub struct RenderItem {
     /// [`MeshLighting`](crate::scene::MeshLighting).
     pub channels: u32,
     pub shadows: crate::scene::ShadowCasting,
+    /// Whether a deferred frame draws it into its depth prepass whatever its
+    /// size. See [`MeshLighting`](crate::scene::MeshLighting).
+    pub always_prepass: bool,
 }
 
 /// One pass's draw order over a shared item array.
@@ -362,7 +366,9 @@ pub const MAX_TEXTURES: usize = 192;
 /// sixteen boxes tested against a fragment is sixteen matrix-vector products and
 /// an early-out, which is less than one of the lighting loops already costs.
 /// What the cap buys in the meantime is that decals add no pass, so the render
-/// graph and its golden barrier plan are untouched by the whole feature.
+/// graph and its golden barrier plan are untouched by the whole feature. The
+/// deferred path is the exception, which blends them into its G-buffer in a
+/// node of their own (`vulkan::gbuffer`).
 pub const MAX_DECALS: usize = 16;
 
 /// One projected decal, as extraction hands it to the passes: the matrices
@@ -398,6 +404,9 @@ pub struct DecalInstance {
     /// reason a spot light's `outer_cos` is one: the shader has a dot product
     /// and would otherwise need an `acos` per fragment per decal to compare it.
     pub angle_cos: f32,
+    /// The material the deferred path makes the surface where the decal
+    /// covers at least half, its row in the material table.
+    pub material: Option<MaterialHandle>,
 }
 
 /// The `u32` is the texture's index in the shader's array.
@@ -979,6 +988,7 @@ mod draw_list_tests {
             instance: 0,
             channels: crate::scene::ALL_CHANNELS,
             shadows: Default::default(),
+            always_prepass: false,
         }
     }
 

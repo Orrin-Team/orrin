@@ -28,7 +28,7 @@ use crate::scene::entities::SceneChoice;
 use crate::scene::{
     BloomSettings, Camera, ContactShadowSettings, DecalSettings, DofSettings, EnvironmentSettings,
     FogSettings, HdrSettings, MotionBlurSettings, RefractionSettings, ShadowDebugView,
-    ShadowSettings, SsaoSettings, SsrSettings, SubsurfaceSettings, TaaSettings,
+    ShadowSettings, SsaoSettings, SsrSettings, SubsurfaceSettings, TaaSettings, ToneCurveChoice,
     TransparencySettings,
 };
 use crate::systems::{self, FrameGeometry};
@@ -125,6 +125,19 @@ pub struct CaptureSettings {
     pub upscaler: crate::scene::Upscaler,
     /// Whether a vendor's upscaler draws its debug view over the frame.
     pub upscaler_debug_view: bool,
+    /// How the opaque surfaces are lit. Forward+ by default, so every capture
+    /// taken before there was a choice is the frame it was; deferred is the
+    /// other half of the A/B, from the same build.
+    pub render_path: crate::scene::RenderPath,
+    /// What a deferred capture draws into depth before its basepass, and at
+    /// how many samples.
+    pub deferred: crate::scene::DeferredSettings,
+    /// Whether a deferred capture at two samples paints the pixels whose
+    /// samples are different surfaces (`VulkanRenderer::set_deferred_edges_view`).
+    pub deferred_edges_view: bool,
+    /// What a deferred capture resolved by SMAA shows
+    /// (`VulkanRenderer::set_smaa_view`).
+    pub smaa_view: crate::gfx::vulkan::SmaaView,
     /// The air, or `None` for whatever the scene asked for.
     ///
     /// Overridden whole rather than by a flag, because the A/B the fog captures
@@ -151,6 +164,10 @@ pub struct CaptureSettings {
     /// centimetre of relief gets its own vantage point rather than a bigger
     /// image.
     pub camera: Option<Camera>,
+    /// The camera carried round its target on the last frames, or held still.
+    /// A still cannot show what a history does to something moving; the last
+    /// frame of a steady turn can.
+    pub camera_motion: Option<CameraMotion>,
     /// The editor's wireframe draw mode, through the same overlay frame the
     /// editor hands the renderer, with nothing else in it.
     pub wireframe: Option<crate::gfx::vulkan::wireframe::Wireframe>,
@@ -171,6 +188,45 @@ pub struct CaptureSettings {
     /// skinned meshes draw their bind pose through the static path: the other
     /// half of a capture of a posed scene, from the same build.
     pub bind_pose: bool,
+    /// The rig's red lamp lit in the second light channel alone, and every
+    /// other cube of the grid put in the first alone, so the lamp lights the
+    /// floor and half the cubes in its reach and leaves the other half to
+    /// the rest of the lights. The lamp is ten times as bright, or the sun
+    /// would leave too little of it to see which is which.
+    pub restricted_lamp: bool,
+    /// The sun lit in the second light channel alone, so the cubes
+    /// `restricted_lamp` puts in the first take none of it.
+    pub restricted_sun: bool,
+    /// Every decal names a clear-coated material, whose sharp second
+    /// reflection no tint of the ground could give, for the deferred path to
+    /// cut in where the decal lands.
+    pub decal_material: bool,
+    /// The leaf cards made to glow green, so a cutout is drawn as
+    /// emissive content, which the deferred path draws apart from the rest.
+    pub glowing_leaves: bool,
+    /// Every material's emission, clear coat and anisotropy taken off, so no
+    /// material is flagged and the deferred lighting is the first to write
+    /// the emissive target.
+    pub plain_materials: bool,
+    /// The way the sun's light travels, or `None` for the scene's own.
+    pub sun_direction: Option<glam::Vec3>,
+    /// The display curve, or `None` for the scene's own. A scene that names
+    /// none is displayed through ACES on either path, not the one its path
+    /// would pick: the pairs against forward are taken through one curve.
+    pub tone_curve: Option<crate::scene::ToneCurve>,
+    /// Stops added to the scene's exposure compensation: a bright pair of
+    /// captures takes its lights up the curves' shoulders without the scene
+    /// changing.
+    pub exposure_compensation: f32,
+}
+
+/// The camera moved by `step`, in world units, before each of the last
+/// `frames` frames, still looking at its target: what is nearer than the
+/// target slides across the frame one way and what is farther the other.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CameraMotion {
+    pub step: glam::Vec3,
+    pub frames: u32,
 }
 
 /// A reflective finish for the rig's ground, all metal so the reflection is
@@ -213,14 +269,33 @@ impl Default for CaptureSettings {
             upscaling: crate::scene::Upscaling::Native,
             upscaler: crate::scene::Upscaler::BuiltIn,
             upscaler_debug_view: false,
+            render_path: crate::scene::RenderPath::ForwardPlus,
+            // One sample, averaged: the pairs against forward are taken here,
+            // and each capture names what it turns on.
+            deferred: crate::scene::DeferredSettings {
+                msaa: false,
+                resolve: crate::scene::DeferredResolve::Average,
+                ..Default::default()
+            },
+            deferred_edges_view: false,
+            smaa_view: crate::gfx::vulkan::SmaaView::Picture,
             fog: None,
             scene: SceneChoice::default(),
             camera: None,
+            camera_motion: None,
             wireframe: None,
             surface_time: Some(0.0),
             floor: None,
             rough_metal_sweep: false,
             bind_pose: false,
+            restricted_lamp: false,
+            restricted_sun: false,
+            decal_material: false,
+            glowing_leaves: false,
+            plain_materials: false,
+            sun_direction: None,
+            tone_curve: None,
+            exposure_compensation: 0.0,
         }
     }
 }
@@ -319,8 +394,35 @@ pub fn prepare(world: &mut World, renderer: &mut VulkanRenderer, settings: &Capt
             world.remove::<crate::scene::Animator>(entity);
         }
     }
+    if settings.restricted_lamp {
+        restrict_lamp(world);
+    }
+    if settings.restricted_sun {
+        restrict_sun(world);
+    }
+    if settings.decal_material {
+        coat_decals(world, renderer);
+    }
+    if settings.glowing_leaves {
+        light_leaves(world, renderer);
+    }
+    if settings.plain_materials {
+        plain_materials(world, renderer);
+    }
+    if let Some(direction) = settings.sun_direction {
+        turn_sun(world, direction);
+    }
     if let Some(camera) = settings.camera {
         world.insert_resource(camera);
+    }
+    {
+        let mut hdr = world.resource_mut::<HdrSettings>();
+        match settings.tone_curve {
+            Some(curve) => hdr.curve = curve.into(),
+            None if hdr.curve == ToneCurveChoice::ByRenderPath => hdr.curve = ToneCurveChoice::Aces,
+            None => {}
+        }
+        hdr.exposure_compensation += settings.exposure_compensation;
     }
 
     world.insert_resource(SsaoSettings {
@@ -391,6 +493,128 @@ fn refinish_floor(world: &World, renderer: &mut VulkanRenderer, floor: Floor) {
     renderer.update_material(ground, &material);
 }
 
+fn restrict_lamp(world: &mut World) {
+    use crate::scene::{Light, MeshLighting, Name};
+    let named: Vec<_> = world
+        .entities()
+        .filter_map(|entity| Some((entity, world.get::<Name>(entity)?.as_str().to_string())))
+        .collect();
+    for (entity, name) in named {
+        if name == "Point Light 0" {
+            match &mut *world
+                .get_mut::<Light>(entity)
+                .expect("the rig's red lamp is a light")
+            {
+                Light::Point {
+                    channels, lumens, ..
+                } => {
+                    *channels = 0b10;
+                    *lumens *= 10.0;
+                }
+                _ => panic!("the rig's red lamp is a point light"),
+            }
+        } else if let Some(index) = name.strip_prefix("Cube ") {
+            let index: u32 = index.parse().expect("a cube is numbered");
+            if (index / 10 + index % 10) % 2 == 0 {
+                world.insert(
+                    entity,
+                    MeshLighting {
+                        channels: 0b01,
+                        ..MeshLighting::default()
+                    },
+                );
+            }
+        }
+    }
+}
+
+fn restrict_sun(world: &mut World) {
+    use crate::scene::Light;
+    let lights: Vec<_> = world
+        .entities()
+        .filter(|&entity| {
+            matches!(
+                world.get::<Light>(entity).as_deref(),
+                Some(Light::Directional { .. })
+            )
+        })
+        .collect();
+    assert!(!lights.is_empty(), "the scene has a sun");
+    for entity in lights {
+        if let Light::Directional { channels, .. } = &mut *world.get_mut::<Light>(entity).unwrap() {
+            *channels = 0b10;
+        }
+    }
+}
+
+fn turn_sun(world: &mut World, direction: glam::Vec3) {
+    use crate::scene::{Light, LocalTransform};
+    let suns: Vec<_> = world
+        .entities()
+        .filter(|&entity| {
+            matches!(
+                world.get::<Light>(entity).as_deref(),
+                Some(Light::Directional { .. })
+            )
+        })
+        .collect();
+    assert!(!suns.is_empty(), "the scene has a sun");
+    let rotation = glam::Quat::from_rotation_arc(glam::Vec3::NEG_Z, direction.normalize());
+    for entity in suns {
+        world.get_mut::<LocalTransform>(entity).unwrap().0.rotation = rotation;
+    }
+}
+
+fn coat_decals(world: &mut World, renderer: &mut VulkanRenderer) {
+    use crate::gfx::{Material, RenderBackend};
+    let coat = renderer.load_material(&Material {
+        clearcoat: 1.0,
+        clearcoat_roughness: 0.03,
+        ..Material::default()
+    });
+    let decals: Vec<_> = world
+        .entities()
+        .filter(|&entity| world.has::<crate::scene::Decal>(entity))
+        .collect();
+    assert!(!decals.is_empty(), "the scene has decals");
+    for entity in decals {
+        world
+            .get_mut::<crate::scene::Decal>(entity)
+            .unwrap()
+            .material = Some(coat);
+    }
+}
+
+fn light_leaves(world: &World, renderer: &mut VulkanRenderer) {
+    use crate::gfx::RenderBackend;
+    let foliage = world
+        .resource::<crate::scene::Assets>()
+        .material("foliage")
+        .expect("the scene has the foliage material");
+    let mut material = world
+        .resource::<crate::scene::AssetPreviews>()
+        .material(foliage)
+        .expect("the foliage material has its preview")
+        .material;
+    material.emissive = glam::Vec3::new(8.0, 30.0, 4.0);
+    renderer.update_material(foliage, &material);
+}
+
+fn plain_materials(world: &World, renderer: &mut VulkanRenderer) {
+    use crate::gfx::RenderBackend;
+    let previews = world.resource::<crate::scene::AssetPreviews>();
+    for (_, handle) in world.resource::<crate::scene::Assets>().materials() {
+        let Some(preview) = previews.material(handle) else {
+            continue;
+        };
+        let mut material = preview.material;
+        material.emissive = glam::Vec3::ZERO;
+        material.clearcoat = 0.0;
+        material.anisotropy = 0.0;
+        renderer.update_material(handle, &material);
+    }
+}
+
 fn refinish_sweep(world: &World, renderer: &mut VulkanRenderer) {
     use crate::gfx::{Material, RenderBackend};
     let material = Material {
@@ -445,7 +669,17 @@ pub fn render(
         debug_view: settings.gi_debug,
         ..Default::default()
     });
-    for _ in 0..settings.frames.max(1) {
+    renderer.set_render_path(settings.render_path);
+    renderer.set_deferred(settings.deferred);
+    renderer.set_deferred_edges_view(settings.deferred_edges_view);
+    renderer.set_smaa_view(settings.smaa_view);
+    let frames = settings.frames.max(1);
+    for frame in 0..frames {
+        if let Some(motion) = settings.camera_motion
+            && frame + motion.frames >= frames
+        {
+            world.resource_mut::<Camera>().position += motion.step;
+        }
         // Extraction reads *world* transforms, and a freshly built scene has
         // only local ones — the propagation that derives them is a system, not
         // something spawning does. Without it every renderable fails the query

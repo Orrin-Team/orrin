@@ -1,5 +1,5 @@
 //! `#[derive(Reflect)]` — generates a type's conversion to and from
-//! `orrin_registry::Value`.
+//! `orrin_registry::Value`, and the variants of each enum inside it.
 //!
 //! Re-exported from `orrin-registry`; use it from there rather than depending
 //! on this crate directly. Generated code is fully path-qualified, so no import
@@ -34,6 +34,10 @@ use syn::{Attribute, Data, DataEnum, DataStruct, DeriveInput, Fields, parse_macr
 /// *not* use this derive — the generated `from_value` assigns fields directly
 /// and would happily build an instance the constructor would have rejected.
 /// `Spin` is the engine's example.
+///
+/// An enum lists its variants, in declaration order, as a static table that
+/// `variants` returns; a struct and an enum with fields pass the question on to
+/// the field a path names, so a component answers for every enum nested in it.
 #[proc_macro_derive(Reflect, attributes(reflect))]
 pub fn derive_reflect(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
@@ -46,7 +50,7 @@ fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
     let name = &input.ident;
     let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
 
-    let (to_body, from_body) = match &input.data {
+    let (to_body, from_body, variants) = match &input.data {
         Data::Struct(data) => struct_bodies(data)?,
         Data::Enum(data) => enum_bodies(data)?,
         Data::Union(_) => {
@@ -68,15 +72,49 @@ fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
             ) -> ::core::result::Result<Self, ::orrin_registry::ValueError> {
                 #from_body
             }
+
+            #variants
         }
     })
 }
 
-fn struct_bodies(data: &DataStruct) -> syn::Result<(TokenStream2, TokenStream2)> {
+/// `to_value`'s body, `from_value`'s, and a whole `variants` where the type
+/// has one to say anything in.
+type Bodies = (TokenStream2, TokenStream2, Option<TokenStream2>);
+
+/// `Reflect::variants` that answers `own` for an empty path and otherwise
+/// passes the rest on through the arm `selector` matches, each arm reading
+/// `inner` and `rest`.
+fn variants_fn(selector: TokenStream2, arms: &[TokenStream2], own: TokenStream2) -> TokenStream2 {
+    quote! {
+        fn variants(
+            value: &::orrin_registry::Value,
+            path: &[::orrin_registry::PathSegment],
+        ) -> ::core::option::Option<&'static [::orrin_registry::Variant]> {
+            match path.split_first() {
+                ::core::option::Option::None => #own,
+                ::core::option::Option::Some((
+                    ::orrin_registry::PathSegment::Field(field),
+                    rest,
+                )) => {
+                    let inner = value.field(field)?;
+                    match #selector {
+                        #(#arms,)*
+                        _ => ::core::option::Option::None,
+                    }
+                }
+                ::core::option::Option::Some(_) => ::core::option::Option::None,
+            }
+        }
+    }
+}
+
+fn struct_bodies(data: &DataStruct) -> syn::Result<Bodies> {
     match &data.fields {
         Fields::Named(fields) => {
             let mut entries = Vec::new();
             let mut inits = Vec::new();
+            let mut arms = Vec::new();
 
             for field in &fields.named {
                 let ident = field.ident.as_ref().expect("named field");
@@ -85,6 +123,10 @@ fn struct_bodies(data: &DataStruct) -> syn::Result<(TokenStream2, TokenStream2)>
                 if options.skip {
                     inits.push(quote! { #ident: ::core::default::Default::default() });
                 } else {
+                    let ty = &field.ty;
+                    arms.push(quote! {
+                        #key => <#ty as ::orrin_registry::Reflect>::variants(inner, rest)
+                    });
                     entries.push(quote! {
                         (
                             ::std::string::String::from(#key),
@@ -99,6 +141,13 @@ fn struct_bodies(data: &DataStruct) -> syn::Result<(TokenStream2, TokenStream2)>
             // Nothing to read means `value` goes untouched, and the generated
             // code would warn about it.
             let unused = entries.is_empty().then(|| quote! { let _ = value; });
+            let variants = (!arms.is_empty()).then(|| {
+                variants_fn(
+                    quote! { field.as_str() },
+                    &arms,
+                    quote! { ::core::option::Option::None },
+                )
+            });
 
             Ok((
                 quote! { ::orrin_registry::Value::Struct(::std::vec![#(#entries),*]) },
@@ -106,6 +155,7 @@ fn struct_bodies(data: &DataStruct) -> syn::Result<(TokenStream2, TokenStream2)>
                     #unused
                     ::core::result::Result::Ok(Self { #(#inits),* })
                 },
+                variants,
             ))
         }
 
@@ -132,6 +182,14 @@ fn struct_bodies(data: &DataStruct) -> syn::Result<(TokenStream2, TokenStream2)>
                 quote! {
                     <#ty as ::orrin_registry::Reflect>::from_value(value).map(Self)
                 },
+                Some(quote! {
+                    fn variants(
+                        value: &::orrin_registry::Value,
+                        path: &[::orrin_registry::PathSegment],
+                    ) -> ::core::option::Option<&'static [::orrin_registry::Variant]> {
+                        <#ty as ::orrin_registry::Reflect>::variants(value, path)
+                    }
+                }),
             ))
         }
 
@@ -147,19 +205,26 @@ fn struct_bodies(data: &DataStruct) -> syn::Result<(TokenStream2, TokenStream2)>
                 let _ = value;
                 ::core::result::Result::Ok(Self)
             },
+            None,
         )),
     }
 }
 
-fn enum_bodies(data: &DataEnum) -> syn::Result<(TokenStream2, TokenStream2)> {
+fn enum_bodies(data: &DataEnum) -> syn::Result<Bodies> {
     let mut to_arms = Vec::new();
     let mut from_arms = Vec::new();
     let mut names = Vec::new();
+    let mut listed = Vec::new();
+    let mut arms = Vec::new();
 
     for variant in &data.variants {
         let ident = &variant.ident;
         let key = ident.to_string();
         names.push(key.clone());
+        let unit = matches!(variant.fields, Fields::Unit);
+        listed.push(quote! {
+            ::orrin_registry::Variant { name: #key, unit: #unit }
+        });
 
         match &variant.fields {
             Fields::Named(fields) => {
@@ -175,6 +240,10 @@ fn enum_bodies(data: &DataEnum) -> syn::Result<(TokenStream2, TokenStream2)> {
                         bindings.push(quote! { #field_ident: _ });
                         inits.push(quote! { #field_ident: ::core::default::Default::default() });
                     } else {
+                        let ty = &field.ty;
+                        arms.push(quote! {
+                            (#key, #field_key) => <#ty as ::orrin_registry::Reflect>::variants(inner, rest)
+                        });
                         bindings.push(quote! { #field_ident });
                         entries.push(quote! {
                             (
@@ -225,6 +294,24 @@ fn enum_bodies(data: &DataEnum) -> syn::Result<(TokenStream2, TokenStream2)> {
     // type does have. Built here because the variant set is known at expansion.
     let expected = format!("one of: {}", names.join(", "));
 
+    let own = quote! { ::core::option::Option::Some(&[#(#listed),*]) };
+    let variants = if arms.is_empty() {
+        quote! {
+            fn variants(
+                value: &::orrin_registry::Value,
+                path: &[::orrin_registry::PathSegment],
+            ) -> ::core::option::Option<&'static [::orrin_registry::Variant]> {
+                let _ = value;
+                if !path.is_empty() {
+                    return ::core::option::Option::None;
+                }
+                #own
+            }
+        }
+    } else {
+        variants_fn(quote! { (value.variant()?, field.as_str()) }, &arms, own)
+    };
+
     Ok((
         quote! {
             match self {
@@ -244,6 +331,7 @@ fn enum_bodies(data: &DataEnum) -> syn::Result<(TokenStream2, TokenStream2)> {
                 ),
             }
         },
+        Some(variants),
     ))
 }
 

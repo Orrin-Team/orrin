@@ -16,8 +16,8 @@ use super::{
 pub struct TransientImage {
     pub desc: ImageDesc,
     pub usage: ImageUsage,
-    /// Every access is an attachment, so the image never leaves the render pass
-    /// that wrote it. On a tiler that means it can live in tile memory and cost
+    /// One pass touches it, only as an attachment, so the image never leaves
+    /// the render pass that wrote it. On a tiler that means it can live in tile memory and cost
     /// no DRAM at all — the property the MSAA color and depth targets rely on
     /// for the 4x HDR buffer to be affordable on Apple hardware.
     pub memoryless: bool,
@@ -200,6 +200,7 @@ pub fn compile(builder: GraphBuilder) -> Result<FrameGraph, GraphError> {
         check_single_access_per_resource(pass, &resources)?;
         check_compute_declares_no_attachment(pass, &resources)?;
         check_attachments_share_an_extent(pass, &resources, upscaled)?;
+        check_attachments_share_a_sample_count(pass, &resources)?;
         check_acceleration_structure_accesses(pass, &resources)?;
     }
 
@@ -345,6 +346,38 @@ fn check_attachments_share_an_extent(
             None => first = Some((decl.name, extent)),
             Some((name, other)) if other != extent => {
                 return Err(GraphError::AttachmentExtents {
+                    pass: pass.name,
+                    first: name,
+                    second: decl.name,
+                });
+            }
+            Some(_) => {}
+        }
+    }
+    Ok(())
+}
+
+/// A render pass rasterises at one sample count, and every attachment it draws
+/// into has to hold that many: Vulkan leaves a mismatch undefined and Metal
+/// refuses it. A resolve attachment is the exception, single-sample by
+/// definition, so it is not compared.
+fn check_attachments_share_a_sample_count(
+    pass: &PassDecl,
+    resources: &[ResourceDecl],
+) -> Result<(), GraphError> {
+    let mut first: Option<(&'static str, crate::gfx::format::SampleCount)> = None;
+    for &(resource, access) in &pass.accesses {
+        let decl = &resources[resource.index()];
+        let Some(desc) = decl
+            .image_desc()
+            .filter(|_| access.is_attachment() && access != Access::ResolveAttachment)
+        else {
+            continue;
+        };
+        match first {
+            None => first = Some((decl.name, desc.samples)),
+            Some((name, samples)) if samples != desc.samples => {
+                return Err(GraphError::AttachmentSamples {
                     pass: pass.name,
                     first: name,
                     second: decl.name,
@@ -862,8 +895,19 @@ fn derive_images(
         if accesses.is_empty() {
             continue;
         }
+        let touching = order
+            .iter()
+            .filter(|id| {
+                passes[id.index()]
+                    .accesses
+                    .iter()
+                    .any(|(resource, _)| resource.index() == index)
+            })
+            .count();
 
-        let memoryless = accesses.iter().all(|access| access.is_attachment());
+        // One pass, or the contents would have to outlive the render pass
+        // that wrote them, which tile memory cannot.
+        let memoryless = touching == 1 && accesses.iter().all(|access| access.is_attachment());
         let mut usage = accesses.iter().fold(ImageUsage::empty(), |usage, access| {
             usage | access.image_usage()
         });

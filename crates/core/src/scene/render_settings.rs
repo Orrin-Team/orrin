@@ -28,10 +28,11 @@
 use orrin_ecs::{Entity, World};
 use orrin_registry::Reflect;
 
+use super::DeferredSettings;
 use super::{
     AmbientLight, BloomSettings, ContactShadowSettings, DecalSettings, DofSettings,
     EnvironmentSettings, FogSettings, GiSettings, HdrSettings, LoadedScenes, MotionBlurSettings,
-    RayTracingSettings, RefractionSettings, ShadowSettings, SsaoSettings, SsrSettings,
+    RayTracingSettings, RefractionSettings, RenderPath, ShadowSettings, SsaoSettings, SsrSettings,
     SubsurfaceSettings, TaaSettings, TransparencySettings,
 };
 
@@ -60,6 +61,10 @@ pub struct RenderSettings {
     pub ray_tracing: RayTracingSettings,
     #[reflect(default)]
     pub gi: GiSettings,
+    #[reflect(default)]
+    pub render_path: RenderPath,
+    #[reflect(default)]
+    pub deferred: DeferredSettings,
 }
 
 /// What the resources held before a scene's settings replaced them. Present
@@ -131,6 +136,8 @@ pub fn capture(world: &World) -> RenderSettings {
         fog: *world.resource(),
         ray_tracing: *world.resource(),
         gi: *world.resource(),
+        render_path: *world.resource(),
+        deferred: *world.resource(),
     }
 }
 
@@ -156,6 +163,8 @@ fn apply(world: &World, settings: &RenderSettings) {
         fog,
         ray_tracing,
         gi,
+        render_path,
+        deferred,
     } = settings;
     *world.resource_mut() = *ambient;
     *world.resource_mut() = *exposure;
@@ -171,6 +180,8 @@ fn apply(world: &World, settings: &RenderSettings) {
     *world.resource_mut() = *motion_blur;
     *world.resource_mut() = *dof;
     *world.resource_mut() = *fog;
+    *world.resource_mut() = *render_path;
+    *world.resource_mut() = *deferred;
 
     let mut live = world.resource_mut::<RayTracingSettings>();
     *live = RayTracingSettings {
@@ -219,7 +230,7 @@ fn apply(world: &World, settings: &RenderSettings) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scene::register_components;
+    use crate::scene::{DeferredResolve, ToneCurve, ToneCurveChoice, register_components};
     use orrin_registry::Registry;
 
     fn renderer() -> World {
@@ -270,18 +281,38 @@ mod tests {
     }
 
     /// A scene saved before the shadow filter had a width carries none of its
-    /// four fields, and has to load as the scene it was rather than fail.
+    /// four fields, and has to load as the scene it was rather than fail. One
+    /// saved before the render path could be chosen carries no path, and has
+    /// to be drawn forward+ as it was then; nor any deferred prepass size,
+    /// and takes the default. One saved with the prepass size but before the
+    /// detail depth could be turned off has it on, as it ships; one saved
+    /// before the G-buffer could be multisampled draws it at one sample and
+    /// averages, whatever a new scene's default, and one saved before the
+    /// display curve could be chosen follows its path, ACES on forward+, while
+    /// one that names ACES keeps it on the deferred path too.
     #[test]
-    fn settings_saved_before_the_shadow_filter_existed_still_load() {
+    fn settings_saved_before_their_newer_fields_existed_still_load() {
         let mut registry = Registry::new();
         register_components(&mut registry);
         let mut world = World::new();
         with_settings(&mut world, foggy());
 
         let saved = crate::scene::save(&mut world, &registry);
+        assert!(saved.contains("render_path"), "{saved}");
+        assert!(saved.contains("prepass_size"), "{saved}");
+        assert!(saved.contains("curve = ByRenderPath"), "{saved}");
+        assert!(saved.contains("depth_limit"), "{saved}");
         let older: String = saved
             .lines()
-            .filter(|line| !line.contains("softness") && !line.contains("sharpness"))
+            .filter(|line| {
+                !line.contains("softness")
+                    && !line.contains("sharpness")
+                    && !line.contains("render_path")
+                    && !line.contains("prepass_size")
+                    && !line.contains("curve")
+                    && !line.contains("depth_limit")
+                    && line.trim() != "deferred"
+            })
             .map(|line| format!("{line}\n"))
             .collect();
         assert_ne!(older.len(), saved.len(), "the fields were never saved");
@@ -289,7 +320,61 @@ mod tests {
         let mut loaded = World::new();
         crate::scene::load(&older, &mut loaded, &registry).unwrap();
         let entity = source(&loaded).expect("the settings entity came back");
-        assert_eq!(*loaded.get::<RenderSettings>(entity).unwrap(), foggy());
+        let settings = loaded.get::<RenderSettings>(entity).unwrap();
+        assert_eq!(settings.render_path, RenderPath::ForwardPlus);
+        assert_eq!(*settings, foggy());
+        let curve = settings.exposure.curve;
+        assert_eq!(curve.resolve(RenderPath::ForwardPlus), ToneCurve::Aces);
+        assert_eq!(curve.resolve(RenderPath::Deferred), ToneCurve::GranTurismo);
+
+        let mut aces = foggy();
+        aces.render_path = RenderPath::Deferred;
+        aces.exposure.curve = ToneCurveChoice::Aces;
+        let mut world = World::new();
+        with_settings(&mut world, aces);
+        let saved = crate::scene::save(&mut world, &registry);
+        assert!(saved.contains("curve = Aces"), "{saved}");
+        let mut loaded = World::new();
+        crate::scene::load(&saved, &mut loaded, &registry).unwrap();
+        let entity = source(&loaded).expect("the settings entity came back");
+        let curve = loaded.get::<RenderSettings>(entity).unwrap().exposure.curve;
+        assert_eq!(curve.resolve(RenderPath::Deferred), ToneCurve::Aces);
+
+        // A new scene's deferred frame is the draft's, two samples resolved
+        // by SMAA 4x; an older one, which has neither field, is not.
+        let mut flat = foggy();
+        assert!(flat.deferred.msaa);
+        assert_eq!(flat.deferred.resolve, DeferredResolve::Smaa4x);
+        flat.deferred.detail_depth = false;
+        let mut world = World::new();
+        with_settings(&mut world, flat);
+        let saved = crate::scene::save(&mut world, &registry);
+        // The forward path's `msaa` is saved false beside it.
+        let older: String = saved
+            .lines()
+            .filter(|line| {
+                !line.contains("detail_depth")
+                    && !line.contains("msaa = true")
+                    && line.trim() != "resolve = Smaa4x"
+            })
+            .map(|line| format!("{line}\n"))
+            .collect();
+        assert_eq!(
+            saved.lines().count() - older.lines().count(),
+            3,
+            "the detail depth, the samples or the resolve were never saved:\n{saved}"
+        );
+        let mut loaded = World::new();
+        crate::scene::load(&older, &mut loaded, &registry).unwrap();
+        let entity = source(&loaded).expect("the settings entity came back");
+        let settings = loaded.get::<RenderSettings>(entity).unwrap();
+        assert!(settings.deferred.detail_depth);
+        assert!(!settings.deferred.msaa);
+        assert_eq!(settings.deferred.resolve, DeferredResolve::Average);
+        assert_eq!(
+            settings.deferred.prepass_size,
+            foggy().deferred.prepass_size
+        );
     }
 
     #[test]

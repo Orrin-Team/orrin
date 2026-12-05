@@ -20,7 +20,11 @@
 //! screen-space term — because the sphere stands in no scene and the frame's
 //! screen-space targets describe a different screen. Exposure is metered at the
 //! sphere ([`exposure`]) rather than borrowed from the viewport, whose adapted
-//! value describes whatever the camera happens to be looking at.
+//! value describes whatever the camera happens to be looking at. The curve,
+//! though, is the frame's (`scene::ToneCurve`), so the sphere grades as the
+//! viewport beside it does: Gran Turismo by a variant of the resolve built the
+//! first time a preview is drawn under it. The CPU thumbnails keep their own,
+//! since they are cached per asset and cannot depend on the scene that is open.
 //!
 //! **What it costs.** Two passes on their own targets, sharing nothing with the
 //! scene, so the scene's barrier plan is identical with them or without them.
@@ -71,7 +75,7 @@ use crate::gfx::rhi::{
 use crate::gfx::sh::{self, SH9};
 use crate::gfx::shaders::ShaderId;
 use crate::gfx::{DirectionalLight, PositionVertex, SceneLighting, SurfaceVertex};
-use crate::scene::{Camera, CpuMesh, HdrSettings, MaterialHandle};
+use crate::scene::{Camera, CpuMesh, HdrSettings, MaterialHandle, ToneCurve};
 
 /// The edge of the image a view shows, in pixels: the inspector's largest,
 /// 160 points, on a 2x display. A view sizes itself with [`display_side`], so
@@ -255,6 +259,7 @@ pub(super) fn exposure(
 pub(super) struct Key<'a> {
     pub material: MaterialHandle,
     pub orbit: Orbit,
+    pub curve: ToneCurve,
     pub generation: u64,
     pub lighting: &'a [u8],
 }
@@ -262,20 +267,20 @@ pub(super) struct Key<'a> {
 /// What the preview last drew, kept as owned bytes so asking costs nothing.
 #[derive(Default)]
 pub(super) struct Schedule {
-    drawn: Option<(MaterialHandle, Orbit, u64)>,
+    drawn: Option<(MaterialHandle, Orbit, ToneCurve, u64)>,
     lighting: Vec<u8>,
 }
 
 impl Schedule {
     pub(super) fn due(&self, key: Option<&Key<'_>>) -> bool {
         key.is_some_and(|key| {
-            self.drawn != Some((key.material, key.orbit, key.generation))
+            self.drawn != Some((key.material, key.orbit, key.curve, key.generation))
                 || self.lighting != key.lighting
         })
     }
 
     pub(super) fn drawn(&mut self, key: &Key<'_>) {
-        self.drawn = Some((key.material, key.orbit, key.generation));
+        self.drawn = Some((key.material, key.orbit, key.curve, key.generation));
         self.lighting.clear();
         self.lighting.extend_from_slice(key.lighting);
     }
@@ -338,6 +343,7 @@ pub(super) struct PreviewFrame {
     pub surface: Option<(PipelineId, BindGroupId)>,
     pub view_proj: Mat4,
     pub exposure: f32,
+    pub curve: ToneCurve,
 }
 
 /// A view's images, created the first time it is drawn, and what it last drew.
@@ -354,6 +360,8 @@ pub(super) struct MaterialPreviewPass {
     /// By `Variant`: [plain, lobed, masked, masked and lobed].
     pipelines: [PipelineId; 4],
     resolve: PipelineId,
+    /// The resolve through [`ToneCurve::GranTurismo`], built as the tonemap's is.
+    resolve_gran_turismo: Option<PipelineId>,
     nearest: SamplerId,
     sphere: MeshSpan,
     neutral: NeutralBlocks,
@@ -397,11 +405,25 @@ impl MaterialPreviewPass {
         Self {
             pipelines,
             resolve,
+            resolve_gran_turismo: None,
             nearest,
             sphere,
             neutral: forward.neutral_blocks(device),
             slots: Default::default(),
             turn: 0,
+        }
+    }
+
+    /// Builds the resolve through `curve` if it is not yet built.
+    pub(super) fn build_curve(&mut self, device: &Device, curve: ToneCurve) {
+        if curve == ToneCurve::GranTurismo && self.resolve_gran_turismo.is_none() {
+            self.resolve_gran_turismo = Some(device.create_graphics_pipeline(
+                &GraphicsPipelineDesc::fullscreen(
+                    ShaderId::FullscreenVert,
+                    ShaderId::MaterialPreviewFragGt,
+                    &[OUTPUT_FORMAT],
+                ),
+            ));
         }
     }
 
@@ -507,10 +529,16 @@ impl MaterialPreviewPass {
         device: &Device,
         encoder: &mut Encoder,
         shaded: TextureViewId,
-        exposure: f32,
+        frame: &PreviewFrame,
     ) {
+        let resolve = match frame.curve {
+            ToneCurve::Aces => self.resolve,
+            ToneCurve::GranTurismo => self
+                .resolve_gran_turismo
+                .expect("build_curve builds the curve's resolve"),
+        };
         let set: BindGroupId = device.create_bind_group(
-            self.resolve,
+            resolve,
             0,
             &[Binding {
                 binding: 0,
@@ -525,9 +553,9 @@ impl MaterialPreviewPass {
             extent: [SIZE as f32; 2],
             depth_range: [0.0, 1.0],
         });
-        encoder.bind_pipeline(self.resolve);
+        encoder.bind_pipeline(resolve);
         encoder.bind_group(0, set);
-        encoder.push_constants(&[exposure.to_bits()]);
+        encoder.push_constants(&[frame.exposure.to_bits()]);
         encoder.draw(3, 1, 0, 0);
     }
 }
@@ -602,6 +630,7 @@ mod tests {
         Key {
             material: MaterialHandle(material),
             orbit: Orbit::default(),
+            curve: ToneCurve::Aces,
             generation,
             lighting,
         }
@@ -622,6 +651,11 @@ mod tests {
         assert!(schedule.due(Some(&key(2, 0, &lit))));
         assert!(schedule.due(Some(&key(1, 1, &lit))));
         assert!(schedule.due(Some(&key(1, 0, &relit))));
+        let regraded = Key {
+            curve: ToneCurve::GranTurismo,
+            ..key(1, 0, &lit)
+        };
+        assert!(schedule.due(Some(&regraded)));
         let turned = Key {
             orbit: Orbit {
                 yaw: 30.0,

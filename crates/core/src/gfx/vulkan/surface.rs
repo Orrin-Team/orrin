@@ -15,7 +15,7 @@
 //! material casts the shadow of its standard alpha (`gfx::surface`).
 //!
 //! **Built on first use.** Compiling the forward shader for a new attachment
-//! shape is tens of milliseconds a pipeline, and a surface shader has thirteen
+//! shape is tens of milliseconds a pipeline, and a surface shader has over a dozen
 //! possible twins of which a scene uses two or three. So loading builds the
 //! two every opaque material needs in the frame's current shape, which is also
 //! what proves an artifact builds at all; the rest are built before the first
@@ -45,7 +45,8 @@
 //! The time is not in it (`gfx::surface`), so a frame that changed nothing
 //! touches neither the buffer nor the sets over it. The forward family's set 5
 //! and the prepass's are persistent groups over the buffer, held until it or
-//! the twins they were built against are replaced; the refraction twin's set 5
+//! the twins they were built against are replaced; a basepass twin binds the
+//! prepass's, since it lifts the prepass's sets and declares the same set 5; the refraction twin's set 5
 //! also names two graph images, so it is asked of `create_bind_group` like the
 //! built-in's. A session with no surface shader loaded does none of this.
 
@@ -73,6 +74,26 @@ pub(super) enum Twin {
     },
     Prepass {
         masked: bool,
+    },
+    /// The deferred path's basepass, which draws in the prepass's place, at
+    /// one sample or at two; `flagged` its node for flagged content, with
+    /// the emissive target and the second direction (`vulkan::gbuffer`).
+    /// `second_normal` says the pipeline attaches the second normal, which
+    /// a flagged one always does and an unflagged one in a frame with decals.
+    Basepass {
+        masked: bool,
+        msaa: bool,
+        flagged: bool,
+        second_normal: bool,
+    },
+    /// The basepass's draw of what its depth prepass drew, under an equal
+    /// test, or with `flagged` `basepass_flagged`'s of what its motion
+    /// prepass drew, the velocity masked off. Never masked, since no cutout
+    /// is prepassed.
+    Prepassed {
+        msaa: bool,
+        flagged: bool,
+        second_normal: bool,
     },
     Transparency,
     Refraction,
@@ -110,6 +131,93 @@ impl Twin {
             },
             Twin::Prepass { masked: false } => ShaderId::PrepassFrag,
             Twin::Prepass { masked: true } => ShaderId::PrepassFragMasked,
+            // At two samples the surface target is a UNORM one, which the
+            // integers are written into through a variant of their own; a
+            // cutout there spends its samples as the forward pass's do.
+            Twin::Basepass {
+                masked: false,
+                msaa: false,
+                flagged: true,
+                ..
+            }
+            | Twin::Prepassed {
+                msaa: false,
+                flagged: true,
+                ..
+            } => ShaderId::GbufferFrag,
+            Twin::Basepass {
+                masked: true,
+                msaa: false,
+                flagged: true,
+                ..
+            } => ShaderId::GbufferFragMasked,
+            Twin::Basepass {
+                msaa: true,
+                flagged: true,
+                ..
+            }
+            | Twin::Prepassed {
+                msaa: true,
+                flagged: true,
+                ..
+            } => ShaderId::GbufferFragMsaa,
+            Twin::Basepass {
+                masked: false,
+                msaa: false,
+                flagged: false,
+                second_normal: true,
+            }
+            | Twin::Prepassed {
+                msaa: false,
+                flagged: false,
+                second_normal: true,
+            } => ShaderId::GbufferFragMain,
+            Twin::Basepass {
+                masked: true,
+                msaa: false,
+                flagged: false,
+                second_normal: true,
+            } => ShaderId::GbufferFragMainMasked,
+            Twin::Basepass {
+                msaa: true,
+                flagged: false,
+                second_normal: true,
+                ..
+            }
+            | Twin::Prepassed {
+                msaa: true,
+                flagged: false,
+                second_normal: true,
+            } => ShaderId::GbufferFragMainMsaa,
+            // In a frame without decals, the variant with no second normal.
+            Twin::Basepass {
+                masked: false,
+                msaa: false,
+                flagged: false,
+                second_normal: false,
+            }
+            | Twin::Prepassed {
+                msaa: false,
+                flagged: false,
+                second_normal: false,
+            } => ShaderId::GbufferFragMainFour,
+            Twin::Basepass {
+                masked: true,
+                msaa: false,
+                flagged: false,
+                second_normal: false,
+            } => ShaderId::GbufferFragMainFourMasked,
+            Twin::Basepass {
+                msaa: true,
+                flagged: false,
+                second_normal: false,
+                ..
+            }
+            | Twin::Prepassed {
+                msaa: true,
+                flagged: false,
+                second_normal: false,
+            } => ShaderId::GbufferFragMainFourMsaa,
             Twin::Transparency => ShaderId::OitFrag,
             Twin::Refraction => ShaderId::RefractionFrag,
             Twin::MaterialPreview { masked: false } => ShaderId::ForwardFrag,
@@ -135,6 +243,9 @@ struct Entry {
     /// A twin failed to build on first use, so every material using this
     /// shader draws as standard until it is replaced.
     failed: bool,
+    /// Whether its function may write the emission
+    /// (`SurfaceArtifact::writes_emission`).
+    writes_emission: bool,
 }
 
 impl Entry {
@@ -162,7 +273,7 @@ pub(super) struct SurfaceFrame {
     pub params: BufferId,
     /// Set 5 of every forward, transparency and preview twin.
     forward: Option<BindGroupId>,
-    /// Set 5 of every prepass twin.
+    /// Set 5 of every prepass and basepass twin.
     prepass: Option<BindGroupId>,
 }
 
@@ -230,11 +341,14 @@ impl SurfaceShaders {
     }
 
     /// `built_in` with its surface swapped for the shader that reads
-    /// `material`, if one does.
-    pub(super) fn variant(&self, material: u32, built_in: Variant) -> Variant {
+    /// `material`, if one does, and flagged on the `deferred` path where its
+    /// function may write emission the record has none of.
+    pub(super) fn variant(&self, material: u32, built_in: Variant, deferred: bool) -> Variant {
         match self.slot_of(material) {
             Some(slot) => Variant {
                 masked: built_in.masked,
+                flagged: built_in.flagged
+                    || (deferred && self.entries[slot as usize].writes_emission),
                 surface: Surface::Custom(slot),
             },
             None => built_in,
@@ -267,6 +381,7 @@ impl SurfaceShaders {
             modules,
             twins,
             failed: false,
+            writes_emission: artifact.writes_emission,
         });
         let handle = self.book.load(artifact.params.clone());
         debug_assert_eq!(handle.0 as usize + 1, self.entries.len());
@@ -302,6 +417,7 @@ impl SurfaceShaders {
         let old_modules = std::mem::replace(&mut entry.modules, modules);
         let old_twins = std::mem::replace(&mut entry.twins, twins);
         let was_failed = std::mem::replace(&mut entry.failed, false);
+        entry.writes_emission = artifact.writes_emission;
         for (_, pipeline) in old_twins {
             device.destroy_pipeline(pipeline);
         }
@@ -313,19 +429,20 @@ impl SurfaceShaders {
     }
 
     /// Build every twin a material needs that its shader lacks: `wants` says
-    /// which twins a material is drawn by in this frame's shape. Returns
-    /// whether a shader failed, which moves its materials back to the standard
-    /// classes.
+    /// which twins a material is drawn by in this frame's shape, given
+    /// whether its shader may write emission. Returns whether a shader
+    /// failed, which moves its materials back to the standard classes.
     pub(super) fn ensure(
         &mut self,
-        wants: impl Fn(u32) -> [Option<Twin>; 3],
+        wants: impl Fn(u32, bool) -> [Option<Twin>; 4],
         build: &Builder<'_>,
     ) -> bool {
         let mut failed = false;
         let Self { entries, book, .. } = self;
         for (material, shader) in book.attached() {
-            for twin in wants(material.0).into_iter().flatten() {
-                let slot = shader.0;
+            let slot = shader.0;
+            let emits = entries[slot as usize].writes_emission;
+            for twin in wants(material.0, emits).into_iter().flatten() {
                 let entry = &mut entries[slot as usize];
                 if entry.failed || entry.twin(twin).is_some() {
                     continue;
@@ -403,7 +520,13 @@ impl SurfaceShaders {
             self.forward = find(Twin::forward_family).map(group);
         }
         if self.prepass.is_none() {
-            self.prepass = find(|twin| matches!(twin, Twin::Prepass { .. })).map(group);
+            self.prepass = find(|twin| {
+                matches!(
+                    twin,
+                    Twin::Prepass { .. } | Twin::Basepass { .. } | Twin::Prepassed { .. }
+                )
+            })
+            .map(group);
         }
         Some(SurfaceFrame {
             time,
@@ -463,8 +586,8 @@ impl Surfaces<'_> {
         self.shaders.twin(self.shaders.slot_of(material)?, twin)
     }
 
-    /// Set 5 of a forward-family or prepass twin. A refraction twin builds its
-    /// own, since its set 5 holds the scene's pyramid too.
+    /// Set 5 of a forward-family, prepass or basepass twin. A refraction twin
+    /// builds its own, since its set 5 holds the scene's pyramid too.
     pub(super) fn group(&self, twin: Twin) -> Option<BindGroupId> {
         let frame = self.frame?;
         if twin.forward_family() {
@@ -479,7 +602,10 @@ impl Surfaces<'_> {
     }
 }
 
-fn load_modules(device: &Device, artifact: &SurfaceArtifact) -> [ShaderModuleId; 8] {
+fn load_modules(
+    device: &Device,
+    artifact: &SurfaceArtifact,
+) -> [ShaderModuleId; DRAWN_VARIANTS.len()] {
     DRAWN_VARIANTS.map(|id| {
         let variant = artifact
             .variants
@@ -503,7 +629,7 @@ fn load_modules(device: &Device, artifact: &SurfaceArtifact) -> [ShaderModuleId;
 /// two twins of one variant wait for the same compile rather than repeat it.
 fn build_all(
     device: &Device,
-    modules: &[ShaderModuleId; 8],
+    modules: &[ShaderModuleId; DRAWN_VARIANTS.len()],
     twins: &[Twin],
     build: &Builder<'_>,
 ) -> Result<Vec<(Twin, PipelineId)>, SurfaceShaderError> {
@@ -545,6 +671,23 @@ mod tests {
             Twin::MaterialPreview { masked: true },
         ];
         for msaa in [false, true] {
+            for flagged in [false, true] {
+                for second_normal in [false, true] {
+                    twins.push(Twin::Prepassed {
+                        msaa,
+                        flagged,
+                        second_normal,
+                    });
+                    for masked in [false, true] {
+                        twins.push(Twin::Basepass {
+                            masked,
+                            msaa,
+                            flagged,
+                            second_normal,
+                        });
+                    }
+                }
+            }
             for subsurface in [false, true] {
                 for masked in [false, true] {
                     twins.push(Twin::Forward {
@@ -576,5 +719,21 @@ mod tests {
             ShaderId::ForwardFrag,
             "multisampled, a cutout is cut by coverage, not by a test"
         );
+        for (flagged, plain) in [
+            (false, ShaderId::GbufferFragMainMsaa),
+            (true, ShaderId::GbufferFragMsaa),
+        ] {
+            assert_eq!(
+                Twin::Basepass {
+                    masked: true,
+                    msaa: true,
+                    flagged,
+                    second_normal: true,
+                }
+                .variant(),
+                plain,
+                "multisampled, a cutout is cut by coverage, not by a test"
+            );
+        }
     }
 }

@@ -1,5 +1,7 @@
 use orrin_registry::Reflect;
 
+const DEFAULT_DEPTH_LIMIT: f32 = 25.0;
+
 /// Camera and object motion blur, described the way a shutter is.
 ///
 /// One dial, because a shutter really is one number once the frame rate is
@@ -13,7 +15,7 @@ use orrin_registry::Reflect;
 /// frame-rate-independent "strength" would hide.
 #[derive(Clone, Copy, Debug, PartialEq, Reflect)]
 pub struct MotionBlurSettings {
-    /// Off drops the three passes rather than running them with a zero shutter,
+    /// Off drops the passes rather than running them with a zero shutter,
     /// which is why it is part of the frame's structure.
     pub enabled: bool,
     /// How far round the rotating disc the opening runs, in degrees. 180° is the
@@ -21,6 +23,18 @@ pub struct MotionBlurSettings {
     /// never closes, which is the most blur the frame's motion vectors can
     /// justify. Anything past that would be inventing motion nothing measured.
     pub shutter_angle: f32,
+    /// How far from the camera, in metres, a surface that is not moving on
+    /// its own is still blurred by the camera's motion, in a deferred frame
+    /// that resolves by SMAA (`gfx::vulkan::motion_blur`): fully to half of
+    /// it, fading to none at it, and never the sky. So a turn streaks what is
+    /// near and leaves the distance readable, as the draft that frame follows
+    /// asks, and a cutscene can open it wide. Every other frame blurs at any
+    /// distance.
+    ///
+    /// The default is a choice, not a measurement: the near half of the
+    /// demo rig streaks under a turn and its far rows stay sharp.
+    #[reflect(default = DEFAULT_DEPTH_LIMIT)]
+    pub depth_limit: f32,
 }
 
 impl Default for MotionBlurSettings {
@@ -28,6 +42,7 @@ impl Default for MotionBlurSettings {
         Self {
             enabled: false,
             shutter_angle: 180.0,
+            depth_limit: DEFAULT_DEPTH_LIMIT,
         }
     }
 }

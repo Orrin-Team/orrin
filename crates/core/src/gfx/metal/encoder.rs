@@ -383,6 +383,27 @@ impl<'a> MtlEncoder<'a> {
                     StoreOp::DontCare => MTLStoreAction::DontCare,
                 },
             );
+            // The same texture again: Metal attaches a combined format's
+            // stencil separately, with load and store of its own.
+            if let Some(stencil) = depth.stencil {
+                let attachment = pass.stencilAttachment();
+                attachment.setTexture(Some(&self.driver.texture(depth.target)));
+                attachment.setLoadAction(load(match stencil.load {
+                    LoadOp::DontCare => LoadOp::Clear,
+                    other => other,
+                }));
+                attachment.setClearStencil(u32::from(stencil.clear));
+                attachment.setStoreAction(
+                    match if self.driver.is_memoryless(depth.target) {
+                        StoreOp::DontCare
+                    } else {
+                        stencil.store
+                    } {
+                        StoreOp::Store => MTLStoreAction::Store,
+                        StoreOp::DontCare => MTLStoreAction::DontCare,
+                    },
+                );
+            }
         }
         if let Some((buffer, at)) = self.state.next_pair() {
             // SAFETY: attachment 0 of a descriptor is always valid to address.
@@ -453,6 +474,10 @@ impl<'a> MtlEncoder<'a> {
     pub fn set_depth_bias(&mut self, constant: f32, clamp: f32, slope: f32) {
         self.render()
             .setDepthBias_slopeScale_clamp(constant, slope, clamp);
+    }
+
+    pub fn set_stencil_reference(&mut self, reference: u8) {
+        self.render().setStencilReferenceValue(u32::from(reference));
     }
 
     pub fn bind_pipeline(&mut self, pipeline: PipelineId) {

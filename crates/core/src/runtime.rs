@@ -225,6 +225,8 @@ impl Runtime {
         world.insert_resource(SsrSettings::default());
         world.insert_resource(crate::scene::RayTracingSettings::default());
         world.insert_resource(crate::scene::GiSettings::default());
+        world.insert_resource(crate::scene::RenderPath::default());
+        world.insert_resource(crate::scene::DeferredSettings::default());
         world.insert_resource(SubsurfaceSettings::default());
         world.insert_resource(TransparencySettings::default());
         world.insert_resource(DecalSettings::default());
@@ -957,6 +959,8 @@ impl Runtime {
         renderer.set_present(*self.world.resource::<PresentSettings>());
         renderer.set_ray_tracing(*self.world.resource::<crate::scene::RayTracingSettings>());
         renderer.set_gi(*self.world.resource::<crate::scene::GiSettings>());
+        renderer.set_render_path(*self.world.resource::<crate::scene::RenderPath>());
+        renderer.set_deferred(*self.world.resource::<crate::scene::DeferredSettings>());
 
         profile_scope!("render submit");
         renderer.render_with_overlay(

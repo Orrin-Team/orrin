@@ -1,5 +1,7 @@
 use orrin_registry::Reflect;
 
+use super::RenderPath;
+
 /// How the frame's radiance becomes a displayable image.
 ///
 /// Exposure is expressed the way a camera expresses it — in EV100, the exposure
@@ -33,6 +35,67 @@ pub struct HdrSettings {
     /// Brightening is the faster of the two because eyes are.
     pub adaptation_brighten: f32,
     pub adaptation_darken: f32,
+    /// The curve the exposed frame is displayed through. A scene saved before
+    /// it could be chosen reads the type's default and follows the path.
+    #[reflect(default)]
+    pub curve: ToneCurveChoice,
+}
+
+/// How exposed radiance is compressed into the display's range.
+///
+/// Exposure comes first and is the same for both, so switching curve moves the
+/// picture by what the curves differ in: mid-grey 0.18 displays at about 0.27
+/// under ACES and 0.18 under Gran Turismo, about 0.6 of a stop darker, which is
+/// the compensation dial's to put back, not the curve's.
+///
+/// The curve a frame is drawn with, which [`ToneCurveChoice::resolve`] alone
+/// picks from the saved setting: the GPU side takes this type, so it never
+/// meets a choice that is not yet a curve.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Reflect)]
+pub enum ToneCurve {
+    /// Narkowicz's fit of the ACES filmic curve, per channel (`shaders/aces.glsl`).
+    Aces,
+    /// Uchimura's Gran Turismo curve, the Threat Interactive draft's: a
+    /// contrast toe, linear midtones, and a shoulder taken on the peak channel
+    /// with the others kept in ratio to it, mixed with the per-channel result,
+    /// so a coloured light keeps its hue further up before rolling to white
+    /// (`shaders/gran_turismo.glsl`).
+    GranTurismo,
+}
+
+/// The display curve a scene asks for: one of the curves, or the one its
+/// render path is drawn with when the scene names none.
+///
+/// Forward+ displays through ACES and the deferred path through Gran Turismo,
+/// the curve of the draft it follows. The variants share the curves' names, so
+/// a scene saved with `Aces` or `GranTurismo` keeps it on either path.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Reflect)]
+pub enum ToneCurveChoice {
+    #[default]
+    ByRenderPath,
+    Aces,
+    GranTurismo,
+}
+
+impl ToneCurveChoice {
+    /// The curve a frame drawn on `path` is displayed through.
+    pub fn resolve(self, path: RenderPath) -> ToneCurve {
+        match (self, path) {
+            (Self::Aces, _) | (Self::ByRenderPath, RenderPath::ForwardPlus) => ToneCurve::Aces,
+            (Self::GranTurismo, _) | (Self::ByRenderPath, RenderPath::Deferred) => {
+                ToneCurve::GranTurismo
+            }
+        }
+    }
+}
+
+impl From<ToneCurve> for ToneCurveChoice {
+    fn from(curve: ToneCurve) -> Self {
+        match curve {
+            ToneCurve::Aces => Self::Aces,
+            ToneCurve::GranTurismo => Self::GranTurismo,
+        }
+    }
 }
 
 impl Default for HdrSettings {
@@ -60,6 +123,7 @@ impl Default for HdrSettings {
             max_log_luminance: 17.0,
             adaptation_brighten: 0.4,
             adaptation_darken: 1.2,
+            curve: ToneCurveChoice::ByRenderPath,
         }
     }
 }

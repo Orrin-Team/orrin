@@ -588,6 +588,7 @@ mod tests {
             instance: 0,
             channels: 0,
             shadows: ShadowCasting::default(),
+            always_prepass: false,
         }
     }
 

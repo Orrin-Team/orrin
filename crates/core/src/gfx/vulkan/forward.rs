@@ -23,9 +23,10 @@ use crate::gfx::format::{Format, SampleCount};
 use crate::gfx::graph::BufferUsage;
 use crate::gfx::rhi::MeshSpan;
 use crate::gfx::rhi::{
-    BindGroupId, Binding, BindingResource, Blend, BlockKind, BufferDesc, BufferId, CullMode,
-    DepthCompare, DepthTest, Device, Encoder, GraphicsPipelineDesc, MemoryLocation, PipelineId,
-    SamplerDesc, SamplerId, ShaderModuleId, ShaderRef, TextureViewId, Topology, Viewport,
+    BindGroupId, Binding, BindingResource, Blend, BlockKind, BufferDesc, BufferId, ColorWrites,
+    CullMode, DepthCompare, DepthTest, Device, Encoder, GraphicsPipelineDesc, MemoryLocation,
+    PipelineId, SamplerDesc, SamplerId, ShaderModuleId, ShaderRef, TextureViewId, Topology,
+    Viewport,
 };
 use crate::gfx::shaders::ShaderId;
 
@@ -89,6 +90,19 @@ pub(crate) mod material_flags {
     /// `ForwardPipelines`.
     pub const LOBES: u32 = CLEARCOAT | SHEEN | ANISOTROPY | TRANSMISSION | SUBSURFACE | PARALLAX;
 }
+
+/// `gbuffer.glsl`'s `shading_model`: the lobe bits in the order it tests them,
+/// each beside the model it numbers a material with that lobe, which is lit as
+/// the first it has. The standard model, 1, where none is set.
+pub(super) const SHADING_MODELS: [(u32, u32); 4] = [
+    (material_flags::SUBSURFACE, 5),
+    (material_flags::CLEARCOAT, 2),
+    (material_flags::ANISOTROPY, 4),
+    (material_flags::SHEEN, 3),
+];
+const SHADING_MODEL_STANDARD: u32 = 1;
+const SHADING_MODEL_CLEAR_COAT: u32 = 2;
+const SHADING_MODEL_ANISOTROPY: u32 = 4;
 
 /// Ceiling on a material's parallax step counts. Keep in sync with
 /// `PARALLAX_STEP_LIMIT` in `shaders/parallax.glsl`, which is what actually
@@ -163,11 +177,34 @@ impl GpuMaterial {
         std::mem::replace(&mut self.surface[0], base) != base
     }
 
+    /// The model the G-buffer stores for this material, as `gbuffer.glsl`
+    /// derives it from the same word.
+    pub(super) fn shading_model(&self) -> u32 {
+        SHADING_MODELS
+            .iter()
+            .find(|(bit, _)| self.tex_flags[1] & bit != 0)
+            .map_or(SHADING_MODEL_STANDARD, |&(_, model)| model)
+    }
+
+    /// Whether the basepass writes more than the four main targets for it:
+    /// the emissive target for a non-zero emission factor, or the second
+    /// normal for a model that keeps a direction there. Read off the uploaded
+    /// record, as `is_masked` is.
+    pub(super) fn is_flagged(&self) -> bool {
+        self.emissive[..3].iter().any(|&channel| channel != 0.0)
+            || matches!(
+                self.shading_model(),
+                SHADING_MODEL_CLEAR_COAT | SHADING_MODEL_ANISOTROPY
+            )
+    }
+
     /// The class a batch of this material draws in when no surface shader
-    /// reads it.
-    pub(super) fn built_in_variant(&self) -> super::cull::Variant {
+    /// reads it; `deferred` whether it is flagged at all, which only the
+    /// deferred path draws by.
+    pub(super) fn built_in_variant(&self, deferred: bool) -> super::cull::Variant {
         super::cull::Variant {
             masked: self.is_masked(),
+            flagged: deferred && self.is_flagged(),
             surface: if self.is_lobed() {
                 super::cull::Surface::Lobed
             } else {
@@ -802,7 +839,7 @@ impl ForwardPipelines {
 ///   narrower packed format directly.
 /// - **Diffusing** appends `SUBSURFACE_FORMAT` as a second colour target. The
 ///   skybox and the debug lines rasterise into these same shapes and write
-///   nothing to that attachment, which is what `GraphicsPipelineDesc::mask_extra_attachments` is for.
+///   nothing to that attachment, which is what `ColorWrites::First` is for.
 ///
 /// The depth format is the same in all four; what differs is what the pass does
 /// with it, and that is now a record-time decision rather than a property baked
@@ -1048,6 +1085,7 @@ impl ForwardPass {
         let built_in = self.pipelines(msaa).for_variant(
             super::cull::Variant {
                 masked,
+                flagged: false,
                 surface: super::cull::Surface::Lobed,
             },
             subsurface,
@@ -1659,6 +1697,7 @@ fn pipeline_desc<'a>(
         // write is legal against — and this layout is also the one the
         // transparency and refraction pipelines lift, so both inherit it.
         partial_texture_set: Some(TEXTURE_SET as u32),
+        stencil: None,
         dynamic_depth_bias: false,
         samples,
         // Only where there are samples to spend. At one sample the cutout
@@ -1668,7 +1707,7 @@ fn pipeline_desc<'a>(
         immutable_samplers: samplers,
         blend: Blend::None,
         topology: Topology::Triangles,
-        mask_extra_attachments: false,
+        color_writes: ColorWrites::All,
         attachment_blends: &[],
         layout_from: None,
         layout_prefix_from: None,
@@ -1848,7 +1887,7 @@ pub(super) fn to_gpu_material(m: &Material) -> GpuMaterial {
 
 #[cfg(test)]
 mod tests {
-    use super::{GpuMaterial, material_flags, to_gpu_material};
+    use super::{GpuMaterial, SHADING_MODELS, material_flags, to_gpu_material};
     use crate::gfx::{BlendMode, Material};
 
     /// The bit the three opaque passes pick a pipeline from, and the value the
@@ -1876,6 +1915,65 @@ mod tests {
             );
             assert_eq!(blend.is_masked(), expected, "{blend:?}");
         }
+    }
+
+    /// The basepass's flag rests on the model `gbuffer.glsl` stores, so the
+    /// Rust mirror of `shading_model` must test the lobes in its order and
+    /// number them as it does: its `if`s are read out of the shader in order.
+    #[test]
+    fn the_shading_model_is_gbuffer_glsls() {
+        let glsl = include_str!("../../../shaders/gbuffer.glsl");
+        let constant = |name: &str| -> u32 {
+            let line = glsl
+                .lines()
+                .find(|line| line.starts_with(&format!("const uint {name} = ")))
+                .unwrap_or_else(|| panic!("gbuffer.glsl declares no {name}"));
+            line.trim_end_matches(['u', ';'])
+                .rsplit(' ')
+                .next()
+                .unwrap()
+                .parse()
+                .unwrap()
+        };
+        let bit = |name: &str| match name {
+            "MATERIAL_SUBSURFACE" => material_flags::SUBSURFACE,
+            "MATERIAL_CLEARCOAT" => material_flags::CLEARCOAT,
+            "MATERIAL_ANISOTROPY" => material_flags::ANISOTROPY,
+            "MATERIAL_SHEEN" => material_flags::SHEEN,
+            other => panic!("shading_model tests {other}, which the mirror does not know"),
+        };
+        let body = glsl
+            .split("uint shading_model(uint material_flags) {")
+            .nth(1)
+            .and_then(|rest| rest.split("\n}").next())
+            .expect("gbuffer.glsl defines shading_model");
+        let mut tested = Vec::new();
+        let mut lines = body.lines().map(str::trim);
+        while let Some(line) = lines.next() {
+            if let Some(test) = line.strip_prefix("if ((material_flags & ") {
+                let flag = test.split(')').next().unwrap();
+                let model = lines.next().unwrap();
+                let model = model
+                    .strip_prefix("return ")
+                    .and_then(|model| model.strip_suffix(';'))
+                    .unwrap();
+                tested.push((bit(flag), constant(model)));
+            } else if let Some(model) = line.strip_prefix("return ") {
+                assert_eq!(
+                    constant(model.trim_end_matches(';')),
+                    super::SHADING_MODEL_STANDARD
+                );
+            }
+        }
+        assert_eq!(tested, SHADING_MODELS);
+        assert_eq!(
+            super::SHADING_MODEL_CLEAR_COAT,
+            constant("SHADING_MODEL_CLEAR_COAT")
+        );
+        assert_eq!(
+            super::SHADING_MODEL_ANISOTROPY,
+            constant("SHADING_MODEL_ANISOTROPY")
+        );
     }
 
     /// A cutout is opaque geometry: it writes depth, it is in the prepass, and it

@@ -2,6 +2,7 @@ use glam::Vec3;
 use orrin_registry::Reflect;
 
 use crate::gfx::TextureHandle;
+use crate::scene::MaterialHandle;
 
 /// A projected decal: a box that stamps maps onto whatever opaque geometry it
 /// contains.
@@ -72,6 +73,12 @@ pub struct Decal {
     /// Only meaningful between decals — every one of them lands under the
     /// lighting, never over it.
     pub sort_order: i32,
+    /// The material the surface *becomes* where the decal covers at least
+    /// half, rather than a tint of the one it had: a puddle, blood, bare metal.
+    /// Its lobes and reflectance replace the receiver's there, with a hard edge,
+    /// since which material a pixel is cannot be blended (`vulkan::gbuffer`).
+    /// Read by the deferred path alone; the forward path ignores it.
+    pub material: Option<MaterialHandle>,
 }
 
 impl Default for Decal {
@@ -95,6 +102,7 @@ impl Default for Decal {
             // authoring tools ship.
             angle: 90.0,
             sort_order: 0,
+            material: None,
         }
     }
 }
